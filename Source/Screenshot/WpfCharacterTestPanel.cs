@@ -16,7 +16,7 @@ internal sealed class WpfCharacterTestPanel:WC.StackPanel,IDisposable
         Children.Add(Text("检查同句角色区分、手动修改与恢复自动，以及中文缓存保护；不调用翻译 API。"));
         start=NativeDialogControls.Button("检查角色与缓存",()=>_=Run(),true);
         open=NativeDialogControls.Button("打开测试结果",Open);open.Visibility=W.Visibility.Collapsed;
-        Children.Add(NativeDialogControls.Row(start,open));Children.Add(status);Children.Add(rows);
+        Children.Add(TestControlGrid.Row(start,open));Children.Add(status);Children.Add(rows);
         UiLanguage.LanguageChanged+=LanguageChanged;
     }
     static WC.TextBlock Text(string value){var t=NativeDialogControls.Text(value);t.SetResourceReference(WC.TextBlock.ForegroundProperty,"Fusion.Text");return t;}

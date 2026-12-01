@@ -12,16 +12,15 @@ public sealed partial class MainForm
         RpgGameDataConnection? pipe=null;
         try
         {
-            _fusion!.RequireGameReady(game.ExePath);
+            var playback=TranslationPlayback(game);
             if(_scriptTranslationSessions.Remove(game.ExePath,out var old))old.Dispose();
             pipe=new(game.ExePath);pipe.PrepareRenpyReconnect();
             await pipe.AcceptAsync(_desktopLifetime.Token);
             await pipe.RequestAsync(new(){["op"]="dataDisable"});
-            var settings=_fusion.GameSettings(UiSettings,game.ExePath);
             var data=new GameDataSession(pipe);_scriptTranslationSessions[game.ExePath]=data;
-            data.Translation=new(pipe,game.ExePath,settings,async(text,profile,token)=>(await _translationService.TranslatePlainAsync(text,profile,token)).Text);
+            data.Translation=CreateCurrentGameTranslationSession(game,data,playback);
             string fontWarning=await GameFontLive.ReconcileIndependentAsync(game,pipe);
-            await data.Translation.StartAsync();session.TranslationBlockedReason="";session.Feedback="已重新连接并继续翻译。"+(fontWarning.Length==0?"":" · "+fontWarning);
+            await data.Translation.StartAsync();session.TranslationBlockedReason="";session.Feedback=fontWarning;
         }
         catch(Exception error){pipe?.Dispose();session.Feedback=SafeDiagnosticOutput.ExceptionSummary(error);}
         finally{session.TranslationRuntimePending=false;session.Busy=false;if(!IsDisposed){InvalidateGameState();RenderGameSessionState();}}
@@ -32,49 +31,56 @@ public sealed partial class MainForm
         if(action=="plain"){await LaunchOrdinaryGameSessionAsyncFor(game);return;}
         var session=_gameSessions.Get(game);string root=RecentGameStore.Normalize(Path.GetDirectoryName(game.ExePath)!);
         if(session.Busy||session.LaunchPending||_gameRootOperations.ContainsKey(root))return;
+        long startedAt=System.Diagnostics.Stopwatch.GetTimestamp();
         session.Busy=true;session.TranslationRuntimePending=action is "launch" or "modify";_gameRootOperations[root]=session;RenderGameSessionState();IGameDataConnection? connection=null;
         string engine="Ren’Py";
+        GameComponentSafety.Cleanup? ticket=null;bool launched=false;
         try
         {
-            ApiSettings? settings=null;
+            var playback=action=="launch"?TranslationPlayback(game):null;
+            var settings=playback?.Settings;
             string profileId=_fusion!.GameProfileId(game.ExePath),profileName=_fusion.Name(profileId);
-            if(action=="launch"){_fusion!.RequireGameReady(game.ExePath);settings=_fusion.GameSettings(UiSettings,game.ExePath);}
             if(await Task.Run(()=>_gameLaunchOperations.ProcessState(game))!=FusionGameProcessState.Stopped)throw new InvalidOperationException("请先退出此游戏，再切换翻译启动方式。");
             if(_scriptTranslationSessions.Remove(game.ExePath,out var old))old.Dispose();
-            if(action=="restore")await Task.Run(()=>{RenpyGameAdapter.Restore(game.ExePath);});
-            else await Task.Run(()=>{RenpyGameAdapter.Install(game.ExePath);});
+            if(action=="restore")await Task.Run(()=>{GameComponentSafety.PrepareBare(game,()=>RenpyGameAdapter.Restore(game.ExePath));});
+            else {ticket=await PrepareGameComponent(game,action,()=>RenpyGameAdapter.Install(game.ExePath));if(ticket is null)return;}
             if(action=="restore"){session.Feedback=engine+" 翻译组件已移出游戏，译文缓存保留。";return;}
             if(action=="install"){session.Feedback="翻译组件已准备，下次选择“翻译并启动”连接。";return;}
             if(await Task.Run(()=>_gameLaunchOperations.ProcessState(game))!=FusionGameProcessState.Stopped)throw new InvalidOperationException("游戏状态已改变，未重复启动。");
             var pipe=new RpgGameDataConnection(game.ExePath);
             connection=pipe;var data=new GameDataSession(connection);_scriptTranslationSessions[game.ExePath]=data;
-            if(action=="launch")
+            if(playback is not null)
             {
                 session.Feedback="正在准备已有译文…";RenderGameSessionState();
-                await Task.Run(()=>pipe.PrimeStartup(EmbeddedStartupCache.Select(
-                    RpgTranslationCache.Effective(game.ExePath,settings!,EmbeddedTextSyntax.Renpy),settings!.SourceLanguage)),_desktopLifetime.Token);
+                await Task.Run(()=>{pipe.ConfigureSpeakerLabels(playback.Settings);pipe.PrimeStartup(EmbeddedStartupCache.Select(
+                    playback.Startup(game,playback.Options(game,data)).Native,SourceLanguageMode.Auto));},_desktopLifetime.Token);
             }
+            var observation=new GameComponentObservation(ticket!);
             using var process=Process.Start(pipe.StartInfo(action=="launch"))??throw new IOException("未能启动游戏。");
-            session.Launched(action=="launch"?GameLaunchMode.Translation:action=="modify"?GameLaunchMode.Modification:GameLaunchMode.Ordinary,settings is null?null:profileId,settings is null?null:profileName,settings is null?null:FusionConfiguration.EditIdentity(settings));
+            session.Launched(action=="launch"?GameLaunchMode.Translation:action=="modify"?GameLaunchMode.Modification:GameLaunchMode.Ordinary,settings is null?null:profileId,settings is null?null:profileName,settings is null?null:FusionConfiguration.EditIdentity(playback?.Edition?.CurrentProfile??settings),startedAt:startedAt);
+            launched=true;GameComponentSafety.Arm(ticket!,process);
             session.Feedback="正在等待 "+engine+" 连接…";RenderGameSessionState();await RecordGameStartedAsync(game,process.Id);
             // Ren'Py can replace its launcher with an authenticated runtime child.
             // Keep the process identity checks in the transport without treating
             // the launcher exiting as proof that the runtime has failed.
             await EmbeddedLaunchWait.AcceptAsync(pipe,process,_desktopLifetime.Token,progress=>
-            {if(!IsDisposed&&!Disposing){session.Feedback=progress;RenderGameSessionState();}},observeLaunchedProcessExit:false);
+            {if(!IsDisposed&&!Disposing){session.Feedback=progress;RenderGameSessionState();}},observeLaunchedProcessExit:false,observation:observation);
+            ObserveConnectedComponent(ticket!,observation);
+            session.Timing?.BridgeConnected();
             string fontWarning=await GameFontLive.ReconcileIndependentAsync(game,connection);
             if(action=="modify")
             {
                 await connection.RequestAsync(new(){["op"]="translationDisable"});
                 await connection.RequestAsync(new(){["op"]="dataEnable"});data.Enabled=true;
-                session.Feedback="修改已开启，翻译保持独立。"+(fontWarning.Length==0?"":" · "+fontWarning);
+                session.Feedback=fontWarning;
                 return;
             }
-            data.Translation=new(connection,game.ExePath,settings!,async(text,profile,token)=>(await _translationService.TranslatePlainAsync(text,profile,token)).Text);
-            await data.Translation.StartAsync();session.TranslationBlockedReason="";session.Feedback=fontWarning;
+            data.Translation=CreateCurrentGameTranslationSession(game,data,playback);
+            await data.Translation.StartAsync();session.Timing?.TranslationReady();session.TranslationBlockedReason="";session.Feedback=fontWarning;
         }
         catch(Exception ex)
         {
+            await RecoverGameComponent(ticket,ex,launched);
             connection?.Dispose();session.Feedback=ex is OperationCanceledException?"未收到翻译连接；游戏保持原样运行。":SafeDiagnosticOutput.ExceptionSummary(ex);
         }
         finally{session.TranslationRuntimePending=false;session.Busy=false;_gameRootOperations.Remove(root);if(!IsDisposed){InvalidateGameState();RenderGameSessionState();}}

@@ -24,11 +24,11 @@ def check(name, fn):
     except Exception as error:
         checks.append({'name': name, 'passed': False, 'detail': str(error)})
 
-def case(cache=None, entries=None, initial=None, tables=True, reference=False, identity=False, query_shape=False, display_sources=None, dormant=False,native_font=False):
+def case(cache=None, entries=None, initial=None, tables=True, reference=False, identity=False, query_shape=False, display_sources=None, dormant=False,native_font=False,display_cache=None):
     folder = Path(tempfile.mkdtemp(prefix='case-', dir=OUTPUT))
     if native_font:
         (folder/'slate-status.json').write_text(json.dumps(dict(state='ready',secret='a'*64,id=0,enabled=False,texts=[],font=dict(customFontSupported=True,customFontActive=False,id=0,pendingId=0,accepted=False))),encoding='utf-8')
-    (folder / 'startup.json').write_text(json.dumps({'secret': 'a' * 64, 'entries': cache or {}}, ensure_ascii=False), encoding='utf-8')
+    (folder / 'startup.json').write_text(json.dumps({'secret': 'a' * 64, 'entries': cache or {},'displayEntries': display_cache or {}}, ensure_ascii=False), encoding='utf-8')
     if entries is not None:
         (folder / 'catalog.json').write_text(json.dumps({'protocol': 76, 'entries': entries, 'displaySources': display_sources or [], 'skipped': 0}, ensure_ascii=False), encoding='utf-8')
     lua = LuaRuntime(unpack_returned_tuples=True, register_eval=False, register_builtins=False)
@@ -75,6 +75,34 @@ def dormant_late_enable():
     require(prepare['ok'] and applied['ok'] and enabled['ok'] and fx.display['Neutral.Menu\0Continue'] == '接着玩' and fx.catalogReads == 1, 'same runtime did not reopen with the new translations')
 check('dormant_startup_defers_catalog_and_supports_enable_disable_reenable', dormant_late_enable)
 
+def visible_before_catalog():
+    for stop in [False,True]:
+        source, translated = 'Read this notice.', '请阅读这条通知。'
+        lua,fx,folder=case(cache={source:translated},tables=False,dormant=True)
+        label=fx.addControl('/Engine/Transient.Game.Notice',source,True);label.visible=True;label.attached=True
+        hidden=fx.addControl('/Engine/Transient.Game.OtherNotice','A hidden notice.',True);hidden.visible=False
+        fx.customBlocks=lua.table_from([label,hidden])
+        epoch=request(fx,folder,1,'translationPrepare',catalogPhase='reading',retainStartup=True)['result']['epoch']
+        request(fx,folder,2,'translationEnable',catalogPhase='reading')
+        seen=[]
+        for i in range(3,12):
+            result=request(fx,folder,i,'translationPoll',catalogPhase='reading')['result']
+            seen.extend(result['readOnlyTexts']);require(not result['texts'],'early write authority')
+        require(source in seen and 'A hidden notice.' not in seen,'only visible controls should be reported')
+        early=request(fx,folder,12,'translationApply',epoch=epoch,catalogPhase='reading',entries=[{'source':source,'text':translated}])
+        require(early['result']['stored']==0 and label.source==source and not label.writes and not fx.catalogReads,'changed an unverified control')
+        if stop:request(fx,folder,13,'translationDisable',catalogPhase='reading')
+        # The host atomically publishes before marking the status ready.
+        (folder/'catalog.tmp').write_text(json.dumps({'protocol':76,'entries':[],'skipped':0}),'utf-8')
+        (folder/'catalog.tmp').replace(folder/'catalog.json')
+        for i in range(14,20):request(fx,folder,i,'translationPoll',catalogPhase='ready')
+        require(label.source==(source if stop else translated),'late activation ignored disable or lost startup cache')
+        require(not hidden.writes,'changed an invisible widget')
+        if not stop:
+            request(fx,folder,21,'translationDisable',catalogPhase='ready')
+            require(label.source==source,'late-activated widget did not restore')
+check('read_only_controls_before_atomic_catalog_and_disable_during_scan',visible_before_catalog)
+
 def startup_identity():
     entry = static_entry()
     _, fx, folder = case({'Continue': '继续'}, [entry], {'Neutral.Menu\0Continue': 'Continue'}, tables=False)
@@ -113,17 +141,25 @@ def native_font_acknowledgement(accept=True,expire=False):
     fx.advance(.2);fx.loop();fx.pump()
     require(not (folder/'response-1.json').exists(),'font response claimed success before native acknowledgement')
     command=json.loads((folder/'slate-font-command.json').read_text(encoding='utf-8'))
-    if not expire:
-        state=json.loads((folder/'slate-status.json').read_text(encoding='utf-8'))
-        state['font']=dict(id=command['id'],pendingId=0,accepted=accept,customFontSupported=True,customFontActive=accept,independent=True,reason='accepted' if accept else 'font-file-validation-failed')
+    state=json.loads((folder/'slate-status.json').read_text(encoding='utf-8'))
+    if expire:
+        fx.advance(60);fx.loop();fx.pump()
+        require(not (folder/'response-1.json').exists(),'paused native operation reported a timeout')
+        state['font']=dict(id=command['id'],accepted=False,customFontSupported=True,reason='font-request-expired')
         (folder/'slate-status.json').write_text(json.dumps(state),encoding='utf-8')
-    fx.advance(9 if expire else .2);fx.loop();fx.pump()
+        fx.advance(.2);fx.loop();fx.pump()
+        next_command=json.loads((folder/'slate-font-command.json').read_text(encoding='utf-8'))
+        require(next_command['id']>command['id'],'explicit native expiry was not resubmitted')
+        command=next_command
+    state['font']=dict(id=command['id'],pendingId=0,accepted=accept,customFontSupported=True,customFontActive=accept,independent=True,reason='accepted' if accept else 'font-file-validation-failed')
+    (folder/'slate-status.json').write_text(json.dumps(state),encoding='utf-8')
+    fx.advance(.2);fx.loop();fx.pump()
     reply=json.loads((folder/'response-1.json').read_text(encoding='utf-8'))
-    require(reply['ok']==(accept and not expire),'native font result was not faithfully reported')
+    require(reply['ok']==accept,'native font result was not faithfully reported')
     require(fx.display['Neutral.Menu\0Continue']=='继续'and len(list(fx.writes.values()))==before,'font receipt entered translation rollback')
 check('native_font_success_waits_for_acknowledgement_without_translation_changes',native_font_acknowledgement)
 check('native_font_rejection_preserves_translation',lambda:native_font_acknowledgement(False))
-check('native_font_timeout_preserves_translation',lambda:native_font_acknowledgement(False,True))
+check('paused_native_font_resumes_without_changing_translation',lambda:native_font_acknowledgement(True,True))
 
 def startup_prepare_enable():
     entry = static_entry()
@@ -519,6 +555,55 @@ lua = LuaRuntime(unpack_returned_tuples=True, register_eval=False, register_buil
 lua.globals().STREAM = lua.execute((SOURCE / 'text_stream.lua').read_text(encoding='utf-8-sig'))
 for item in lua.execute((HERE / 'stream_fixture.lua').read_text(encoding='utf-8')).values():
     checks.append({'name': 'stream:' + item['name'], 'passed': bool(item['passed']), 'detail': item['detail']})
+
+def blueprint_exact_visible_cache():
+    source='Which gate do you want to open?'
+    target='你想打开哪扇门？'
+    row=static_entry(source,'BlueprintHint',provenance='blueprintLocalizedCandidate')
+    _,fx,folder=case({},[row],tables=False,display_cache={source:target})
+    b=fx.addControl('/Game/Maps/Start.Start:PersistentLevel.Controller.Menu.WidgetTree.Question',source,False)
+    fx.advance(.3);fx.pump()
+    require(b.source==source and b.writes==0,'off-viewport label received a write')
+    require(not request(fx,folder,1,'translationPoll')['result']['blueprintDisplayed'],'off-viewport observation counted as a display receipt')
+    b.attached=True
+    b.panel=fx.hiddenPanel
+    fx.advance(.3);fx.pump()
+    require(b.writes==0,'hidden parent leaked a blueprint translation')
+    b.panel=None;b.source=source[:14]
+    fx.advance(.3);fx.pump();b.source=source[:19];fx.advance(.3);fx.pump()
+    require(b.source==source[:19] and b.writes==0,'partial blueprint string received a write')
+    b.source=source;b.visible=False;fx.advance(.3);fx.pump()
+    require(b.writes==0,'hidden blueprint widget received a write')
+    b.visible=True;fx.advance(.3);fx.pump()
+    require(b.source==target and b.writes==1,'exact live blueprint label was not updated')
+    require(not writes(fx,'Neutral.Menu'),'new display-only entry created a native identity')
+    require(source in request(fx,folder,2,'translationPoll')['result']['blueprintDisplayed'],'visible exact readback missing from individual receipts')
+    request(fx,folder,3,'translationApply',epoch=0,entries=[dict(source=source,text='要打开哪扇门？')])
+    require(b.source=='要打开哪扇门？','live correction did not supersede startup display-only value')
+    request(fx,folder,4,'translationDisable')
+    require(b.source==source,'original blueprint label not restored')
+check('blueprint_exact_visible_viewport_and_restorable_display_only',blueprint_exact_visible_cache)
+
+def independently_registered_blueprint():
+    source='Another glass, please.'
+    target='请再给我一杯。'
+    row=static_entry(source,'KnownBlueprint',provenance='blueprintLocalizedCandidate')
+    _,fx,folder=case({},[row],initial={'Neutral.Menu\0KnownBlueprint':source},tables=False,display_cache={source:target})
+    require(fx.display['Neutral.Menu\0KnownBlueprint']==target,'existing independently resolved native identity regressed')
+    require(source in request(fx,folder,1,'translationPoll')['result']['blueprintDisplayed'],'verified native identity did not report its readback')
+    request(fx,folder,2,'translationDisable')
+    require(fx.display['Neutral.Menu\0KnownBlueprint']==source,'independently verified native identity did not restore')
+check('display_cache_preserves_preexisting_verified_native_identity',independently_registered_blueprint)
+
+def approved_nonchinese_target():
+    source='你想打开哪扇门？';target='Quelle porte veux-tu ouvrir ?'
+    row=static_entry(source,'FrenchTarget',provenance='blueprintLocalizedCandidate')
+    _,fx,folder=case({},[row],tables=False,display_cache={source:target})
+    b=fx.addControl('/Engine/Transient.Game.Menu.WidgetTree.Prompt',source,False);b.attached=True
+    fx.advance(.3);fx.pump()
+    require(b.source==target,'Chinese blueprint source could not display a non-Chinese target')
+    require(source in request(fx,folder,1,'translationPoll')['result']['blueprintDisplayed'],'non-Chinese target receipt missing')
+check('blueprint_exact_match_accepts_chinese_source_and_nonchinese_target',approved_nonchinese_target)
 
 def source_pair_receipt():
     _,fx,folder=case({},[],tables=False)

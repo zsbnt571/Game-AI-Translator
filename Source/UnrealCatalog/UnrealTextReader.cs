@@ -25,7 +25,7 @@ internal static class UnrealTextReader
        // This byte scan does not establish that the surrounding bytes belong
        // to a UFunction script. Runtime must confirm the existing localization
        // identity and exact source before allowing any registration.
-       yield return new(scriptNamespace,scriptKey,scriptSource,"en",new(),CatalogText.BlueprintLocalizedCandidate);i=scriptAt-1;continue;
+       yield return new(scriptNamespace,scriptKey,scriptSource,"en",new(),CatalogText.BlueprintLocalizedCandidate,[new("","byte:"+i,"blueprint-candidate","")]);i=scriptAt-1;continue;
       }
      }
     }
@@ -37,7 +37,7 @@ internal static class UnrealTextReader
    int p=i+5;var ns=ReadString(data,ref p,512);if(ns is null||ns.Any(char.IsControl))continue;
    var key=ReadString(data,ref p,256);if(key is null||!IsGuidKey(key))continue;
    var source=ReadString(data,ref p,6000);if(source is null||!Accept(source))continue;
-   yield return new(ns,key,source,"en",new());i=p-1;
+   yield return new(ns,key,source,"en",new(),origins:[new("","byte:"+i,"serialized-ftext","")]);i=p-1;
   }
  }
  private static bool IsGuidKey(string value)=>value.Length==32&&value.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F');

@@ -16,10 +16,11 @@ internal sealed class DesktopActionState(string text) : DesktopLabelState
 }
 internal sealed class GameDetailPresentation
 {
-    internal bool SelectionPending;
+    internal DesktopLabelState EntryCoverage {get;}=new();
+    internal DesktopActionState PrepareRemaining {get;}=new("提前补译…"){Text="提前补译…",Visible=false};
+    internal bool SelectionPending, ScreenTranslationPrimary;
     internal bool Notes, Modifying, RpgModification, RenpyModification, NovelModification, UnsupportedModification, FileDetails;
     internal DesktopActionState Launch { get; } = new("启动游戏") { Text = "启动游戏" };
-    internal DesktopActionState LaunchArrow { get; } = new("") { Text = "" };
     internal DesktopActionState Return { get; } = new("返回游戏") { Text = "返回游戏" };
     internal DesktopActionState Restart { get; } = new("重启游戏") { Text = "重启游戏" };
     internal DesktopActionState Exit { get; } = new("退出游戏") { Text = "退出游戏", Visible = false, Enabled = false };
@@ -29,20 +30,21 @@ internal sealed class GameDetailPresentation
     internal DesktopLabelState MissingPath { get; } = new() { Visible=false };
     internal DesktopActionState FolderOpen { get; } = new("打开游戏文件夹") { Text = "打开游戏文件夹" };
     internal DesktopActionState NotesTab { get; } = new("游戏笔记") { Text = "游戏笔记" };
+    internal int Section { get; set; } = 1;
     internal DesktopActionState TranslationTab { get; } = new("游戏翻译") { Text = "游戏翻译" };
     internal DesktopActionState ModificationTab { get; } = new("游戏修改") { Text = "游戏修改" };
     internal DesktopActionState CompactReturn { get; } = new("返回游戏") { Text = "返回游戏" };
     internal DesktopActionState CompactLaunch { get; } = new("启动游戏") { Text = "启动游戏" };
-    internal DesktopActionState CompactLaunchArrow { get; } = new("") { Text = "" };
     internal DesktopActionState CompactRestart { get; } = new("重启游戏") { Text = "重启游戏" };
     internal DesktopActionState CompactExit { get; } = new("退出游戏") { Text = "退出游戏", Visible = false, Enabled = false };
     internal DesktopActionState CompactRename { get; } = new("编辑名称") { Text = "编辑名称" };
     internal DesktopActionState CompactMore { get; } = new("···") { Text = "···" };
     internal DesktopActionState ToggleTranslation { get; } = new("开启翻译") { Text = "开启翻译" };
     internal DesktopActionState TranslateLaunch { get; } = new("翻译并启动") { Text = "翻译并启动" };
-    internal DesktopActionState PrepareText { get; } = new("读取文本与准备译文") { Text = "读取文本与准备译文" };
+    internal DesktopActionState MissingText { get; } = new("还没翻的") { Text = "还没翻的" };
+    internal DesktopActionState PrepareText { get; } = new("离线预译") { Text = "离线预译" };
     internal DesktopActionState Restore { get; } = new("恢复游戏文件（保留译文）") { Text = "恢复游戏文件（保留译文）" };
-    internal DesktopActionState Install { get; } = new("应用翻译") { Text = "应用翻译" };
+    internal DesktopActionState Install { get; } = new("安装翻译组件") { Text = "安装翻译组件" };
     internal DesktopActionState Retry { get; } = new("重试失败项") { Text = "重试失败项" };
     internal DesktopActionState ScanKeyEdit { get; } = new("编辑") { Text = "编辑" };
     internal DesktopActionState ScreenTranslation { get; } = new("屏幕翻译并启动") { Text = "屏幕翻译并启动" };
@@ -55,6 +57,7 @@ internal sealed class GameDetailPresentation
     internal DesktopLabelState Status { get; } = new();
     internal DesktopLabelState CompactTitle { get; } = new();
     internal DesktopLabelState TranslationStatus { get; } = new();
+    internal DesktopLabelState LaunchTiming { get; } = new();
     internal DesktopLabelState ActionFeedback { get; } = new();
     internal DesktopLabelState ScanKey { get; } = new();
     internal DesktopLabelState ScreenStatus { get; } = new();
@@ -73,7 +76,7 @@ public sealed partial class MainForm
         GameDetail.SelectionPending=false;
         _ = PollIndependentGameSpeedAsync();
         var game=_selectedGame; var state=_desktopGameState;
-        GameDetail.Install.Text=state?.Action??"应用翻译";
+        GameDetail.Install.Text=state?.Action??"安装翻译组件";
         var session=game is null?null:_gameSessions.Get(game);
         bool missing=LibraryGameAvailability.Missing(game);
         GameDetail.MissingPath.Visible=missing;GameDetail.MissingPath.Text=LibraryGameAvailability.Hint;
@@ -89,6 +92,7 @@ public sealed partial class MainForm
         bool embedded=EmbeddedGameAdapters.Handles(game);
         
         bool supported=GameCapabilities.EmbeddedTranslation(game);
+        GameDetail.ScreenTranslationPrimary=game is not null&&!supported;
         var translationPresentation=TranslationPresentation(game);
         SetLabelText(GameDetail.Badge,translationPresentation.Badge);
         if(GameDetail.FontCapability is not null)SetLabelText(GameDetail.FontCapability,translationPresentation.Font);
@@ -98,14 +102,12 @@ public sealed partial class MainForm
         bool ready=GameTranslationReady(game);
         RenderNativeScreenTranslationState(game,running,stopped,busy,ready);
         if(_wpfDetails&&game is not null)_sessionGamePath=game.ExePath;
-        bool defaultTranslation=GameCapabilities.DefaultTranslationLaunch(game,_fusion?.State.DefaultGameLaunchWithTranslation==true);
-        GameDetail.Launch.Text=defaultTranslation?"翻译并启动":"启动游戏";
-        GameDetail.Launch.Visible=!running; GameDetail.Launch.Enabled=game is not null&&stopped&&!busy&&(!defaultTranslation||ready);
-        GameDetail.LaunchArrow!.Visible=!running; GameDetail.LaunchArrow.Enabled=stopped&&!busy;
+        GameDetail.Launch.Text="普通启动";
+        GameDetail.Launch.Visible=!running; GameDetail.Launch.Enabled=game is not null&&stopped&&!busy;
         bool restarting=IsGameRestartPending(game);
         GameDetail.Return!.Visible=running; GameDetail.Return.Enabled=!busy||restarting;
         GameDetail.Restart!.Visible=running||restarting;GameDetail.Restart.Enabled=restarting||running&&!busy;GameDetail.Restart.Text=restarting?"取消重启":"重启游戏";
-        GameDetail.Exit.Visible=running;GameDetail.Exit.Enabled=running&&!busy;
+        GameDetail.Exit.Visible=running||session?.TranslationRuntimePending==true;GameDetail.Exit.Enabled=GameDetail.Exit.Visible;
         foreach(var button in new[]{GameDetail.Rename,GameDetail.CoverEdit,GameDetail.FolderOpen})if(button is not null)button.Enabled=game is not null&&!busy;
         GameDetail.SelectionLabel.Text=game is null?"双击游戏进入详细主页":game.Name+(GameChineseNameText.Length>0?" · "+GameChineseNameText:"");
         GameDetail.Status.Text=_gameDetecting?"正在识别游戏…":busy?"正在处理此游戏…":session?.LaunchPending==true?"正在等待游戏启动…":running?"游戏运行中":stopped?"游戏未运行":"正在核对游戏状态…";
@@ -114,12 +116,12 @@ public sealed partial class MainForm
         GameDetail.Status.ForeColor=running?Color.SeaGreen:UiTheme.Current.SecondaryText;
         GameDetail.NotesTab.Enabled=GameDetail.TranslationTab!.Enabled=GameDetail.ModificationTab!.Enabled=game is not null&&!_gameDetecting;
         int section=session?.Section??1;
+        GameDetail.Section=section;
         var modifying=section==2;
         GameDetail.Notes=section==0;GameDetail.NotesTab.Primary=section==0;
         GameDetail.Modifying=modifying;
         GameDetail.CompactTitle.Visible=modifying;GameDetail.CompactTitle.Text=game?.Name??"";
         GameDetail.CompactLaunch.Visible=modifying&&GameDetail.Launch.Visible;GameDetail.CompactLaunch.Enabled=GameDetail.Launch.Enabled;GameDetail.CompactLaunch.Text=GameDetail.Launch.Text;
-        GameDetail.CompactLaunchArrow.Visible=modifying&&GameDetail.LaunchArrow.Visible;GameDetail.CompactLaunchArrow.Enabled=GameDetail.LaunchArrow.Enabled;
         GameDetail.CompactReturn.Visible=modifying&&running;GameDetail.CompactReturn.Enabled=!busy||restarting;
         GameDetail.CompactRestart.Visible=modifying&&(running||restarting);GameDetail.CompactRestart.Enabled=restarting||running&&!busy;GameDetail.CompactRestart.Text=restarting?"取消重启":"重启游戏";
         GameDetail.CompactExit.Visible=modifying&&running;GameDetail.CompactExit.Enabled=GameDetail.Exit.Enabled;
@@ -149,11 +151,15 @@ public sealed partial class MainForm
         }
         }
         GameDetail.TranslateLaunch!.Visible=!running; GameDetail.TranslateLaunch.Enabled=stopped&&supported&&ready&&!busy;
-        bool canPrepare=game is not null&&CatalogTranslationPreparation.Supports(game);
-        if(GameDetail.PrepareText is not null){GameDetail.PrepareText.Visible=canPrepare;GameDetail.PrepareText.Enabled=!busy;}
-        if(canPrepare&&!supported&&game is not null){GameDetail.TranslateLaunch.Visible=false;GameDetail.ToggleTranslation!.Visible=false;GameDetail.TranslationStatus!.Text=game.Engine+" · 可读取文本并准备译文；游戏内显示尚未接入。";}
+        var offlineCapability=game is null?null:OfflineTranslationCapabilities.Inspect(game);
+        bool canPrepare=offlineCapability?.CanRead==true;
+        GameDetail.EntryCoverage.Text="";
+        GameDetail.PrepareRemaining.Visible=false;
+        if(GameDetail.PrepareText is not null){GameDetail.PrepareText.Visible=canPrepare;GameDetail.PrepareText.Enabled=canPrepare&&!busy;}
+        GameDetail.MissingText.Visible=canPrepare;GameDetail.MissingText.Enabled=canPrepare&&!busy;
+        if(canPrepare&&!supported&&game is not null){GameDetail.TranslateLaunch.Visible=false;GameDetail.ToggleTranslation!.Visible=false;GameDetail.TranslationStatus!.Text=offlineCapability!.OfflineUse;}
         GameDetail.Restore!.Enabled=(rpg||current&&state?.HasRecord==true)&&stopped&&!busy;
-        GameDetail.Install!.Enabled=supported&&ready&&stopped&&!busy;
+        GameDetail.Install!.Enabled=supported&&stopped&&!busy;
         GameDetail.Install.Visible=supported&&stopped;
         GameDetail.Retry!.Visible=rpg&&SelectedDataSession()?.Translation?.Enabled==true&&SelectedDataSession()?.Translation?.FailedCount>0;
         if(rpg||renpy||embedded)
@@ -165,24 +171,40 @@ public sealed partial class MainForm
             var activation=GameTranslationActivation.Resolve(connected,reconnect,ready,busy,restarting,data?.Translation,session?.TranslationRuntimePending==true);
             GameDetail.ToggleTranslation.Enabled=activation.Enabled;
             GameDetail.ToggleTranslation.Text=activation.Text;
-            GameDetail.TranslationStatus.Text=restorePending?data!.Translation!.Status:connected?(data!.Translation?.Status??"游戏已连接，翻译关闭。可在游玩时开启，无需重启。"):
+            GameDetail.TranslationStatus.Text=restorePending?data!.Translation!.Status:connected?(data!.Translation?.Status??TranslationFrameCommands.OffStatus(data.Connection)):
                 running?(restarting?activation.Hint:(!string.IsNullOrEmpty(session?.TranslationBlockedReason)?"本次翻译未接入："+session.TranslationBlockedReason+"\n":"")+(busy?"正在连接游戏…":activation.Hint)):
                 translationPresentation.PendingVerification?"已识别到适配方式。点击“翻译并启动”，连接后会自动开启翻译；首次使用请进入菜单或对话查看效果。":
                 "点击“翻译并启动”可连接游戏并开启翻译；普通启动后，也可在连接成功时手动开启。";
             if(connected&&data?.Translation is {Enabled:true,RestorePending:false} activeTranslation)
             {
-                var progress=TranslationProgressPresentation.Describe(activeTranslation.Snapshot);
+                GameDetail.PrepareRemaining.Visible=offlineCapability?.CanPrepare==true && activeTranslation.Snapshot.Coverage?.Prepare>0;
+                GameDetail.PrepareRemaining.Enabled=!busy;
                 GameDetail.TranslationStatus.Text=TranslationProgressPresentation.Overview(activeTranslation.Snapshot);
                 if(activeTranslation.CacheWarning.Length>0)GameDetail.TranslationStatus.Text+="\n"+activeTranslation.CacheWarning;
                 if(activeTranslation.Snapshot.RuntimeNote.Length>0)GameDetail.TranslationStatus.Text+="\n"+activeTranslation.Snapshot.RuntimeNote;
             }
             if(!ready&&data?.Translation?.Enabled!=true)
                 GameDetail.TranslationStatus.Text="翻译方案尚未配置完整。请点击方案旁的“编辑”，补齐提示的必填项。\n"+GameDetail.TranslationStatus.Text;
-            GameDetail.Retry!.Visible=connected&&data?.Translation?.Enabled==true&&data.Translation.FailedCount>0;
+            GameDetail.Retry!.Visible=connected&&data?.Translation?.Enabled==true&&(data.Translation.FailedCount>0||data.Translation.Reconnecting||data.Translation.ReconnectStopped);
             GameDetail.Retry.Enabled=!busy&&data?.Translation?.RestorePending!=true;
+            var runtime=data?.Translation;
+            GameDetail.Retry.Text=runtime?.Reconnecting==true?"停止重连":runtime?.ReconnectStopped==true?"继续重连":"重试失败项";
+            if(runtime?.Reconnecting==true||runtime?.ReconnectStopped==true)GameDetail.TranslationStatus.Text+="\n"+runtime.ReconnectStatus;
             GameDetail.Restore!.Enabled=stopped&&!busy&&(embedded?state?.HasRecord==true:!renpy||RenpyGameAdapter.HasRecord(game!.ExePath));
         }
+        if(game is not null&&OfflineTranslationCapabilities.TracksMainResource(game.Engine)&&offlineCapability is not null)
+            GameDetail.TranslationStatus.Text=offlineCapability.CanRead?GameDetail.TranslationStatus.Text+"\n"+offlineCapability.Summary:offlineCapability.Reason;
+        if(game is not null && !missing && offlineCapability is not null)
+            GameDetail.EntryCoverage.Text=GameCapabilities.TranslationSummary(game,supported,offlineCapability,_fusion?.State.TranslationContent?.TargetLanguage??UiSettings.TargetLanguage);
+        if(state?.Action==GameComponentSafety.RetryLabel)GameDetail.TranslationStatus.Text=UiLanguage.Text(GameComponentSafety.BlockedHint)+"\n"+GameDetail.TranslationStatus.Text;
+        if(game is not null && TranslationQuota.IsPaused)
+        {
+            GameDetail.TranslationStatus.Text=UiLanguage.Text(TranslationQuota.Message)+"\n"+GameDetail.TranslationStatus.Text;
+            GameDetail.Retry.Visible=true;GameDetail.Retry.Enabled=true;GameDetail.Retry.Text="继续";
+        }
         if(missing)GameDetail.TranslationStatus.Text="重新定位游戏程序后可核对翻译适配；当前可以查看和编辑笔记。";
+        GameDetail.LaunchTiming.Text=session?.LaunchTimingText??"";
+        GameDetail.LaunchTiming.Visible=GameDetail.LaunchTiming.Text.Length>0;
         GameDetail.ActionFeedback.Text=session?.Feedback??""; GameDetail.ActionFeedback.Visible=GameDetail.ActionFeedback.Text.Length>0;
         if(GameDetail.ScanKey is not null)GameDetail.ScanKey.Text=rpg||renpy||embedded?
             translationPresentation.CanToggle?"使用本页翻译开关":translationPresentation.Blocked?"当前无法开关翻译":translationPresentation.OrdinaryLaunch?"翻译开启后可用":"接入后可用":

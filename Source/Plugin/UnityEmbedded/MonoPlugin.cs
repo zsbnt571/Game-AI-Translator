@@ -1,16 +1,16 @@
 using BepInEx;
 using UnityEngine;
-[assembly:System.Reflection.AssemblyVersion("1.1.0.123")]
-[assembly:System.Reflection.AssemblyFileVersion("1.1.0.123")]
+[assembly:System.Reflection.AssemblyVersion("1.1.0.175")]
+[assembly:System.Reflection.AssemblyFileVersion("1.1.0.175")]
 
 namespace Fusion.UnityEmbedded
 {
-    [BepInPlugin("local.fusion.unity.embedded", "Fusion Embedded Translation", "1.1.0.123")]
+    [BepInPlugin("local.fusion.unity.embedded", "Fusion Embedded Translation", "1.1.0.175")]
     public sealed class MonoPlugin : BaseUnityPlugin
     {
         void Awake()
         {
-            if(string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("FUSION_UNITY_PIPE")))return;
+            if(!UnityLaunchBootstrap175.Prepare())return;
             GameObject owner=null;
             try
             {

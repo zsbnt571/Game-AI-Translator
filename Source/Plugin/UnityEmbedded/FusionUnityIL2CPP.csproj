@@ -12,4 +12,11 @@
     <Reference Include="0Harmony"><HintPath>$(LoaderDirectory)\0Harmony.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
   <ItemGroup><EmbeddedResource Include="FontAssets/*"><LogicalName>Fusion.UnityEmbedded.FontAssets.%(Filename)%(Extension)</LogicalName></EmbeddedResource></ItemGroup>
+  <Target Name="VerifyFontAssets" BeforeTargets="PrepareResources">
+    <PropertyGroup>
+      <FontVerificationShell Condition="'$(OS)' == 'Windows_NT'">powershell.exe</FontVerificationShell>
+      <FontVerificationShell Condition="'$(FontVerificationShell)' == ''">pwsh</FontVerificationShell>
+    </PropertyGroup>
+    <Exec Command="$(FontVerificationShell) -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)VerifyFontAssets.ps1&quot;" />
+  </Target>
 </Project>

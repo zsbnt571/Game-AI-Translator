@@ -17,6 +17,7 @@ internal sealed class WpfTranslationContentEditor : IDisposable
     private bool syncing;
     internal WC.Border Content { get; }
     internal WC.StackPanel Footer { get; } = new();
+    internal WC.Button SaveButton { get; }
 
     internal WpfTranslationContentEditor(ITranslationContentHost host)
     {
@@ -30,6 +31,7 @@ internal sealed class WpfTranslationContentEditor : IDisposable
         chrome.Add(() => W.Automation.AutomationProperties.SetName(target, UiLanguage.Text("目标语言")));
         var characterEnhancement = Check("角色与性别增强", nameof(state.CharacterGenderEnhancementEnabled));
         characterEnhancement.Margin = new(0, 10, 0, 4);
+        characterEnhancement.Click+=(_,_)=>{if(characterEnhancement.IsChecked==true)host.OpenGameGender(state.TargetLanguage);};
         targetColumn.Children.Add(characterEnhancement);
         var characterHint = Text("根据可靠角色信息调整译文。关闭后使用普通翻译，已有译文和角色设置会保留。");
         Identify(characterHint, "CharacterGenderEnhancementHint");
@@ -75,6 +77,9 @@ internal sealed class WpfTranslationContentEditor : IDisposable
         Row(body, "文字保护", protections);
         var save = WpfThemeResources.Button("保存翻译内容", null, () => host.NativeSaveTranslationContent(), primary: true);
         save.HorizontalAlignment = W.HorizontalAlignment.Left; save.MinHeight = 36; save.Padding = new(12, 5, 12, 5);
+        SaveButton = save;
+        save.ToolTip = "Ctrl+S";
+        W.Automation.AutomationProperties.SetAcceleratorKey(save, "Ctrl+S");
         Identify(save, "SaveTranslationContent");
         chrome.Add(() => { WpfThemeResources.SetButton(save, UiLanguage.Text("保存翻译内容"), null, true); save.Background = WpfDrawing.Brush(SettingsColors.PrimaryFill); });
         var actions = new WC.WrapPanel(); save.Margin = new(0, 0, 12, 4); actions.Children.Add(save); Row(Footer, "", actions);
@@ -144,7 +149,7 @@ internal sealed class WpfTranslationContentEditor : IDisposable
         {
             if (box.IsDropDownOpen) return;
             for (var p = System.Windows.Media.VisualTreeHelper.GetParent(box); p is not null; p = System.Windows.Media.VisualTreeHelper.GetParent(p))
-                if (p is WC.ScrollViewer scroll) { scroll.ScrollToVerticalOffset(scroll.VerticalOffset - e.Delta); break; }
+                if (p is WC.ScrollViewer scroll) { WpfScrollRouting.Scroll(scroll,e.Delta); break; }
             e.Handled = true;
         };
         return box;

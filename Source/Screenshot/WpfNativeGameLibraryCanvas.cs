@@ -20,6 +20,7 @@ internal sealed partial class NativeGameLibraryGrid
         UpdateScrollRange();
         if (widthChanged) RestoreResizeAnchor();
         NotifyPageScroll();
+        RefreshPointerPosition();
     }
     public W.FrameworkElement NativeView => wpfCanvas ??= new WpfLibraryCanvas(this);
     private void InitializeWpfCanvas() => wpfCanvas = new WpfLibraryCanvas(this);
@@ -57,9 +58,15 @@ internal sealed partial class NativeGameLibraryGrid
     private IEnumerable<int> VisibleTileIndices(Rectangle viewport)
     {
         if (tiles.Length == 0 || viewport.Width <= 0 || viewport.Height <= 0) yield break;
+        if(ListMode)
+        {
+            int relative=viewport.Top+scrollOffset.Y-S(3)-(pageScrollEnabled?pageLeadingHeight:0);
+            for(int i=ListIndexAt(relative);i<tiles.Length;i++){var bounds=BoundsFor(i);if(bounds.Top>viewport.Bottom)break;if(bounds.IntersectsWith(viewport))yield return i;}
+            yield break;
+        }
         var cell = Cell;
         int stride = ShelfMode ? cell.Width + S(12) : cell.Height + S(12);
-        int start = ShelfMode ? viewport.Left + scrollOffset.X - S(2) : viewport.Top + scrollOffset.Y - S(3) - (pageScrollEnabled?pageLeadingHeight:0);
+        int start = ShelfMode ? viewport.Left + scrollOffset.X - S(2+HorizontalInset) : viewport.Top + scrollOffset.Y - S(3) - (pageScrollEnabled?pageLeadingHeight:0);
         int end = ShelfMode ? viewport.Right + scrollOffset.X : viewport.Bottom + scrollOffset.Y - (pageScrollEnabled?pageLeadingHeight:0);
         int firstRow = Math.Max(0, (int)Math.Floor(start / (double)Math.Max(1, stride)));
         int lastRow = Math.Max(firstRow, end / Math.Max(1, stride));
@@ -69,29 +76,48 @@ internal sealed partial class NativeGameLibraryGrid
         for (int i = first; i <= last; i++) if (BoundsFor(i).IntersectsWith(viewport)) yield return i;
     }
 
-    private sealed class WpfLibraryCanvas : W.FrameworkElement
+    private sealed partial class WpfLibraryCanvas : W.FrameworkElement, IFluencyCardView
     {
         private readonly NativeGameLibraryGrid grid;
         internal NativeGameLibraryGrid Owner => grid;
+        int IFluencyCardView.VisibleCards(W.FrameworkElement owner)
+        {
+            if (Visibility != W.Visibility.Visible || !owner.IsAncestorOf(this)) return 0;
+            var visible = Rect(grid.ContentViewport);
+            for (W.DependencyObject? parent = WM.VisualTreeHelper.GetParent(this); parent is WM.Visual ancestor; parent = WM.VisualTreeHelper.GetParent(parent))
+            {
+                if (ancestor is W.UIElement { Visibility: not W.Visibility.Visible }) return 0;
+                if (ancestor is W.FrameworkElement element && (element.ClipToBounds || element is W.Controls.ScrollContentPresenter || element == owner))
+                {
+                    var inverse = TransformToAncestor(ancestor).Inverse;
+                    if (inverse == null) return 0;
+                    visible.Intersect(inverse.TransformBounds(new W.Rect(element.RenderSize)));
+                    if (visible.IsEmpty) return 0;
+                }
+                if (ancestor == owner) break;
+            }
+            return grid.VisibleTileIndices(Rectangle.FromLTRB((int)Math.Floor(visible.Left * Scale), (int)Math.Floor(visible.Top * Scale),
+                (int)Math.Ceiling(visible.Right * Scale), (int)Math.Ceiling(visible.Bottom * Scale))).Count();
+        }
         private readonly ConditionalWeakTable<LibraryTile, TileDrawing> drawings = new();
-        private bool wheelAnimating;
-        private int wheelStart, wheelTarget;
-        private long wheelStarted;
+        private readonly WpfWheelMotion wheelMotion;
         private string? fontFamilyName;
         private WM.Typeface regularTypeface = null!, boldTypeface = null!;
         private System.Windows.Interop.HwndSource? inputSource;
         private sealed class TileDrawing
         {
-            internal int Key;
+            internal int Key, MotionKey;
+            internal CardContentMotion? ContentMotion;
             internal WM.DrawingGroup? Drawing, CardDrawing, CoverDrawing;
             internal WM.Imaging.BitmapSource? CoverBitmap;
             internal W.Rect CoverRasterBounds, CoverPlacedBounds;
+            internal W.Rect TagOverflow = W.Rect.Empty;
             internal bool UsesCoverRaster;
             internal CoverRasterKey? CoverKey, FailedCoverKey;
             internal long CoverBytes;
             internal LinkedListNode<TileDrawing>? CoverNode;
         }
-        private readonly record struct CoverRasterKey(Bitmap Source, W.Rect Box, double Scale, int Background, int Control);
+        private readonly record struct CoverRasterKey(Bitmap Source, W.Rect Box, double Scale, int Background, int Control, bool SquareCorners);
         private readonly LinkedList<TileDrawing> coverRasters = new();
         private readonly HashSet<TileDrawing> visibleCoverRasters = new();
         private const long CoverRasterBudget = 32L * 1024 * 1024;
@@ -106,14 +132,28 @@ internal sealed partial class NativeGameLibraryGrid
         internal WpfLibraryCanvas(NativeGameLibraryGrid grid)
         {
             this.grid = grid;
+            Loaded += (_, _) => WpfFluencyRecorder.CardsChanged(); Unloaded += (_, _) => WpfFluencyRecorder.CardsChanged();
+            wheelMotion = new(() => grid.ScrollValue, () => grid.ScrollMaximum,
+                offset => grid.SetScrollValue((int)Math.Round(offset), animated: true));
+            AddVisualChild(cardsVisual);
+            localRaised.Children.Add(raisedVisual);
+            AddVisualChild(localRaised);
+            AddVisualChild(adornmentsVisual);
             
-            Focusable = true; ClipToBounds = true; SnapsToDevicePixels = true; UseLayoutRounding = true;
+            Focusable = true; FocusVisualStyle = null; ClipToBounds = true; SnapsToDevicePixels = true; UseLayoutRounding = true;
             // This view is the only owner of the visible viewport.
             WM.TextOptions.SetTextFormattingMode(this, WM.TextFormattingMode.Display);
             WM.TextOptions.SetTextRenderingMode(this, WM.TextRenderingMode.ClearType);
             WM.RenderOptions.SetBitmapScalingMode(this, WM.BitmapScalingMode.LowQuality);
             W.Automation.AutomationProperties.SetName(this, "游戏库");
             WpfUiLanguage.Property(this,W.Automation.AutomationProperties.NameProperty,"游戏库");
+            GotKeyboardFocus += (_,_)=>
+            {
+                if(grid.tiles.Length==0 || !(bool)GetValue(WpfFocusCues.KeyboardInputProperty))return;
+                if(!grid.tiles.Any(t=>SamePath(t.Game.ExePath,grid.selected)))grid.selected=grid.tiles[0].Game.ExePath;
+                grid.keyboardFocus=true;RefreshFocus();
+            };
+            LostKeyboardFocus += (_,_)=>grid.ClearKeyboardFocus();
             MouseDown += (_, e) =>
             {
                 if (e.ChangedButton is WI.MouseButton.XButton1 or WI.MouseButton.XButton2) return;
@@ -133,12 +173,17 @@ internal sealed partial class NativeGameLibraryGrid
             };
             MouseMove += (_, e) =>
             {
+                if (pointerWindow?.IsActive == false) { ApplyPointerPosition(null); return; }
                 var point = Point(e.GetPosition(this));
+                int last=grid.hover;
                 grid.OnMouseMove(new(e.LeftButton == WI.MouseButtonState.Pressed ? MouseButtons.Left : MouseButtons.None, 0, point.X, point.Y, 0));
+                if(last!=grid.hover)UpdateNameTooltip(false);
                 Cursor = grid.Cursor == Cursors.Hand ? WI.Cursors.Hand : WI.Cursors.Arrow;
             };
-            MouseLeave += (_, _) => grid.OnMouseLeave(EventArgs.Empty);
-            LostMouseCapture += (_, _) => { grid.scrollDragging = false; grid.selecting = false; grid.boxScrollTimer?.Stop(); InvalidateVisual(); };
+            MouseLeave += (_, _) => ApplyPointerPosition(null);
+            MouseEnter += (_, _) => SchedulePointerCheck();
+            LostMouseCapture += (_, _) => { grid.scrollDragging = false; grid.selecting = false; grid.boxScrollTimer?.Stop(); SchedulePointerCheck(); InvalidateVisual(); };
+            PreviewMouseWheel += (_,_)=>grid.ClearKeyboardFocus();
             MouseWheel += (_, e) =>
             {
                 ScrollWheel(e.Delta);
@@ -149,14 +194,17 @@ internal sealed partial class NativeGameLibraryGrid
                 grid.UpdatePresentation(grid.Font,grid.DeviceDpi);
                 inputSource= W.PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource;
                 inputSource?.RemoveHook(HorizontalWheel);inputSource?.AddHook(HorizontalWheel);
+                AttachPointerWindow();
+                AttachRunningAnimation();
             };
-            Unloaded += (_, _) => {StopWheelMotion();inputSource?.RemoveHook(HorizontalWheel);inputSource=null;};
-            IsVisibleChanged += (_, _) => { if (!IsVisible) StopWheelMotion(); };
+            Unloaded += (_, _) => {DetachPointerWindow();ResetHover();StopRunningAnimation();StopWheelMotion();tagPopup?.SetCurrentValue(System.Windows.Controls.Primitives.Popup.IsOpenProperty,false);inputSource?.RemoveHook(HorizontalWheel);inputSource=null;};
+            IsVisibleChanged += (_, _) => { if (!IsVisible) {ResetHover();StopWheelMotion();StopRunningAnimation();}else {AttachRunningAnimation();SchedulePointerCheck();} };
             KeyDown += (_, e) =>
             {
                 StopWheelMotion();
                 var key = (Keys)WI.KeyInterop.VirtualKeyFromKey(e.Key == WI.Key.System ? e.SystemKey : e.Key);
                 var args = new KeyEventArgs(key | Control.ModifierKeys); grid.OnKeyDown(args); e.Handled = args.Handled;
+                if(args.Handled)UpdateNameTooltip(true);
             };
         }
         protected override void OnDpiChanged(W.DpiScale oldDpi,W.DpiScale newDpi)
@@ -168,40 +216,11 @@ internal sealed partial class NativeGameLibraryGrid
         private IntPtr HorizontalWheel(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
         {
             if(message!=0x020e||!IsVisible||!IsMouseOver||!grid.ShelfMode||!grid.HasScrollBar)return IntPtr.Zero;
-            StopWheelMotion();int delta=(short)((wParam.ToInt64()>>16)&0xffff);
-            grid.SetScrollValue(grid.ScrollValue+(int)Math.Round(delta/120d*grid.S(72)));handled=true;return IntPtr.Zero;
+            int delta=(short)((wParam.ToInt64()>>16)&0xffff);
+            wheelMotion.Wheel(-delta,grid.WheelNotch());handled=true;return IntPtr.Zero;
         }
-        internal void ScrollWheel(int delta)
-        {
-            int target = grid.WheelTarget(delta, wheelAnimating ? wheelTarget : grid.ScrollValue);
-            if (!W.SystemParameters.ClientAreaAnimation)
-            { grid.SetScrollValue(target); return; }
-            StartWheelMotion(target);
-        }
-        private void StartWheelMotion(int target)
-        {
-            wheelStart = grid.ScrollValue; wheelTarget = target;
-            if (wheelStart == wheelTarget) { StopWheelMotion(); return; }
-            wheelStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (wheelAnimating) return;
-            wheelAnimating = true;
-            WM.CompositionTarget.Rendering += AdvanceWheel;
-        }
-        private void AdvanceWheel(object? sender, EventArgs args)
-        {
-            if (!IsVisible || grid.IsDisposed) { StopWheelMotion(); return; }
-            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(wheelStarted).TotalMilliseconds;
-            double t = Math.Clamp(elapsed / 120, 0, 1);
-            double eased = 1 - Math.Pow(1 - t, 3);
-            grid.SetScrollValue((int)Math.Round(wheelStart + (wheelTarget - wheelStart) * eased), animated: true);
-            if (t >= 1) StopWheelMotion();
-        }
-        internal void StopWheelMotion()
-        {
-            if (!wheelAnimating) return;
-            wheelAnimating = false;
-            WM.CompositionTarget.Rendering -= AdvanceWheel;
-        }
+        internal void ScrollWheel(int delta) => wheelMotion.Wheel(delta, grid.WheelNotch());
+        internal void StopWheelMotion() => wheelMotion.Stop();
         private Point Point(W.Point point) => new((int)Math.Round(point.X * Scale), (int)Math.Round(point.Y * Scale));
         protected override W.Size MeasureOverride(W.Size availableSize)
         {
@@ -231,7 +250,8 @@ internal sealed partial class NativeGameLibraryGrid
         protected override void OnRender(WM.DrawingContext dc)
         {
             using var timing = DesktopRenderMetrics.Measure("library-wpf");
-            var p = UiTheme.Current;
+            StaticRenderCount++;
+            var p = grid.Palette;
             // Resolve shared text state once per canvas paint, rather than
             // querying the native font and constructing faces for each label.
             string family = grid.Font.FontFamily.Name;
@@ -242,71 +262,122 @@ internal sealed partial class NativeGameLibraryGrid
                 boldTypeface = new(fontFamily, W.FontStyles.Normal, W.FontWeights.Bold, W.FontStretches.Normal);
                 fontFamilyName = family;
             }
-            int presentation = HashCode.Combine(p, family, grid.Font.SizeInPoints, Scale, UiLanguage.Current, CultureInfo.CurrentUICulture.Name, SoftwareCoverRaster);
+            presentation = HashCode.Combine(HashCode.Combine(p, family, grid.Font.SizeInPoints, Scale, UiLanguage.Current, CultureInfo.CurrentUICulture.Name, SoftwareCoverRaster, grid.ShowTags),grid.ShowNames,grid.ShowFrames,grid.RunningBorder);
             dc.DrawRectangle(Brush(p.Main), null, new W.Rect(RenderSize));
             if (grid.tiles.Length == 0)
             {
                 var empty=grid.pageScrollEnabled?new W.Rect(0,(grid.pageLeadingHeight-grid.scrollOffset.Y)/Scale,grid.ContentViewport.Width/Scale,grid.PageContentHeight/Scale):new W.Rect(0,0,ActualWidth,ActualHeight);
                 Text(dc, UiLanguage.Text(grid.EmptyText), empty, p.SecondaryText, center: true, multiline: true);
             }
-            dc.PushClip(new WM.RectangleGeometry(Rect(grid.ContentViewport)));
             var visible = grid.VisibleTileIndices(grid.ContentViewport).ToArray();
+            SyncCardLayers(visible);
             visibleCoverRasters.Clear();
-            foreach (int i in visible) visibleCoverRasters.Add(drawings.GetValue(grid.tiles[i], _ => new TileDrawing()));
-            foreach (int i in visible)
-            {
-                var tile = grid.tiles[i]; var r = Rect(grid.BoundsFor(i));
-                var holder = drawings.GetValue(tile, _ => new TileDrawing());
-                bool selected = grid.selection.Contains(tile.Game.Id), hovered = i == grid.hover, running = grid.runningPaths.Contains(tile.Game.ExePath);
-                int key = HashCode.Combine(HashCode.Combine(r.Width, r.Height, grid.Portrait, grid.ShelfMode, grid.ListMode, selected, hovered, running),
-                    presentation);
-                if (holder.Drawing is null || holder.Key != key)
-                {
-                    var localBounds = new W.Rect(0, 0, r.Width, r.Height);
-                    holder.UsesCoverRaster = CachedCover(tile, holder, CoverBox(localBounds));
-                    if (holder.UsesCoverRaster)
-                    {
-                        var card = new WM.DrawingGroup();
-                        using (var local = card.Open()) DrawCard(local, localBounds, selected, hovered);
-                        card.Freeze(); holder.CardDrawing = card;
-                    }
-                    var drawing = new WM.DrawingGroup();
-                    using (var local = drawing.Open()) DrawTile(local, tile, localBounds, selected, hovered, running, holder.UsesCoverRaster);
-                    drawing.Freeze(); holder.Drawing = drawing; holder.Key = key;
-                }
-                TouchCover(holder);
-                if (holder.UsesCoverRaster)
-                {
-                    dc.PushTransform(new WM.TranslateTransform(r.X, r.Y)); dc.DrawDrawing(holder.CardDrawing); dc.Pop();
-                    DrawPlacedCover(dc, holder, r);
-                }
-                dc.PushTransform(new WM.TranslateTransform(r.X, r.Y)); dc.DrawDrawing(holder.Drawing);
-                if (grid.BatchSelection)
-                {
-                    var box = new W.Rect(10, 10, 24, 24);
-                    dc.DrawRoundedRectangle(Brush(selected ? p.Accent : p.Main), Pen(selected ? p.Accent : p.Border, 1.5), box, 5, 5);
-                    if (selected) { dc.DrawLine(Pen(Color.White, 2), new(15, 22), new(20, 27)); dc.DrawLine(Pen(Color.White, 2), new(20, 27), new(29, 17)); }
-                }
-                dc.Pop();
-            }
+            foreach(int index in visible)visibleCoverRasters.Add(drawings.GetValue(grid.tiles[index], _ => new TileDrawing()));
+            foreach(int index in visible)PaintCard(index);
+            using var overlay=adornmentsVisual.RenderOpen();
             var selectionBox = grid.selectionBox;
             if (grid.selecting && selectionBox.Width > 0 && selectionBox.Height > 0)
-                dc.DrawRectangle(Brush(Color.FromArgb(35, p.Accent)), Pen(p.Accent), Rect(selectionBox));
-            dc.Pop();
+                overlay.DrawRectangle(Brush(Color.FromArgb(35, p.Accent)), Pen(p.Accent), Rect(selectionBox));
+
             if (grid.HasScrollBar)
             {
                 var thumb = Rect(grid.ScrollThumb); double thickness = grid.scrollDragging || grid.scrollHover ? 6 : 4;
                 var ink = grid.ShelfMode ? new W.Rect(thumb.X, thumb.Y + (thumb.Height - thickness) / 2, thumb.Width, thickness)
                     : new W.Rect(thumb.X + (thumb.Width - thickness) / 2, thumb.Y, thickness, thumb.Height);
-                dc.DrawRoundedRectangle(Brush(Color.FromArgb(grid.scrollDragging ? 230 : grid.scrollHover ? 185 : 115, p.SecondaryText)), null, ink, thickness / 2, thickness / 2);
+                overlay.DrawRoundedRectangle(Brush(Color.FromArgb(grid.scrollDragging ? 230 : grid.scrollHover ? 185 : 115, p.SecondaryText)), null, ink, thickness / 2, thickness / 2);
             }
             // Decoding happens on the worker and is bounded to the viewport.
             grid.QueueTileImages();
             QueueCoverPrewarm();
+            RebuildRunningOverlay();
+        }
+        private void DrawTileAt(WM.DrawingContext dc,int i,int presentation,LibraryBorderProfile profile)
+        {
+            var p=grid.Palette;
+            var tile = grid.tiles[i]; var r = Rect(grid.BoundsFor(i));
+            var holder = drawings.GetValue(tile, _ => new TileDrawing());
+            bool selected = grid.selection.Contains(tile.Game.Id), running = grid.runningPaths.Contains(tile.Game.ExePath);
+            bool decorated=profile.HasColoredRim;
+            int key = HashCode.Combine(HashCode.Combine(r.Width, r.Height, grid.Portrait, grid.ShelfMode, grid.ListMode, selected, running),
+                HashCode.Combine(presentation,decorated,MaterialPadding(profile),profile.Rim!.InnerInset(profile.Mode),profile.Rim.InnerRadius(profile.Mode)));
+            if (holder.Drawing is null || holder.Key != key)
+            {
+                var localBounds = new W.Rect(0, 0, r.Width, r.Height);
+                holder.UsesCoverRaster = CachedCover(tile, holder, TileCoverBox(localBounds,profile),decorated);
+                if (holder.UsesCoverRaster)
+                {
+                    var card = new WM.DrawingGroup();
+                    using (var local = card.Open()) DrawCard(local, localBounds, selected, decorated);
+                    card.Freeze(); holder.CardDrawing = card;
+                }
+                var drawing = new WM.DrawingGroup();
+                holder.TagOverflow=W.Rect.Empty;
+                using (var local = drawing.Open()) DrawTile(local, tile, localBounds, selected, profile, holder.UsesCoverRaster, i,holder);
+                drawing.Freeze(); holder.Drawing = drawing; holder.Key = key;
+            }
+            TouchCover(holder);
+            // The content stays inside the fixed inner metal edge; only the outside flows.
+            var contentBounds=r;double contentRadius=12;
+            if(decorated)
+            {
+                double inset=profile.Rim!.InnerInset(profile.Mode);
+                contentBounds.Inflate(-inset,-inset);contentRadius=profile.Rim.InnerRadius(profile.Mode);
+            }
+            if(decorated && grid.ShowFrames)
+            {
+                // Fill beneath the antialiased join as well. The face and rim still
+                // use the same inner contour at fractional display scales.
+                double overlap=.5/Scale;
+                var backing=contentBounds;backing.Inflate(overlap,overlap);
+                dc.DrawRoundedRectangle(Brush(p.Secondary),null,backing,contentRadius+overlap,contentRadius+overlap);
+            }
+            dc.PushClip(new WM.RectangleGeometry(contentBounds,contentRadius,contentRadius));
+            if (holder.UsesCoverRaster)
+            {
+                dc.PushTransform(new WM.TranslateTransform(r.X, r.Y)); dc.DrawDrawing(holder.CardDrawing); dc.Pop();
+                DrawPlacedCover(dc, holder, r);
+            }
+            dc.PushTransform(new WM.TranslateTransform(r.X, r.Y)); dc.DrawDrawing(holder.Drawing);
+
+            DrawBatchSelection(dc,selected);
+            dc.Pop();dc.Pop();
+            if(running)DrawStatus(dc,r);
+        }
+        private void DrawBatchSelection(WM.DrawingContext dc,bool selected)
+        {
+            if(!grid.BatchSelection)return;
+            var p=grid.Palette;
+            dc.DrawRoundedRectangle(Brush(selected?p.Accent:p.Main),Pen(selected?p.Accent:p.Border,1.5),new W.Rect(10,10,24,24),5,5);
+            if(selected){dc.DrawLine(Pen(Color.White,2),new(15,22),new(20,27));dc.DrawLine(Pen(Color.White,2),new(20,27),new(29,17));}
+        }
+        private void DrawStatus(WM.DrawingContext dc,W.Rect bounds)
+        {
+            var cover=CoverBox(new(0,0,bounds.Width,bounds.Height));
+            var center=new W.Point(bounds.Left+24+(grid.BatchSelection?30:0),bounds.Top+(grid.ListMode?cover.Top:0)+24);
+            dc.DrawEllipse(Brush(Color.FromArgb(210,19,31,36)),null,center,6,6);
+            dc.DrawEllipse(Brush(Color.FromArgb(55,197,104)),null,center,4,4);
         }
         private W.Rect CoverBox(W.Rect r) => grid.ListMode
             ? new W.Rect(6, (r.Height - grid.ListCoverHeight / Scale) / 2, grid.ListCoverWidth / Scale, grid.ListCoverHeight / Scale)
-            : new W.Rect(5, 5, Math.Max(1, r.Width - 10), Math.Max(1, r.Width * (grid.Portrait && !grid.ShelfMode ? 1.24 : .52) - 5));
+            : new W.Rect(grid.ShowFrames?5:0, grid.ShowFrames?5:0, Math.Max(1, r.Width - (grid.ShowFrames?10:0)), Math.Max(1, r.Width * (grid.Portrait ? 1.24 : .52) - (grid.ShowFrames?5:0)));
+        private static double MaterialPadding(LibraryBorderProfile profile)
+        {
+            return profile.HasColoredRim && profile.Mode is (LibraryRunningBorder.SurfaceWave or LibraryRunningBorder.Sunlight)?profile.Rim!.InnerInset(profile.Mode)+6:0;
+        }
+        private W.Rect TileCoverBox(W.Rect r,LibraryBorderProfile profile)
+        {
+            var box=CoverBox(r);double padding=MaterialPadding(profile);
+            if(!grid.ListMode && profile.HasColoredRim)
+            {
+                // Bleed the rectangular cover through the card clip. The rim's inner
+                // contour alone rounds the corners; an extra inset leaves a strip.
+                box=new W.Rect(0,0,r.Width,Math.Max(1,r.Width*(grid.Portrait?1.24:.52)));
+            }
+            // Keep native text/tag sizes. Reserve space inside the thicker new
+            // rims by shortening the image, never by clipping the metadata.
+            if(!grid.ListMode&&padding>0&&(grid.ShowNames||grid.ShowTags))box.Height=Math.Max(1,box.Height-Math.Max(0,padding-5));
+            return box;
+        }
         private void TouchCover(TileDrawing holder)
         {
             if (holder.CoverNode is not { } node || node.List is null) return;
@@ -337,11 +408,11 @@ internal sealed partial class NativeGameLibraryGrid
             }
             dc.DrawDrawing(holder.CoverDrawing);
         }
-        private bool CachedCover(LibraryTile tile, TileDrawing holder, W.Rect box, bool allowEviction = true)
+        private bool CachedCover(LibraryTile tile, TileDrawing holder, W.Rect box, bool decorated, bool allowEviction = true)
         {
             if (!SoftwareCoverRaster || tile.Cover is null) return false;
-            var p = UiTheme.Current;
-            var key = new CoverRasterKey(tile.Cover, box, Scale, p.Secondary.ToArgb(), p.Control.ToArgb());
+            var p = grid.Palette;
+            var key = new CoverRasterKey(tile.Cover, box, Scale, (grid.ShowFrames?p.Secondary:p.Main).ToArgb(), p.Control.ToArgb(), decorated && !grid.ListMode);
             if (holder.FailedCoverKey == key) return false;
             if (holder.CoverBitmap is null || holder.CoverKey != key)
             {
@@ -367,8 +438,8 @@ internal sealed partial class NativeGameLibraryGrid
                 using (var local = visual.RenderOpen())
                 {
                     local.PushTransform(new WM.TranslateTransform(-bounds.X, -bounds.Y));
-                    local.DrawRectangle(Brush(p.Secondary), null, bounds);
-                    local.PushClip(new WM.RectangleGeometry(box, 5, 5));
+                    local.DrawRectangle(Brush(grid.ShowFrames?p.Secondary:p.Main), null, bounds);
+                    local.PushClip(new WM.RectangleGeometry(box, key.SquareCorners?0:5, key.SquareCorners?0:5));
                     local.DrawRectangle(Brush(p.Control), null, box);
                     Image(local, tile.Cover, box, true);
                     local.Pop(); local.Pop();
@@ -406,80 +477,28 @@ internal sealed partial class NativeGameLibraryGrid
                     var tile = grid.tiles[index]; if (tile.Cover is null) continue;
                     var holder = drawings.GetValue(tile, _ => new TileDrawing());
                     var r = Rect(grid.BoundsFor(index));
-                    CachedCover(tile, holder, CoverBox(new W.Rect(0, 0, r.Width, r.Height)), allowEviction: false);
+                    var profile=grid.BorderFor(tile.Game,grid.runningPaths.Contains(tile.Game.ExePath));
+                    CachedCover(tile,holder,TileCoverBox(new(0,0,r.Width,r.Height),profile),profile.HasColoredRim,allowEviction:false);
                     if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 3) break;
                 }
             }));
         }
-        private static void DrawCard(WM.DrawingContext dc, W.Rect r, bool active, bool hover)
+        private void DrawCard(WM.DrawingContext dc, W.Rect r, bool active, bool decorated)
         {
-            var p = UiTheme.Current;
-            dc.DrawRoundedRectangle(Brush(p.Secondary), Pen(active ? p.Accent : hover ? p.SecondaryText : p.Border, active ? 2 : 1), r, 12, 12);
+            var p = grid.Palette;
+            // Decorated tiles already have a continuous face under their inner metal edge.
+            // Painting a second full-size frame also rasterizes a pale outer silhouette.
+            if (!decorated)
+                dc.DrawRoundedRectangle(grid.ShowFrames?Brush(p.Secondary):WM.Brushes.Transparent,
+                    active?Pen(p.Accent,2):grid.ShowFrames?Pen(p.Border):null, r, 12, 12);
         }
-        private void DrawTile(WM.DrawingContext dc, LibraryTile tile, W.Rect r, bool active, bool hover, bool running, bool cachedCover)
+        private void DrawTile(WM.DrawingContext dc, LibraryTile tile, W.Rect r, bool active, LibraryBorderProfile profile, bool cachedCover, int index,TileDrawing holder)
         {
-            var p = UiTheme.Current;
-            if (!cachedCover) DrawCard(dc, r, active, hover);
-            double fontHeight = grid.fontPixelHeight / Scale;
-            string second = tile.Annotation.DisplayName.Length > 0 ? tile.Annotation.DisplayName : tile.Engine;
-            if (grid.ListMode)
-            {
-                var imageBox = CoverBox(r);
-                if (!cachedCover)
-                {
-                dc.PushClip(new WM.RectangleGeometry(imageBox, 5, 5));
-                dc.DrawRectangle(Brush(p.Control), null, imageBox);
-                if (tile.Cover is not null) Image(dc, tile.Cover, imageBox, true);
-                else Icon(dc, "game", new(imageBox.X + (imageBox.Width - 32) / 2, imageBox.Y + (imageBox.Height - 32) / 2, 32, 32), p.Accent);
-                dc.Pop();
-                }
-                double x = imageBox.Right + 15, height = fontHeight + 6, width = r.Width - x - 20;
-                double yText = Math.Max(8, (r.Height - height * (tile.Annotation.Note.Length > 0 ? 3 : 2)) / 2);
-                Text(dc, tile.Game.Name, new(x, yText, Math.Max(1, width - (running ? 80 : 0)), height), p.Text, bold: true);
-                Text(dc, second, new(x, yText + height, Math.Max(1, width), height), p.SecondaryText);
-                if (tile.Annotation.Note.Length > 0) Text(dc, tile.Annotation.Note, new(x, yText + height * 2, Math.Max(1, width), fontHeight + 4), p.SecondaryText);
-                if (running) Text(dc, UiLanguage.Text("运行中"), new(Math.Max(0, r.Width - 85), 7, 75, height), Color.SeaGreen);
-                return;
-            }
-            var cover = CoverBox(r);
-            if (!cachedCover)
-            {
-            dc.PushClip(new WM.RectangleGeometry(cover, 5, 5));
-            dc.DrawRectangle(Brush(p.Control), null, cover);
-            if (tile.Cover is not null) Image(dc, tile.Cover, cover, true);
-            else if(grid.ImageLoadCompleted(tile.Game))Text(dc, UiLanguage.Text("尚无封面"), cover, p.SecondaryText, center: true);
-            dc.Pop();
-            }
-            double y = cover.Bottom + 6, htext = Math.Max(20, fontHeight + 1);
-            var icon = new W.Rect(8, y, 24, 24);
-            if (tile.Icon is not null) Image(dc, tile.Icon, icon, false);
-            else Icon(dc, "game", new(13, y + 5, 14, 14), p.Accent);
-            double tx = icon.Right + 9, tw = Math.Max(1, r.Width - tx - 14);
-            Text(dc, tile.Game.Name, new(tx, y - 1, Math.Max(1, tw - 2), htext), p.Text, bold: true);
-            Text(dc, second, new(tx, y + htext, Math.Max(1, tw - 8), htext), p.SecondaryText);
-            if (running) dc.DrawEllipse(Brush(Color.FromArgb(55, 197, 104)), null, new(cover.Left + 12, cover.Top + 12), 4, 4);
-            if (tile.Annotation.Note.Length > 0)
-            {
-                var paper = tile.Annotation.Color == "lavender" ? Color.FromArgb(231, 226, 252) : tile.Annotation.Color == "mint" ? Color.FromArgb(220, 244, 229) : Color.FromArgb(255, 243, 178);
-                double width = Math.Min(cover.Width * 2 / 3, Math.Max(76, tile.Annotation.Note.Length * grid.Font.SizeInPoints + 18));
-                dc.PushTransform(new WM.TranslateTransform(cover.Right - width - 5, cover.Bottom - 33));
-                dc.PushTransform(new WM.RotateTransform(-5));
-                dc.DrawRectangle(Brush(Color.FromArgb(30, 0, 0, 0)), null, new(2, 2, width, 32));
-                dc.DrawRectangle(Brush(paper), null, new(0, 0, width, 32));
-                Text(dc, tile.Annotation.Note, new(6, 0, Math.Max(1, width - 12), 32), Color.FromArgb(68, 61, 46), size: Math.Max(8, grid.Font.SizeInPoints * .9) * 96 / 72);
-                dc.Pop(); dc.Pop();
-            }
-            if (tile.Annotation.Bookmark)
-            {
-                double x = cover.Right - 22, top = cover.Top;
-                var geometry = new WM.StreamGeometry();
-                using (var path = geometry.Open())
-                {
-                    path.BeginFigure(new(x, top), true, true);
-                    path.PolyLineTo(new W.Point[] { new(x + 10, top), new(x + 10, top + 16), new(x + 5, top + 12), new(x, top + 16) }, true, false);
-                }
-                geometry.Freeze(); dc.DrawGeometry(Brush(p.Accent), null, geometry);
-            }
+            if(!cachedCover)DrawCard(dc,r,active,profile.HasColoredRim);
+            var layout=LayoutOf(tile,r,profile,index);
+            var content=new CardContentMotion();
+            DrawRetainedTile(dc,content,tile,layout,layout,index,cachedCover);
+            holder.TagOverflow=content.TagOverflow;
         }
         private readonly Dictionary<(string, int), WM.Imaging.BitmapSource> icons = [];
         private void Icon(WM.DrawingContext dc, string key, W.Rect rect, Color color)

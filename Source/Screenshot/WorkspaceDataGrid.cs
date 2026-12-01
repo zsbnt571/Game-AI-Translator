@@ -6,10 +6,12 @@ internal sealed class WorkspaceDataGrid:DataGridView
 {
     internal int ActiveSortColumn {get;set;}=-1;
     internal bool SortDescending {get;set;}
+    private WpfWheelMotion? wheel;
     private bool dragging;
     private int dragAnchor;
     internal WorkspaceDataGrid()
     {
+        Disposed += (_,_) => wheel?.Stop();
         DoubleBuffered=true;ScrollBars=ScrollBars.None;BorderStyle=BorderStyle.None;
         CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;
         ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None;EnableHeadersVisualStyles=false;
@@ -74,6 +76,7 @@ internal sealed class WorkspaceDataGrid:DataGridView
     {if(Rows.Count>0)FirstDisplayedScrollingRowIndex=Math.Clamp(first,0,Math.Max(0,Rows.Count-VisibleRows));Invalidate();}
     protected override void OnMouseDown(MouseEventArgs e)
     {
+        wheel?.Stop();
         if(e.Button==MouseButtons.Left&&Rows.Count>VisibleRows&&Track.Contains(e.Location))
         {
             var thumb=Thumb;if(thumb.Contains(e.Location)){dragging=true;dragAnchor=e.Y-thumb.Y;Capture=true;}
@@ -86,6 +89,7 @@ internal sealed class WorkspaceDataGrid:DataGridView
     }
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        wheel?.Stop();
         if(e.KeyCode==Keys.Escape){ClearSelection();CurrentCell=null;e.Handled=e.SuppressKeyPress=true;return;}
         base.OnKeyDown(e);
     }
@@ -99,7 +103,8 @@ internal sealed class WorkspaceDataGrid:DataGridView
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         if(e is HandledMouseEventArgs h)h.Handled=true;
-        int count=SystemInformation.MouseWheelScrollLines<0?VisibleRows:Math.Max(1,SystemInformation.MouseWheelScrollLines);
-        ScrollTo(Math.Max(0,FirstDisplayedScrollingRowIndex)-Math.Sign(e.Delta)*Math.Max(1,Math.Abs(e.Delta)/120)*count);
+        int lines = SystemInformation.MouseWheelScrollLines;
+        (wheel ??= new(() => Math.Max(0,FirstDisplayedScrollingRowIndex), () => Math.Max(0,Rows.Count-VisibleRows),
+            x => ScrollTo((int)Math.Round(x)))).Wheel(e.Delta, lines < 0 ? VisibleRows : lines);
     }
 }

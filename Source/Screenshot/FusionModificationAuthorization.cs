@@ -20,32 +20,61 @@ public sealed partial class MainForm
     private GameDataSession? ModificationSession(GameInfo game)=>game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz"?_dataSessions.GetValueOrDefault(game.ExePath):
         game.AdapterId=="renpy"?_scriptTranslationSessions.GetValueOrDefault(game.ExePath):NovelModification(game)?_embeddedTranslationSessions.GetValueOrDefault(game.ExePath):null;
 
+    private GameDataSession? UnrealGallerySession(GameInfo game) =>
+        game.AdapterId=="unreal" &&
+        _embeddedTranslationSessions.GetValueOrDefault(game.ExePath) is { Connection: UnrealTranslationConnection { Connected:true } } session ? session : null;
+
+    private async Task<string> OpenUnrealGalleryAsync()
+    {
+        if(GameDetail.SelectionPending || _selectedGame is not {} game || UnrealGallerySession(game) is not {} session)
+            return "请先开启修改，并进入游戏自己的画廊。";
+        var reply=await session.Connection.RequestAsync(new(){["op"]="galleryOpenAll"});
+        if(!SameGame(_selectedGame?.ExePath,game.ExePath) || !ReferenceEquals(UnrealGallerySession(game),session))return "";
+        string? status=reply.TryGetProperty("gallery",out var field)?field.GetString():null;
+        return status switch
+        {
+            "invoked" => "已点击游戏自带的全开按钮。请在画廊里选择原先锁着的条目。",
+            "ambiguous" => "当前有多个画廊入口，请在游戏里选定一个。",
+            _ => "当前画面未找到可点击的全开按钮。请先进入画廊或回想菜单。"
+        };
+    }
+
     // Local authorization only. Rendering never discovers or attaches a process.
+    private const string ModificationRestarted = "游戏已重启，请重新开启修改。";
+    private const string ModificationDisconnected = "修改连接已断开，请重新开启修改。";
+    private const string ModificationClosed = "游戏已退出，修改已关闭。";
+
+    private string LostModificationReason(GameInfo game, ModificationAuthorization grant)
+    {
+        if (grant.Revision != _gameSessions.Get(game).Revision) return ModificationRestarted;
+        if (grant.Connection is {} connection)
+        {
+            var session = HasDataModification(game) ? ModificationSession(game) : _embeddedTranslationSessions.GetValueOrDefault(game.ExePath);
+            if (!connection.Connected || !ReferenceEquals(session?.Connection, connection)) return ModificationDisconnected;
+        }
+        if (grant.RuntimeBound && _independentSpeedRuntime?.Authorized(game.ExePath) != true) return ModificationDisconnected;
+        return "";
+    }
+
     private bool ModificationAuthorized(GameInfo game)
     {
-        if(_modificationRevoking.Contains(game.ExePath))return false;
-        if(HasDataModification(game))return ModificationSession(game) is {Enabled:true,Connection.Connected:true}
-            &&(!_modificationAuthorizations.TryGetValue(game.ExePath,out var dataGrant)||!dataGrant.RuntimeBound||_independentSpeedRuntime?.Authorized(game.ExePath)==true);
-        return _modificationAuthorizations.TryGetValue(game.ExePath,out var grant)&&grant.Generic&&!grant.Cancellation.IsCancellationRequested
-            &&grant.Revision==_gameSessions.Get(game).Revision&&(grant.Connection is not null
-                ?grant.Connection.Connected&&ReferenceEquals(_embeddedTranslationSessions.GetValueOrDefault(game.ExePath)?.Connection,grant.Connection)
-                :_independentSpeedRuntime?.Authorized(game.ExePath)==true);
+        if (_modificationRevoking.Contains(game.ExePath)) return false;
+        var grant = _modificationAuthorizations.GetValueOrDefault(game.ExePath);
+        if (grant is not null && (grant.Cancellation.IsCancellationRequested || LostModificationReason(game, grant).Length != 0)) return false;
+        return HasDataModification(game) ? ModificationSession(game) is {Enabled:true,Connection.Connected:true} : grant?.Generic == true;
     }
+
     private ModificationAuthorization? SpeedAuthorization(GameInfo game)
     {
-        if(!ModificationAuthorized(game))return null;
-        var connection=ModificationSession(game)?.Connection??(EngineTimeSpeed(game)?IndependentSpeedConnection(game)?.Connection:null);int revision=_gameSessions.Get(game).Revision;
-        if(_modificationAuthorizations.TryGetValue(game.ExePath,out var old))
-        {
-            if(old.Revision==revision&&ReferenceEquals(old.Connection,connection)&&!old.Cancellation.IsCancellationRequested)return old;
-            _=RevokeModificationSpeedAsync(game);return null;
-        }
-        var grant=new ModificationAuthorization(revision,connection);_modificationAuthorizations[game.ExePath]=grant;return grant;
+        if (!ModificationAuthorized(game)) return null;
+        if (_modificationAuthorizations.TryGetValue(game.ExePath, out var current)) return current;
+        var grant = new ModificationAuthorization(_gameSessions.Get(game).Revision, ModificationSession(game)?.Connection);
+        _modificationAuthorizations.Add(game.ExePath, grant);
+        return grant;
     }
-    private bool CurrentSpeedAuthorization(GameInfo game,ModificationAuthorization grant)=>ModificationAuthorized(game)
-        &&_modificationAuthorizations.TryGetValue(game.ExePath,out var current)&&ReferenceEquals(current,grant)
-        &&grant.Revision==_gameSessions.Get(game).Revision&&!grant.Cancellation.IsCancellationRequested
-        &&(!HasDataModification(game)||ReferenceEquals(ModificationSession(game)?.Connection,grant.Connection));
+
+    private bool CurrentSpeedAuthorization(GameInfo game, ModificationAuthorization grant) =>
+        _modificationAuthorizations.TryGetValue(game.ExePath, out var current) && ReferenceEquals(current, grant) && ModificationAuthorized(game);
 
     internal DesktopActionState NativeCommonModificationAction
     {
@@ -61,14 +90,32 @@ public sealed partial class MainForm
             {Text=active?"关闭修改":stopped?"开启修改并启动":"开启修改",Enabled=!busy&&(running||stopped),Primary=true};
         }
     }
-    internal string NativeCommonModificationStatus=>_selectedGame is {} game&&ModificationAuthorized(game)
-        ?"修改已开启 · 翻译可独立开关":"修改未开启。开启后才能调整游戏速度。";
+    internal string NativeCommonModificationStatus => _selectedGame is {} game && ModificationAuthorized(game)
+        ? "修改已开启 · 翻译可独立开关" : _selectedGame is {} current && _gameSessions.Get(current).ModificationEndedReason is {Length:>0} reason
+        ? reason : "修改未开启。开启后才能调整游戏速度。";
 
     private void RenderCommonModificationAuthorization()
     {
-        if(_selectedGame is {} game&&SameGame(game.ExePath,_desktopGameState?.Game.ExePath)
-            &&_desktopGameState?.Process==FusionGameProcessState.Stopped&&!_gameSessions.Get(game).LaunchPending
-            &&_modificationAuthorizations.ContainsKey(game.ExePath))_=RevokeModificationSpeedAsync(game);
+        if (_selectedGame is {} selected && ModificationSession(selected) is { Enabled: true, Connection.Connected: true }
+            && !_modificationAuthorizations.ContainsKey(selected.ExePath) && !_modificationRevoking.Contains(selected.ExePath))
+        {
+            _gameSessions.Get(selected).ModificationEndedReason = "";
+            SpeedAuthorization(selected);
+        }
+        if (_selectedGame is {} game && SameGame(game.ExePath, _desktopGameState?.Game.ExePath)
+            && _modificationAuthorizations.TryGetValue(game.ExePath, out var grant) && !_commonModificationBusy.Contains(game.ExePath))
+        {
+            var workspace = _gameSessions.Get(game);
+            string reason = _desktopGameState?.Process == FusionGameProcessState.Stopped && !workspace.LaunchPending
+                ? ModificationClosed : LostModificationReason(game, grant);
+            if (reason.Length > 0)
+            {
+                if (ModificationSession(game) is {} data && ReferenceEquals(data.Connection, grant.Connection))
+                    data.Enabled = false;
+                workspace.ModificationEndedReason = reason;
+                _ = RevokeModificationSpeedAsync(game);
+            }
+        }
         if(_commonModificationToggle is null)return;
         var state=NativeCommonModificationAction;_commonModificationToggle.Text=state.Text;_commonModificationToggle.Enabled=state.Enabled;
         if(_commonModificationStatus is not null)_commonModificationStatus.Text=NativeCommonModificationStatus;
@@ -79,24 +126,26 @@ public sealed partial class MainForm
         var workspace=_gameSessions.Get(game);
         try
         {
-            if(ModificationAuthorized(game)){await RevokeModificationSpeedCoreAsync(game,true);workspace.Feedback="修改已关闭，游戏速度已请求恢复为 1×。";return;}
+            workspace.ModificationEndedReason = "";
+            if(ModificationAuthorized(game)){await RevokeModificationSpeedCoreAsync(game,true);workspace.Feedback="";return;}
             if(_desktopGameState?.Process==FusionGameProcessState.Stopped)
             {
                 int priorRevision=workspace.Revision;
-                if(EngineTimeSpeed(game))
+                bool nativeGallery=game.AdapterId=="unreal" && await Task.Run(()=>UnrealGameAdapter.Detect(game.ExePath) is {} engine && UnrealGameAdapter.Candidate(engine));
+                if(EngineTimeSpeed(game)||nativeGallery)
                 {
-                    await LaunchEmbeddedTranslationSessionAsyncFor(game,"speed");
+                    await LaunchEmbeddedTranslationSessionAsyncFor(game,nativeGallery?"gallery":"speed");
                     if(workspace.LaunchMode!=GameLaunchMode.Modification||_embeddedTranslationSessions.GetValueOrDefault(game.ExePath)?.Connection.Connected!=true)return;
                 }
                 else await LaunchOrdinaryGameSessionAsyncFor(game,true);
                 // A failed launch must not leave a grant for a later unrelated process.
-                if(!EngineTimeSpeed(game)&&(workspace.Revision==priorRevision||workspace.LaunchMode!=GameLaunchMode.Ordinary||workspace.TranslationBlockedReason.Length>0))return;
+                if(!EngineTimeSpeed(game)&&!nativeGallery&&(workspace.Revision==priorRevision||workspace.LaunchMode!=GameLaunchMode.Ordinary||workspace.TranslationBlockedReason.Length>0))return;
             }
             await RevokeModificationSpeedAsync(game);
-            var engine=EngineTimeSpeed(game)?_embeddedTranslationSessions.GetValueOrDefault(game.ExePath)?.Connection:null;
+            var engine=ConnectedEngineSpeed(game)?_embeddedTranslationSessions.GetValueOrDefault(game.ExePath)?.Connection:null;
             if(engine?.Connected!=true)engine=null;
             if(engine is null&&RequiresRpgSpeedBridge(game))
-                throw new IOException("当前游戏没有连接专用速度组件。请保存并退出游戏，再点击开启修改并启动。");
+                throw new IOException("当前游戏没有连接专用速度组件。请保存并退出游戏，再点击“修改并启动”。");
             var grant=new ModificationAuthorization(workspace.Revision,engine);_modificationAuthorizations[game.ExePath]=grant;
             if(engine is not null)
             {
@@ -111,7 +160,7 @@ public sealed partial class MainForm
                 // Only a positive, no-side-effect unsupported reply can select
                 // the generic backend. A timeout, error or partial write must
                 // never silently attach a second speed component.
-                if(game.AdapterId=="web-construct"&&result.TryGetProperty("supported",out var supported)&&supported.ValueKind==System.Text.Json.JsonValueKind.False&&
+                if((game.AdapterId is "web-construct" or "unreal")&&result.TryGetProperty("supported",out var supported)&&supported.ValueKind==System.Text.Json.JsonValueKind.False&&
                     result.TryGetProperty("enabled",out var inactive)&&inactive.ValueKind==System.Text.Json.JsonValueKind.False&&
                     result.TryGetProperty("fallbackSafe",out var safe)&&safe.ValueKind==System.Text.Json.JsonValueKind.True)
                 {
@@ -132,7 +181,7 @@ public sealed partial class MainForm
             else await IndependentSpeedRuntime().AuthorizeAsync(game,grant.Cancellation.Token);
             if(grant.Revision!=workspace.Revision||grant.Cancellation.IsCancellationRequested)
             {await RevokeModificationSpeedAsync(game);return;}
-            grant.Generic=true;grant.RuntimeBound=engine is null;workspace.Feedback="修改已开启 · 翻译可独立开关";
+            grant.Generic=true;grant.RuntimeBound=engine is null;workspace.Feedback="";
         }
         catch(Exception ex){await RevokeModificationSpeedAsync(game);workspace.Feedback=SafeDiagnosticOutput.ExceptionSummary(ex);}
         finally{_commonModificationBusy.Remove(game.ExePath);if(!IsDisposed&&!Disposing)RenderGameSessionState();}
@@ -175,7 +224,7 @@ public sealed partial class MainForm
                 catch(Exception ex){_independentSpeedMessages[game.ExePath]=SafeDiagnosticOutput.ExceptionSummary(ex);}
                 finally{saved.Gate.Release();}
             }
-            if(EngineTimeSpeed(game)&&grant?.Connection is {} engine&&engine.Connected)
+            if(ConnectedEngineSpeed(game)&&grant?.Connection is {} engine&&engine.Connected)
             {
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var disableRequest=new System.Text.Json.Nodes.JsonObject{["op"]="speedDisable"};

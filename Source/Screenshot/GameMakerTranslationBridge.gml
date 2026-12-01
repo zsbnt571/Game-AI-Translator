@@ -228,6 +228,12 @@ function fusion149_draw_surface(_surface,_x,_y) {
 function fusion130_tick() {
     var _s=global.fusion130_state;
     if(!_s.ready||current_time<_s.nextTick)return;
+    var _intent=fusion130_read(_s.io+"restore-intent.json",2048);
+    if(is_struct(_intent)&&variable_struct_exists(_intent,"secret")&&_intent.secret==_s.secret&&variable_struct_exists(_intent,"token")&&
+        (!variable_struct_exists(_s,"lastRestore")||_s.lastRestore!=_intent.token)){
+        _s.lastRestore=_intent.token;_s.waitingForDisable=true;_s.enabled=false;_s.epoch++;
+        _s.roleEnabled=false;_s.roleRows=[];_s.rolePending={};_s.roleActive=undefined;fusion130_release_fonts();
+    }
     _s.nextTick=current_time+50;
     if(file_exists(_s.io+"stop")){_s.enabled=false;_s.ready=false;_s.cache={};_s.cacheCount=0;fusion130_release_fonts();return;}
     if(!_s.hello){_s.hello=fusion130_write(_s.io+"hello.json",{secret:_s.secret,protocol:130,saveDirectory:game_save_id});return;}
@@ -238,7 +244,9 @@ function fusion130_tick() {
     var _q=fusion130_read(_s.io+"request.json",262144);
     if(!is_struct(_q)||!variable_struct_exists(_q,"secret")||_q.secret!=_s.secret||!variable_struct_exists(_q,"id")||_q.id<=_s.lastId||!variable_struct_exists(_q,"op"))return;
     var _r={epoch:_s.epoch},_ok=true,_error="";
+    if(variable_struct_exists(_s,"waitingForDisable")&&_s.waitingForDisable&&(_q.op=="translationPrepare"||_q.op=="translationApply"||_q.op=="translationEnable"))_q.op="staleAfterClose";
     switch(_q.op) {
+        case "staleAfterClose": _r={epoch:_s.epoch,enabled:false,stale:true};break;
         case "fontPreferences":
             _r=fusion129_font_preferences(_q);_ok=_r.accepted;
             if(!_ok)_error=_r.error;
@@ -250,7 +258,7 @@ function fusion130_tick() {
             _s.seen={};_s.seenCount=0;_r={epoch:_s.epoch,characterRuntimeContract:(_s.roleEnabled?"fusion-character-runtime-1":undefined)}; break;
         case "translationEnable": _s.enabled=true; break;
         case "translationDisable":
-            _s.enabled=false;_s.epoch++;_s.cache={};_s.cacheCount=0;
+            _s.waitingForDisable=false;_s.enabled=false;_s.epoch++;_s.cache={};_s.cacheCount=0;
             _s.roleEnabled=false;_s.roleRows=[];_s.rolePending={};_s.roleActive=undefined;
             fusion130_release_fonts();_r={epoch:_s.epoch};break;
         case "translationPoll":

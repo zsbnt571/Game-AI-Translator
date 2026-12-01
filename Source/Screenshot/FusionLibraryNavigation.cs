@@ -12,6 +12,7 @@ internal sealed partial class LibraryNavigationTree:Control,ILibraryNavigationSe
     private readonly HashSet<string> expanded=new(StringComparer.Ordinal){"engines","categories","tag-primary","tag-secondary"};
     private List<TreeNode> rows=[];
     private string? selectionKey,hoverKey;
+    private WpfWheelMotion? wheel;
     private int offset,grab;
     private bool dragging,overScroll;
     internal TreeNodeCollection Nodes=>model.Nodes;
@@ -157,7 +158,7 @@ internal sealed partial class LibraryNavigationTree:Control,ILibraryNavigationSe
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        base.OnMouseDown(e);Focus();if(e.Button==MouseButtons.Left&&Track.Contains(e.Location)){var thumb=Thumb;grab=thumb.Contains(e.Location)?e.Y-thumb.Top:thumb.Height/2;dragging=true;Capture=true;MoveThumb(e.Y);return;}
+        wheel?.Stop();base.OnMouseDown(e);Focus();if(e.Button==MouseButtons.Left&&Track.Contains(e.Location)){var thumb=Thumb;grab=thumb.Contains(e.Location)?e.Y-thumb.Top:thumb.Height/2;dragging=true;Capture=true;MoveThumb(e.Y);return;}
         var n=Hit(e.Location);if(n?.Tag is not LibraryNavigationTarget target)return;
         if(e.Button==MouseButtons.Right){ContextRequested?.Invoke(target,e.Location);return;}
         if(e.Button!=MouseButtons.Left)return;
@@ -173,11 +174,13 @@ internal sealed partial class LibraryNavigationTree:Control,ILibraryNavigationSe
     protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);var old=hoverKey;hoverKey=null;overScroll=false;InvalidateRow(old);Invalidate(Track);}
     protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);if(e.Button==MouseButtons.Left&&dragging){dragging=false;Capture=false;Invalidate(Track);}}
     protected override void OnMouseCaptureChanged(EventArgs e){base.OnMouseCaptureChanged(e);if(!Capture)dragging=false;}
-    protected override void OnMouseWheel(MouseEventArgs e){base.OnMouseWheel(e);ScrollTo(offset-e.Delta*ItemHeight*Math.Max(1,SystemInformation.MouseWheelScrollLines)/120);if(e is HandledMouseEventArgs h)h.Handled=true;}
+    protected override void OnMouseWheel(MouseEventArgs e){base.OnMouseWheel(e);int lines=SystemInformation.MouseWheelScrollLines;
+        (wheel ??= new(() => offset, () => ScrollMaximum, x => ScrollTo((int)Math.Round(x))))
+            .Wheel(e.Delta,lines < 0 ? NavigationViewport.Height : lines * ItemHeight);if(e is HandledMouseEventArgs h)h.Handled=true;}
     protected override bool IsInputKey(Keys key)=> (key&Keys.KeyCode) is Keys.Up or Keys.Down or Keys.Left or Keys.Right or Keys.Home or Keys.End or Keys.PageDown or Keys.PageUp||base.IsInputKey(key);
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        base.OnKeyDown(e);int at=rows.IndexOf(SelectedNode!);int height=NavigationViewport.Height;int next=e.KeyCode switch{Keys.Up=>at-1,Keys.Down=>at+1,Keys.Home=>0,Keys.End=>rows.Count-1,Keys.PageDown=>at+Math.Max(1,height/ItemHeight),Keys.PageUp=>at-Math.Max(1,height/ItemHeight),_=>at};
+        wheel?.Stop();base.OnKeyDown(e);int at=rows.IndexOf(SelectedNode!);int height=NavigationViewport.Height;int next=e.KeyCode switch{Keys.Up=>at-1,Keys.Down=>at+1,Keys.Home=>0,Keys.End=>rows.Count-1,Keys.PageDown=>at+Math.Max(1,height/ItemHeight),Keys.PageUp=>at-Math.Max(1,height/ItemHeight),_=>at};
         if(e.KeyCode is Keys.Left or Keys.Right&&SelectedNode is {} branch){if(e.KeyCode==Keys.Right)expanded.Add(branch.Name);else expanded.Remove(branch.Name);Flatten();Invalidate();e.Handled=true;return;}
         if(e.KeyCode is Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown){if(rows.Count>0){next=Math.Clamp(next,0,rows.Count-1);SelectNode(rows[next]);if(next*ItemHeight<offset)ScrollTo(next*ItemHeight);else if((next+1)*ItemHeight>offset+height)ScrollTo((next+1)*ItemHeight-height);}e.Handled=true;}
         if(SelectedNode?.Tag is LibraryNavigationTarget t){if(e.KeyCode==Keys.Enter){if(t.Kind=="collection"&&SelectedNode!.Nodes.Count>0){if(!expanded.Add(SelectedNode.Name))expanded.Remove(SelectedNode.Name);Flatten();Invalidate();}Navigate?.Invoke(t);e.Handled=true;}if(e.KeyCode==Keys.Apps||e.Shift&&e.KeyCode==Keys.F10){ContextRequested?.Invoke(t,new(S(25),Math.Clamp(at*ItemHeight-offset,0,Math.Max(0,height-1))));e.Handled=true;}}
@@ -185,7 +188,7 @@ internal sealed partial class LibraryNavigationTree:Control,ILibraryNavigationSe
     protected override void OnResize(EventArgs e){base.OnResize(e);offset=Math.Clamp(offset,0,ScrollMaximum);}
     protected override void OnFontChanged(EventArgs e){base.OnFontChanged(e);if(rows is not null)Flatten();Invalidate();}
     protected override void OnDpiChangedAfterParent(EventArgs e){base.OnDpiChangedAfterParent(e);Flatten();Invalidate();}
-    protected override void Dispose(bool disposing){if(disposing){tips.Dispose();model.Dispose();foreach(var icon in icons.Values)icon.Dispose();icons.Clear();}base.Dispose(disposing);}
+    protected override void Dispose(bool disposing){if(disposing){wheel?.Stop();tips.Dispose();model.Dispose();foreach(var icon in icons.Values)icon.Dispose();icons.Clear();}base.Dispose(disposing);}
 }
 
 public sealed partial class MainForm

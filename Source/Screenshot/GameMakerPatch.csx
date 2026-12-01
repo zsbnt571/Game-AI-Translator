@@ -13,10 +13,17 @@ using Underanalyzer.Decompiler.AST;
 EnsureDataLoaded();
 string output=Environment.GetEnvironmentVariable("FUSION_GM_BUILD");
 string bridge=Environment.GetEnvironmentVariable("FUSION_GM_BRIDGE");
-if (string.IsNullOrEmpty(output)||string.IsNullOrEmpty(bridge)) throw new IOException("Missing build paths");
+if (string.IsNullOrEmpty(output)) throw new IOException("Missing output directory");
 if(Data.IsYYC()||Data.GeneralInfo.BytecodeVersion!=17||!Data.IsVersionAtLeast(2,3)) throw new IOException("Only GameMaker 2.3+ VM bytecode 17 is supported by this candidate");
 if(Data.Code.Any(c=>c.Name.Content.Contains("fusion130_"))) throw new IOException("Already patched; use original resource");
 var original=Data.Code.Where(c=>c.ParentEntry==null).ToArray();
+if (Environment.GetEnvironmentVariable("FUSION_GM_CATALOG_ONLY") == "1")
+{
+    // The reader stops here before any bridge compilation or resource writes.
+    FusionGameMakerDisplayCatalog.Write(output, Data, FusionGameMakerDisplayCatalog.Read(Data, original));
+    return;
+}
+if (string.IsNullOrEmpty(bridge)) throw new IOException("Missing bridge path");
 var shapes=new Dictionary<string,int[]> {
  {"string_copy",new[]{3,0}},
  {"draw_text",new[]{3,2}}, {"draw_text_ext",new[]{5,2}},
@@ -133,7 +140,7 @@ if(autoSurface){
     var target=Data.Functions.First(f=>f.Name.Content=="gml_Script_fusion149_draw_surface"||f.Name.Content=="fusion149_draw_surface");
     foreach(var call in surfaceCopies)call.ValueFunction=target;
 }
-File.WriteAllText(Path.Combine(output,"catalog.json"),JsonConvert.SerializeObject(new {schema="fusion-gamemaker-display/1",texts=literals,files=1,partial=true,entries=displayCatalog.Entries,failures=displayCatalog.Failures,limited=displayCatalog.Limited,excludedLocaleEntries=displayCatalog.ExcludedLocaleEntries,unresolvedSinks=displayCatalog.UnresolvedSinks}));
+FusionGameMakerDisplayCatalog.Write(output, Data, displayCatalog);
 File.WriteAllText(Path.Combine(output,"patch.json"),JsonConvert.SerializeObject(new {protocol=130,engine="GameMaker",saveName=Data.GeneralInfo.Name.Content,version=$"{Data.GeneralInfo.Major}.{Data.GeneralInfo.Minor}.{Data.GeneralInfo.Release}.{Data.GeneralInfo.Build}",bytecode=Data.GeneralInfo.BytecodeVersion,drawCallSites=replaced,catalog=literals.Length,originalCodeEntries=original.Length,logicStringsReplaced=0,logicMeasurementsReplaced=0,autoSurface,autoGui,fontInk,pixelFonts,fonts=Data.Fonts.Select(f=>new{name=f.Name.Content,size=f.EmSize,glyphs=f.Glyphs.Count})},Formatting.Indented));
 
 // FUSION_CHATTERBOX_FLOW_BEGIN -- independently compiled neutral bytecode tests.
@@ -191,6 +198,24 @@ public sealed class FusionGameMakerDisplayCatalog
         public List<string> Failures=new List<string>();
         public bool Limited; public int ExcludedLocaleEntries,UnresolvedSinks;
     }
+    public static void Write(string folder, UndertaleData data, Result result)
+    {
+        var info = data.GeneralInfo;
+        File.WriteAllText(Path.Combine(folder, "catalog.json"), JsonConvert.SerializeObject(new
+        {
+            schema = "fusion-gamemaker-display/1",
+            engineVersion = $"{info.Major}.{info.Minor}.{info.Release}.{info.Build}",
+            texts = result.Entries.Select(entry => entry.text),
+            files = 1,
+            partial = true,
+            entries = result.Entries,
+            failures = result.Failures,
+            limited = result.Limited,
+            excludedLocaleEntries = result.ExcludedLocaleEntries,
+            unresolvedSinks = result.UnresolvedSinks
+        }));
+    }
+
     sealed class Context { public string Code,Local,Function; public UndertaleGameObject Owner; public bool Locale; }
     sealed class Value { public IExpressionNode Node; public Context Context; }
     sealed class Binding { public string Key; public Value Value; }

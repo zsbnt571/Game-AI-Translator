@@ -4,6 +4,12 @@ namespace ScreenshotTranslationUiTester;
 // reach the application's legacy controls or another feature through this API.
 internal interface ILibraryWorkspaceHost
 {
+    bool WpfShowGameNames => true;
+    bool WpfShowCardFrames => true;
+    void WpfSetShowGameNames(bool value) { }
+    void WpfSetShowCardFrames(bool value) { }
+    bool WpfShowGameTags => true;
+    void WpfSetShowGameTags(bool value) { }
     ILibraryTagWorkspaceHost? LibraryTags => null;
     System.Int32 DeviceDpi { get; }
     System.Drawing.Font Font { get; }
@@ -40,6 +46,11 @@ internal interface ILibraryWorkspaceHost
 
 internal interface IGameDetailsHost
 {
+    string DetailReadIdentity(GameDetailAction action);
+    Task<WpfDetailTool?> CreateDetailTool(GameDetailAction action,Action dismiss)=>Task.FromResult<WpfDetailTool?>(null);
+    System.Windows.FrameworkElement? TakeRpgLaunchButton()=>null;
+    bool NativeEditionAvailable => false;
+    LibraryDisplayTag[] WpfSessionTags => [];
     GameNoteSelection? NativeGameNotes => null;
     void NativeGameNotesSaved() { }
     ModificationSpeedState NativeGameSpeedState => ModificationSpeedState.Unavailable;
@@ -50,12 +61,19 @@ internal interface IGameDetailsHost
     DesktopActionState NativeCommonModificationAction => new("开启修改"){Text="开启修改",Enabled=false};
     string NativeCommonModificationStatus => "修改未开启。开启后才能调整游戏速度。";
     Task NativeToggleCommonModification() => Task.CompletedTask;
+    bool NativeGalleryVisible => false;
+    bool NativeGalleryEnabled => false;
+    bool NativeGalleryCanStart => false;
+    bool NativeGalleryRestoreVisible => false;
+    Task<string> NativeSetGallery(bool enabled) => Task.FromResult("");
     ScreenshotTranslationUiTester.GameDetailPresentation GameDetail { get; }
     System.String GamePathText { get; }
     System.Boolean IsDisposed { get; }
     void NativeGameAction(ScreenshotTranslationUiTester.GameDetailAction action);
     void NativeGameMenu(System.String menu, System.Windows.FrameworkElement anchor);
     System.String NativeGameProfileSummary { get; }
+    string NativeTranslationTarget { get; }
+    void RefreshNativeTranslationPreference();
     System.Windows.FrameworkElement NativeRpgView { get; }
     System.Windows.Controls.ContentControl? NativeRpgCommonSpeedSlot => null;
     void NativeSelectWorkspaceProfile(System.Boolean embedded, System.String id);
@@ -64,6 +82,8 @@ internal interface IGameDetailsHost
     event System.Action? GameDetailChanged;
     System.Drawing.Image? WpfSessionArtwork { get; }
     System.Windows.Media.Imaging.BitmapSource? WpfSessionArtworkSource => WpfSessionArtwork is Bitmap bitmap?WpfDrawing.Image(bitmap):null;
+    bool LargeDetailCover => false;
+    bool StackDetailTranslationCards => false;
     CoverFraming WpfSessionCoverFrame => CoverFraming.Centered;
     Task<bool> NativeSaveCoverFrame(CoverFraming frame) => Task.FromResult(false);
     System.String WpfSessionSubtitle { get; }
@@ -107,6 +127,8 @@ internal interface ISettingsWorkspaceHost
     AiToolsController CreateAiToolsController();
     void NativePrepareProfilePage();
     void NativeSaveDesktopSettings();
+    bool NativeDesktopHasChanges => false;
+    void NativeDiscardDesktopSettings() {}
     System.String NativeSettingsDescription(System.Int32 page);
     System.Boolean NativeSettingsReady { get; }
     System.String NativeSettingsStatus { get; }
@@ -125,6 +147,11 @@ internal interface IDesktopSettingsHost
     GameMediaPreferences NativeMediaPreferences => GameMediaPreferences.Default;
     string NativeMediaShortcutStatus => "";
     void NativeConfigureMediaKeys() {}
+    string NativeMediaBindingText(bool recording)=>(recording?NativeMediaPreferences.Recording:NativeMediaPreferences.Screenshot).DisplayName;
+    void NativeBeginMediaBinding(bool recording) {}
+    void NativeSetMediaBinding(bool recording,InputBinding binding) {}
+    string? NativePickAppearanceColor(string color)=>null;
+    void NativeApplyAppearance(LibraryPreferences preferences,ThemeColorProfile custom,ApplicationThemeMode mode) { NativeSaveLibraryPreferences(preferences); }
     AiStorageInfo147 NativeAiStorageInfo => AiStoragePaths147.GetCurrent();
     string? NativeChooseAiStorageLocation() => null;
     string NativeRequestAiStorageLocation(string target) => AiStoragePaths147.RequestLocation(target);
@@ -143,12 +170,15 @@ internal interface IDesktopSettingsHost
     System.Threading.Tasks.Task NativeFillLibraryArtwork();
     System.String NativeGameShortcutText { get; }
     ScreenshotTranslationUiTester.LibraryPreferences NativeLibraryPreferences { get; }
+    RecentGame[] NativeAppearanceGames => [];
     System.String NativeOcrLanguages { get; }
     void NativeOpenFolder(System.String path);
     void NativeOpenGameDiagnostics();
     void NativeOpenModelManager();
     void NativeOpenOcrComparison(System.Boolean experimental);
     void NativeResetLibraryAppearance();
+    int NativeReconnectSeconds {get;}
+    void NativeSetReconnectSeconds(int seconds);
     System.Threading.Tasks.Task NativeRetryLibraryNames();
     void NativeSaveLibraryPreferences(ScreenshotTranslationUiTester.LibraryPreferences preferences);
     void NativeSetBinding(ScreenshotTranslationUiTester.InputActionId action, ScreenshotTranslationUiTester.InputBinding binding);
@@ -182,6 +212,7 @@ internal interface IProfileEditorHost
 
 internal interface ITranslationContentHost
 {
+    void OpenGameGender(string target) { }
     void NativeOpenTranslationLibrary() { }
     ScreenshotTranslationUiTester.TranslationContentEditorState ContentDraft { get; }
     System.Drawing.Font Font { get; }

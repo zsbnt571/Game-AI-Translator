@@ -29,7 +29,40 @@ internal static class WolfEngineCollection
         if(assignmentLines.Matches(text).Count>=2||enumLines.Matches(text).Count>=3)return false;
         return WolfTextCatalog.AssignmentProse(text)&&RpgTranslationText.HasTranslatableText(text,EmbeddedTextSyntax.Wolf);
     }
-    private static bool Accept(Raw r)=>r.File=="engine-display"?r.Text.Length is >=2 and <=6000&&!r.Text.Any(c=>char.IsControl(c)&&c is not ('\r' or '\n' or '\t'))&&!resources.IsMatch(r.Text)&&RpgTranslationText.HasTranslatableText(r.Text,EmbeddedTextSyntax.Wolf):Accept(r.Text);
+    // Engine startup and screen text can contain process-external strings. Only a
+    // matching byte sequence in the named, local game map is offline source evidence.
+    internal static Raw[] ResourceRecords(string executable,IEnumerable<Raw> records,CancellationToken token)
+    {
+        string root=Path.GetDirectoryName(Path.GetFullPath(executable))!;
+        var result=new List<Raw>();
+        var encodings=new List<Encoding>{new UTF8Encoding(false,true),new UnicodeEncoding(false,false,true)};
+        if(CodePagesEncodingProvider.Instance.GetEncoding(932,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback) is {} japanese)
+            encodings.Add(japanese);
+        foreach(var group in records.Where(r=>ValidFile(r.File)&&r.File.StartsWith("Data/",StringComparison.Ordinal)&&Accept(r.Text))
+                    .Distinct().GroupBy(r=>r.File,StringComparer.OrdinalIgnoreCase))
+        {
+            token.ThrowIfCancellationRequested();
+            string path=Path.GetFullPath(Path.Combine(root,group.Key));
+            if(!path.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))continue;
+            AppDataPaths.RejectReparsePoints(path);
+            var file=new FileInfo(path);
+            if(!file.Exists||file.Length>64L*1024*1024)continue;
+            byte[] bytes=File.ReadAllBytes(path);
+            foreach(var row in group)
+            {
+                token.ThrowIfCancellationRequested();
+                foreach(var encoding in encodings)
+                {
+                    byte[] encoded;
+                    try{encoded=encoding.GetBytes(row.Text);}catch(EncoderFallbackException){continue;}
+                    if(encoded.Length==0||bytes.AsSpan().IndexOf(encoded)<0)continue;
+                    result.Add(row);
+                    break;
+                }
+            }
+        }
+        return result.ToArray();
+    }
     internal static bool Supported(string exe)
     {
         try
@@ -133,8 +166,8 @@ internal static class WolfEngineCollection
                 catch(Exception e)when(e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or System.ComponentModel.Win32Exception or TimeoutException){failure=SafeDiagnosticOutput.ExceptionSummary(e);}
             }
             if(document is null)return original with{Files=[..original.Files,new("引擎收集","部分读取",0,failure.Length>0?failure:"尚未建立引擎收集目录，请在下次翻译启动前准备文本。") ]};
-            var added=document.Records.Where(Accept).Select((r,i)=>new ExperimentalRpgCatalog.Entry(r.File,"engine-read:"+i,r.Text){ContentHash=fingerprint,Kind=r.File=="engine-display"?"wolf-engine-display-observed":"wolf-engine-read-candidate",Encoding="utf-8",Context="由原游戏解析器读取；仅用于显示缓存，不写回变量或事件。"}).ToArray();
-            return original with{Entries=[..original.Entries,..added],Files=[..MergeFileResults(original,document,added),new("引擎收集",document.MapsComplete?"读取完成":"部分读取",added.Select(e=>e.Text).Distinct(StringComparer.Ordinal).Count(),$"原加载器读取 {document.Maps.Count(m=>m.Ok):N0} / {document.Maps.Length:N0} 张地图；收集 {document.RawRecords:N0} 处字符串记录，过滤后加入 {added.Length:N0} 处候选。初始化字符串不代表已验证显示字段。")],Complete=original.Complete&&document.MapsComplete,Boundary="静态字段与原引擎收集目录合并；预译单独保存，启动时复用。动态构造和尚未加载的插件文字仍可能需要补译。"};
+            var added=ResourceRecords(exe,document.Records,token).Select((r,i)=>new ExperimentalRpgCatalog.Entry(r.File,"engine-read:"+i,r.Text){ContentHash=fingerprint,Kind="wolf-engine-read-candidate",Encoding="utf-8",Context="已在对应游戏地图文件中核对原文。"}).ToArray();
+            return original with{Entries=[..original.Entries,..added],Files=[..MergeFileResults(original,document,added),new("引擎收集",document.MapsComplete?"读取完成":"部分读取",added.Select(e=>e.Text).Distinct(StringComparer.Ordinal).Count(),$"原加载器读取 {document.Maps.Count(m=>m.Ok):N0} / {document.Maps.Length:N0} 张地图；收集 {document.RawRecords:N0} 处字符串记录，过滤后加入 {added.Length:N0} 处候选。仅收录有地图资源依据的候选。")],Complete=original.Complete&&document.MapsComplete,Boundary="静态字段与原引擎收集目录合并；预译单独保存，启动时复用。动态构造和尚未加载的插件文字仍可能需要补译。"};
         }
         finally{gate.Release();}
     }
@@ -225,7 +258,7 @@ internal static class WolfEngineCollection
             var records=JsonSerializer.Deserialize<Raw[]>(node.GetProperty("records"),json)??[];var maps=JsonSerializer.Deserialize<MapResult[]>(node.GetProperty("maps"),json)??[];
             if(records.Length>200000||maps.Length>5000||records.Any(r=>r is null||!ValidFile(r.File)||r.Text is null||r.Text.Length>24000)||maps.Any(m=>m is null||!ValidFile(m.File))||maps.Select(m=>m.File).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=maps.Length)throw new IOException("引擎收集结果范围无效。");
             bool complete=node.GetProperty("complete").GetBoolean()&&maps.Length>0&&maps.All(m=>m.Ok);
-            var document=new Document(Version,fingerprint,complete,records.Where(Accept).ToArray(),maps,node.GetProperty("rejected").GetInt32(),records.Length);
+            var document=new Document(Version,fingerprint,complete,ResourceRecords(exe,records,token),maps,node.GetProperty("rejected").GetInt32(),records.Length);
             if(Fingerprint(exe,token)!=fingerprint)throw new IOException("收集期间来源发生变化，结果未保存。");
             string cache=Path.Combine(DirectoryFor(exe),"catalog.json");TranslationStorage.WriteJson(cache,document);
             if(Load(exe,fingerprint) is not {} verified)throw new IOException("引擎收集目录保存校验失败。");return verified;
@@ -250,7 +283,7 @@ internal static class WolfEngineCollection
         try
         {
             AppDataPaths.RejectReparsePoints(target);Directory.CreateDirectory(target);
-            foreach(string name in new[]{"launch.json","collection-progress.json","collection.json"})
+            foreach(string name in new[]{"launch.json","collection-progress.json"})
             {
                 string source=Path.Combine(session,name);AppDataPaths.RejectReparsePoints(source);
                 if(File.Exists(source)&&new FileInfo(source).Length<=40L*1024*1024)File.Copy(source,Path.Combine(target,name),overwrite:true);

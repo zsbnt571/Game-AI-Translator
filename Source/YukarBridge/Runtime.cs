@@ -24,7 +24,33 @@ internal static class Runtime
     static readonly Dictionary<string,long> Retry=new Dictionary<string,long>();
     static object gameMain;static readonly GameData Data=new GameData();
     static readonly List<string> Hooks=new List<string>();
-    static bool testMuted;
+    static bool testMuted,restoreFence;
+    static long lastDrawProbe;
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<string,OriginalText> formattedOrigins=new System.Runtime.CompilerServices.ConditionalWeakTable<string,OriginalText>();
+    sealed class OriginalText { internal string Value; }
+    static void StopTranslation()
+    {
+        enabled=false;adoptable=false;Characters.Stop();epoch++;Queue.Clear();Queued.Clear();
+    }
+    static void CheckRestoreIntent()
+    {
+        if(folder==null)return;
+        try
+        {
+            var marker=Read("restore-intent.json",2048);
+            if(marker==null||Get(marker,"secret")!=secret||!Guid.TryParseExact(Get(marker,"token"),"N",out _))return;
+            if(!restoreFence)StopTranslation();
+            restoreFence=true;
+            File.Delete(Path.Combine(folder,"restore-intent.json"));
+        }
+        catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    static string BeforeDraw(string text)
+    {
+        long now=Stopwatch.GetTimestamp();
+        if(lastDrawProbe==0||now-lastDrawProbe>Stopwatch.Frequency/60){lastDrawProbe=now;CheckRestoreIntent();}
+        return !enabled&&text!=null&&formattedOrigins.TryGetValue(text,out var source)?source.Value:text;
+    }
     internal static bool Enabled=>enabled;
     internal static object Field(object value,string name)=>value?.GetType().GetField(name,All)?.GetValue(value);
     internal static void Start(string player)
@@ -71,10 +97,22 @@ internal static class Runtime
     }
     static bool SilentPlay()=>false;
     static void TextArguments(MethodBase __originalMethod,ref string __1)
-    {lock(Gate){string route=__originalMethod.Name=="MeasureString"?"measure":"draw";__1=Characters.Render(__1,route,out var role)?role:Translate(__1,route);}}
+    {lock(Gate){__1=BeforeDraw(__1);string route=__originalMethod.Name=="MeasureString"?"measure":"draw";__1=Characters.Render(__1,route,out var role)?role:Translate(__1,route);}}
     static void CharacterTextArguments(MethodBase __originalMethod,ref string __1)
-    {lock(Gate){if(Characters.Render(__1,__originalMethod.Name=="MeasureString"?"measure":"draw",out var role))__1=role;}}
-    static void Formatted(object __instance,string __0,ref string __result){lock(Gate){string original=__result;__result=Translate(__result,"format");Characters.Formatted(__instance,__0,original,__result);}}
+    {lock(Gate){__1=BeforeDraw(__1);if(Characters.Render(__1,__originalMethod.Name=="MeasureString"?"measure":"draw",out var role))__1=role;}}
+    static void Formatted(object __instance,string __0,ref string __result)
+    {
+        lock(Gate)
+        {
+            string original=__result;string translated=Translate(original,"format");
+            if(translated!=original)
+            {
+                __result=new string(translated.ToCharArray());
+                formattedOrigins.Add(__result,new OriginalText{Value=original});
+            }
+            Characters.Formatted(__instance,__0,original,__result);
+        }
+    }
     static string Translate(string source,string route)=>Ordinary(source,route,false);
     internal static string Ordinary(string source,string route,bool delay)
     {
@@ -94,7 +132,7 @@ internal static class Runtime
         lock(Gate)
         {
             if(stopped)return;
-            gameMain=__instance;
+            gameMain=__instance;CheckRestoreIntent();
             long now=Stopwatch.GetTimestamp();if((now-lastTick)*1000/Stopwatch.Frequency<50)return;lastTick=now;
             try
             {
@@ -123,6 +161,12 @@ internal static class Runtime
         string op=Get(q,"op");if(op.StartsWith("data",StringComparison.Ordinal))return Data.Command(q,()=>Field(gameMain,"data"));
         if(op=="fontPreferences"||op=="fontState")return Fonts.Command(q);
         if(op=="translationStatus")return Status();
+        if(op=="translationDisable")
+        {
+            if(!restoreFence)StopTranslation();
+            restoreFence=false;return Status();
+        }
+        if(restoreFence&&(op=="translationPrepare"||op=="translationApply"||op=="translationEnable"))return Status();
         if(op=="translationPrepare")
         {
             Characters.Prepare(q);
@@ -130,7 +174,6 @@ internal static class Runtime
             enabled=false;adoptable=false;epoch++;Cache.Clear();Outputs.Clear();Queue.Clear();Queued.Clear();Retry.Clear();AppliedSources.Clear();drawReplacements=measureReplacements=formattedReplacements=0;return Status();
         }
         if(op=="translationEnable"){enabled=true;return Status();}
-        if(op=="translationDisable"){enabled=false;Characters.Stop();epoch++;Queue.Clear();Queued.Clear();return Status();}
         if(op=="translationPoll"){var texts=new List<string>();while(enabled&&Queue.Count>0&&texts.Count<8)texts.Add(Queue.Dequeue());var result=new Dictionary<string,object>{{"enabled",enabled},{"epoch",epoch},{"applied",AppliedSources.Count},{"drawReplacements",drawReplacements},{"measureReplacements",measureReplacements},{"formattedReplacements",formattedReplacements},{"texts",texts}};Characters.Poll(q,result);return result;}
         if(op=="translationRetry"){
             if(Convert.ToInt32(q["epoch"])==epoch){string s=Get(q,"source");Queued.Remove(s);if(Retry.Count<4096)Retry[s]=Stopwatch.GetTimestamp()+30*Stopwatch.Frequency;}return new{accepted=0};}

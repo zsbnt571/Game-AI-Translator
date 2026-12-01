@@ -13,7 +13,21 @@ internal sealed class EmbeddedSourceLanguagePolicy
     {settings=ApiSettingsSnapshot.Copy(value);Tracker=new(game);}
     internal string CatalogHint=>Tracker.Locale;
     internal void ObserveGameLocale(string? locale)=>Tracker.ObserveDeclared(locale);
-    internal bool AllowsSelectedText(string text) => settings is null || TranslationLanguagePolicy.ShouldTranslate(text, settings);
+    internal bool OutsideConfiguredSource => settings is not null && Tracker.Locale.Length>0 && TranslationLanguagePolicy.Selected(settings) is {Length:>0} selected &&
+        !selected.Contains(Tracker.Language,StringComparer.Ordinal);
+    internal bool NativeTargetVisible {get;set;}
+    internal bool AllowsVisibleText(string text)
+    {
+        if(settings is null)return Identify(text).Length>0;
+        // A short shared-Han label, e.g. a menu choice, is target content on a
+        // known Chinese screen. Foreign dialogue on that screen remains eligible.
+        if((NativeTargetVisible||Tracker.Locale.Length>0&&GameNativeLocalization.Locale(Tracker.Locale)==GameNativeLocalization.Locale(settings.TargetLanguage)) &&
+            GameNativeLocalization.Locale(settings.TargetLanguage).StartsWith("zh",StringComparison.Ordinal) && Identify(text)=="han" &&
+            !TranslationLanguagePolicy.Plain(text).Any(c=>c is >= 'A' and <= 'Z' or >= 'a' and <= 'z') &&
+            TranslationLanguagePolicy.ChineseTextScript(text)!=(TranslationLanguagePolicy.ChineseTargetScript(settings.TargetLanguage)=="Hant"?"Hans":"Hant"))return false;
+        return TranslationLanguagePolicy.PreserveReason(text,settings) is "" or "SOURCE_LANGUAGE_EXCLUDED";
+    }
+    internal bool AllowsSelectedText(string text) => Tracker.LiveLocale.Length>0||Tracker.LastDeclared?AllowsVisibleText(text):settings is null || TranslationLanguagePolicy.ShouldTranslate(text, settings);
     private readonly HashSet<string> runtimeLanguages=new(StringComparer.Ordinal);
     private readonly HashSet<string> catalogueLanguages=new(StringComparer.Ordinal);
     private bool runtimeSelection;
@@ -143,13 +157,7 @@ internal sealed class EmbeddedSourceLanguagePolicy
     }
     internal bool AllowsActiveCatalog(string text,bool trustedActivePack=false)
     {
-        if(!Tracker.HasDeclaredLocale||!AllowsSelectedText(text))return false;
-        if(trustedActivePack)return true;
-        var languages=TranslationLanguagePolicy.Languages(text);
-        string current=Tracker.Language;
-        return languages.Count>0&&languages.All(language=>language==current||
-            language=="han"&&current is "ja" or "zh"||
-            language=="latin"&&current is "en" or "fr" or "de" or "es" or "pt");
+        return trustedActivePack&&Tracker.HasDeclaredLocale&&AllowsSelectedText(text);
     }
     internal bool ScriptCatalogConfirmed(string inferredLanguage)
         =>inferredLanguage.Length>0&&!Tracker.HasDeclaredLocale&&Tracker.Evidence=="stable-visible-text"
@@ -159,6 +167,25 @@ internal sealed class EmbeddedSourceLanguagePolicy
             // When the whole source catalogue already uses the target, unknown
             // names alone must not cause a catalogue-wide translation pass.
             &&(settings is null||TranslationLanguagePolicy.Canonical(settings.TargetLanguage)!=inferredLanguage);
+    // Untagged display text may be prepared as soon as its source language is known.
+    // A parallel localization table still has to pass the branch check at the caller.
+    internal bool AllowsReadAhead(string text,string confirmedLocale,string scriptLocale)
+    {
+        if(!AllowsSelectedText(text))return false;
+        if(Tracker.LiveLocale.Length>0||Tracker.LastDeclared)return Matches(text,Tracker.Locale);
+        if(settings is not null && TranslationLanguagePolicy.Selected(settings) is {Length:>0} selected)
+            return selected.Any(locale=>Matches(text,locale));
+        string locale=confirmedLocale.Length>0?confirmedLocale:
+            Tracker.HasDeclaredLocale?Tracker.Locale:scriptLocale.Length>0?scriptLocale:SelectedLanguage;
+        return locale.Length>0 && (locale=="*" ? AllowsCatalog(text) : Matches(text,locale));
+    }
+    private static bool Matches(string text,string locale)
+    {
+        string wanted=GameSourceLanguageTracker.CanonicalLocale(locale).Split('-')[0];
+        string detected=Identify(text);
+        return detected==wanted || detected=="han" && wanted is "ja" or "zh" ||
+            detected=="latin" && wanted is "en" or "fr" or "de" or "es" or "pt" or "it" or "nl" or "pl";
+    }
     internal void ObserveCatalogSource(string text)
     {
         if(mode!=SourceLanguageMode.Auto)return;
@@ -176,8 +203,7 @@ internal sealed class EmbeddedSourceLanguagePolicy
     // Locale selection bounds a bulk catalogue. Actual visible text is a
     // separate authority: Auto must not discard a bilingual menu merely because
     // its catalogue or an earlier screen happened to choose another language.
-    internal bool AllowsRuntime(string text)
-        =>AllowsSelectedText(text)&&Identify(text).Length>0&&(mode is SourceLanguageMode.Auto or SourceLanguageMode.Mixed||settings is not null&&AllowsSelectedText(text)||Allows(text));
+    internal bool AllowsRuntime(string text)=>AllowsVisibleText(text)&&Identify(text).Length>0;
     internal string RuntimePolicyIdentity=>(mode==SourceLanguageMode.Auto?"auto-per-visible-text":SelectedLanguage)+(settings is null?"":"|"+TranslationLanguagePolicy.Identity(settings));
     internal bool Allows(string text,string provisional="")
     {
@@ -188,9 +214,9 @@ internal sealed class EmbeddedSourceLanguagePolicy
         return TranslationLanguagePolicy.Languages(text).Any(detected=>detected==selected||detected=="han"&&selected is "ja" or "zh"||
             detected=="latin"&&selected is "en" or "es" or "fr" or "de" or "pt");
     }
-    internal string Label=>LanguageLabel(mode==SourceLanguageMode.Auto
+    internal string Label=>Tracker.LiveLocale.Length>0?LanguageLabel(Tracker.LiveLocale):LanguageLabel(mode==SourceLanguageMode.Auto
         ?DescribeLanguages(catalogueLanguages.Concat(runtimeLanguages).Append(SelectedLanguage)):SelectedLanguage)+(runtimeSelection?"（运行时文本）":"");
     internal static string LanguageLabel(string language)=>language switch
-    {"en"=>"英语","ja"=>"日语","zh"=>"中文","ko"=>"韩语","ru"=>"俄语","es"=>"西班牙语","fr"=>"法语","de"=>"德语","pt"=>"葡萄牙语","ar"=>"阿拉伯语","he"=>"希伯来语","th"=>"泰语","el"=>"希腊语","hi"=>"印地语","han"=>"含汉字的原文","latin"=>"拉丁文字（语种未确定）","und"=>"其他原文","*"=>"混合语言",""=>"正在识别",_=>language};
+    {"en"=>"英语","ja"=>"日语","zh"=>"中文","zh-hant" or "zh-Hant"=>"繁体中文","ko"=>"韩语","ru"=>"俄语","es"=>"西班牙语","fr"=>"法语","de"=>"德语","pt"=>"葡萄牙语","ar"=>"阿拉伯语","he"=>"希伯来语","th"=>"泰语","el"=>"希腊语","hi"=>"印地语","han"=>"含汉字的原文","latin"=>"拉丁文字（语种未确定）","und"=>"其他原文","*"=>"混合语言",""=>"正在识别",_=>language};
 }
 

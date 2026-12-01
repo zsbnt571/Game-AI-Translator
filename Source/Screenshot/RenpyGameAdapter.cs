@@ -21,7 +21,7 @@ internal static class RenpyGameAdapter
         string version=versions.FirstOrDefault(v=>v.StartsWith(python2?"7.":"8.",StringComparison.Ordinal))??versions.FirstOrDefault()??"未知版本";
         string versionFile=Path.Combine(root,"renpy","vc_version.py");
         if(version=="未知版本"&&File.Exists(versionFile)&&new FileInfo(versionFile).Length<65536)
-        {var match=Regex.Match(File.ReadAllText(versionFile),"version\\s*=\\s*['\"]([0-9.]+)");if(match.Success)version=match.Groups[1].Value;}
+        {var match=Regex.Match(File.ReadAllText(versionFile),"(?m)^\\s*version\\s*=\\s*[uUrRbB]?['\"]([0-9]+(?:\\.[0-9]+){2,3})['\"]");if(match.Success)version=match.Groups[1].Value;}
         var runtimes=Directory.EnumerateDirectories(Path.Combine(root,"lib"),"*",SearchOption.TopDirectoryOnly)
             .Where(d=>Path.GetFileName(d).Contains("windows",StringComparison.OrdinalIgnoreCase))
             .SelectMany(d=>new[]{Path.Combine(d,"pythonw.exe"),Path.Combine(d,"python.exe"),Path.Combine(d,Path.GetFileName(exe))}).Where(File.Exists).ToArray();
@@ -63,10 +63,16 @@ internal static class RenpyGameAdapter
     }
     internal static string Payload()
     {
+        using var paths=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.RenpyWindowsPaths.rpy")??throw new IOException("缺少 Ren’Py 路径组件。");
+        using var pathsReader=new StreamReader(paths);
         using var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.RenpyTranslationBridge.rpy")??throw new IOException("缺少 Ren'Py 翻译组件。");
         using var data=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.RenpyGameDataBridge.rpy")??throw new IOException("缺少 Ren’Py 修改组件。");
         using var dataReader=new StreamReader(data);
-        using var reader=new StreamReader(stream);return dataReader.ReadToEnd()+"\n"+reader.ReadToEnd();
+        using var tables=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.RenpyDataCandidates.py")??throw new IOException("缺少 Ren’Py 数据表读取器。");
+        using var tablesReader=new StreamReader(tables);
+        using var reader=new StreamReader(stream);
+        string parser=string.Join("\n",tablesReader.ReadToEnd().ReplaceLineEndings("\n").TrimEnd().Split('\n').Select(line=>"        "+line));
+        return pathsReader.ReadToEnd()+"\n"+dataReader.ReadToEnd()+"\n"+reader.ReadToEnd().Replace("        # FUSION_RENPY_DATA_CANDIDATES",parser,StringComparison.Ordinal);
     }
     internal static void Install(string exe)
     {

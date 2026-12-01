@@ -104,27 +104,101 @@ internal sealed class NativeRpgChoice : NativeRpgElement
 internal sealed class NativeRpgNumber : NativeRpgElement
 {
     private readonly WC.TextBox input;
+    private readonly WC.TextBlock error = new() { TextWrapping = W.TextWrapping.Wrap, Visibility = W.Visibility.Collapsed, FontSize = 12 };
     private decimal value, minimum = int.MinValue, maximum = int.MaxValue;
     private bool syncing;
-    internal NativeRpgNumber() : base(new WC.Grid { Height = 36, MinWidth = 110 })
+    internal bool HasDraft { get; private set; }
+    internal NativeRpgNumber() : base(new WC.Grid { MinHeight = 36, MinWidth = 110 })
     {
-        var grid = (WC.Grid)View; grid.ColumnDefinitions.Add(new() { Width = new(28) }); grid.ColumnDefinitions.Add(new() { Width = new(1, W.GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = new(28) });
-        input = new WC.TextBox { TextAlignment = W.TextAlignment.Center, MinWidth = 40 }; WC.Grid.SetColumn(input, 1); grid.Children.Add(input);
-        var less = WpfThemeResources.Button("−", null, () => Value -= 1); var more = WpfThemeResources.Button("+", null, () => Value += 1);
+        var grid = (WC.Grid)View;
+        grid.ColumnDefinitions.Add(new() { Width = new(28) });
+        grid.ColumnDefinitions.Add(new() { Width = new(1, W.GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = new(28) });
+        grid.RowDefinitions.Add(new() { Height = new(36) });
+        grid.RowDefinitions.Add(new() { Height = W.GridLength.Auto });
+        input = new WC.TextBox { TextAlignment = W.TextAlignment.Center, MinWidth = 40 };
+        WC.Grid.SetColumn(input, 1); grid.Children.Add(input);
+        var less = WpfThemeResources.Button("−", null, () => Step(-1));
+        var more = WpfThemeResources.Button("+", null, () => Step(1));
         foreach (var button in new[] { less, more }) { button.MinWidth = 0; button.Padding = new(0); button.BorderThickness = new(0); }
         grid.Children.Add(less); WC.Grid.SetColumn(more, 2); grid.Children.Add(more);
-        input.TextChanged += (_, _) => { if (!syncing && decimal.TryParse(input.Text, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var next) && next >= minimum && next <= maximum && next != value) { value = next; ValueChanged?.Invoke(this, EventArgs.Empty); } };
-        input.LostKeyboardFocus += (_, _) => Sync();
+        error.SetResourceReference(WC.TextBlock.ForegroundProperty, "Fusion.Text");
+        W.Automation.AutomationProperties.SetLiveSetting(error, W.Automation.AutomationLiveSetting.Polite);
+        WC.Grid.SetRow(error, 1); WC.Grid.SetColumnSpan(error, 3); grid.Children.Add(error);
+        input.TextChanged += (_, _) =>
+        {
+            if (syncing) return;
+            HasDraft = true;
+            ClearError();
+            if (TryRead(out var next, out _) && next != value) { value = next; ValueChanged?.Invoke(this, EventArgs.Empty); }
+        };
         input.PreviewKeyDown += (_, e) => { var args = new KeyEventArgs((Keys)WI.KeyInterop.VirtualKeyFromKey(e.Key)); KeyDown?.Invoke(this, args); e.Handled |= args.Handled || args.SuppressKeyPress; };
-        input.PreviewMouseWheel += (_, e) => WpfScrollRouting.RouteToParent(View, e); Sync();
+        input.PreviewMouseWheel += (_, e) => WpfScrollRouting.RouteToParent(View, e);
+        Sync();
     }
-    internal decimal Value { get => value; set { decimal next = Math.Clamp(value, minimum, maximum); if (this.value == next) { Sync(); return; } this.value = next; Sync(); ValueChanged?.Invoke(this, EventArgs.Empty); } }
+    internal decimal Value
+    {
+        get => value;
+        set
+        {
+            decimal next = Math.Clamp(value, minimum, maximum);
+            bool changed = this.value != next;
+            this.value = next;
+            Sync();
+            if (changed) ValueChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+    private bool TryRead(out decimal entered, out string reason)
+    {
+        const System.Globalization.NumberStyles style = System.Globalization.NumberStyles.AllowLeadingSign | System.Globalization.NumberStyles.AllowDecimalPoint;
+        string text = input.Text.Trim();
+        if (!decimal.TryParse(text, style, System.Globalization.CultureInfo.InvariantCulture, out entered)
+            && !decimal.TryParse(text, style, System.Globalization.CultureInfo.CurrentCulture, out entered))
+            reason = UiLanguage.Text("请输入有效数字");
+        else if (RequiresWholeNumber && decimal.Truncate(entered) != entered)
+            reason = UiLanguage.Text("请输入整数");
+        else if (entered < minimum || entered > maximum)
+            reason = UiLanguage.FormatTemplate("范围 {0} 至 {1}", minimum, maximum);
+        else { reason = ""; return true; }
+        return false;
+    }
+    internal bool CommitInput()
+    {
+        if (TryRead(out var entered, out var reason)) { Value = entered; return true; }
+        error.Text = reason;
+        error.Visibility = W.Visibility.Visible;
+        W.Automation.AutomationProperties.SetHelpText(input, reason);
+        FocusEditor();
+        return false;
+    }
+    internal void EnableDraftHint() => WpfUiLanguage.Property(input, W.FrameworkElement.ToolTipProperty, "回车应用，Esc 恢复当前值");
+    internal void FocusEditor()
+    {
+        input.Focus(); input.SelectAll(); input.BringIntoView();
+    }
+    private void Step(int delta)
+    {
+        if (!CommitInput()) return;
+        if (delta > 0 && value < maximum) Value = Math.Min(maximum, value + 1);
+        if (delta < 0 && value > minimum) Value = Math.Max(minimum, value - 1);
+        HasDraft = true;
+    }
     internal decimal Minimum { get => minimum; set { minimum = value; if (maximum < value) maximum = value; Value = this.value; } }
     internal decimal Maximum { get => maximum; set { maximum = value; if (minimum > value) minimum = value; Value = this.value; } }
-    internal int DecimalPlaces { get; set; }
+    internal bool RequiresWholeNumber { get; set; }
     internal event EventHandler? ValueChanged;
     internal event KeyEventHandler? KeyDown;
-    private void Sync() { syncing = true; input.Text = value.ToString(System.Globalization.CultureInfo.InvariantCulture); syncing = false; }
+    private void ClearError()
+    {
+        error.Visibility = W.Visibility.Collapsed;
+        W.Automation.AutomationProperties.SetHelpText(input, "");
+    }
+    private void Sync()
+    {
+        syncing = true; input.Text = value.ToString(System.Globalization.CultureInfo.InvariantCulture); syncing = false;
+        HasDraft = false;
+        ClearError();
+    }
 }
 internal sealed class NativeRpgCommandList : NativeRpgElement
 {

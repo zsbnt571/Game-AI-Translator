@@ -60,10 +60,18 @@ internal sealed class AiConversationClient : IDisposable
         if (!responses)
         {
             var request = new JsonObject { ["model"] = settings.Model, ["messages"] = new JsonArray(messages.Select(x => x.DeepClone()).ToArray()),
-                ["tools"] = tools.DeepClone(), ["tool_choice"] = "auto", ["parallel_tool_calls"] = false,
-                ["max_tokens"] = OutputLimit(options), ["stream"] = false };
+                [ChatRequestParameters.ChatOutputLimitField(settings)] = OutputLimit(options), ["stream"] = false };
+            if (tools.Count > 0)
+            {
+                request["tools"] = tools.DeepClone();
+                request["tool_choice"] = "auto";
+                request["parallel_tool_calls"] = false;
+            }
             if (options is null && settings.Model.StartsWith("deepseek", StringComparison.OrdinalIgnoreCase))
                 request["thinking"] = new JsonObject { ["type"] = "disabled" };
+            if (request.ContainsKey("max_completion_tokens") &&
+                ChatRequestParameters.DefaultOpenAiEffort(settings.Model.Trim()) is {} defaultEffort)
+                request["reasoning_effort"] = defaultEffort;
             ApplyEffort(request, settings, options, false);
             return request;
         }

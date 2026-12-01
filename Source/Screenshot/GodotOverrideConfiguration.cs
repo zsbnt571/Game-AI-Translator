@@ -14,10 +14,15 @@ internal static class GodotOverrideConfiguration
         if(bytes.Length>MaxBytes)throw new IOException("游戏配置超过 1 MB，未修改。");
         return new UTF8Encoding(false,true).GetString(bytes);
     }
-    internal static Entry[] Entries(string script,bool isolated)=>isolated
-        ?[new("autoload","FusionTranslation",JsonSerializer.Serialize("*"+script.Replace('\\','/'))),
-          new("application","config/use_custom_user_dir","false"),new("application","config/custom_user_dir_name","\"\"")]
-        :[new("autoload","FusionTranslation",JsonSerializer.Serialize("*"+script.Replace('\\','/')))];
+    internal static Entry[] Entries(string script,bool isolated,bool legacyEscaping=false)
+    {
+        string path="*"+script.Replace('\\','/');
+        // Godot parses this Variant string itself. Preserve Unicode path characters.
+        string value=legacyEscaping?JsonSerializer.Serialize(path):"\""+path.Replace("\"","\\\"")+"\"";
+        var autoload=new Entry("autoload","FusionTranslation",value);
+        return isolated?[autoload,new("application","config/use_custom_user_dir","false"),
+            new("application","config/custom_user_dir_name","\"\"")]:[autoload];
+    }
     private sealed record Line(int Start,int Length,string Text,string Section,bool Header,bool TopLevel);
     private static List<Line> Parse(string text)
     {

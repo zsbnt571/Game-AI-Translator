@@ -177,6 +177,7 @@ function FindAllOf(class)
  end
  return result
 end
+fixture.hiddenPanel={IsValid=function()return true end,IsA=function()return false end,IsVisible=function()return false end}
 function fixture.addControl(path,source,hidden)
  local b={source=source,visible=not hidden,Text=value(source),writes=0}
  function b:IsValid()return true end
@@ -184,7 +185,10 @@ function fixture.addControl(path,source,hidden)
  function b:GetAddress()return 9000 end
  function b:GetFullName()return 'TextBlock '..path end
  function b:IsVisible()return self.visible end
- function b:GetParent()return nil end
+ function b:GetParent()return self.panel end
+ local owner={IsValid=function()return true end,IsVisible=function()return true end,
+  IsA=function(_,c)return c=='/Script/UMG.UserWidget' end,IsInViewport=function()return b.attached==true end}
+ function b:GetOuter()return {IsValid=function()return true end,IsA=function(_,c)return c=='/Script/UMG.WidgetTree' end,GetOuter=function()return owner end}end
  function b:GetText()assert(self.visible,'hidden binding invoked');return value(self.source)end
  function b:SetText(text)self.source=text:ToString();self.writes=self.writes+1 end
  b.TextDelegate={FunctionName=value('None'),Object={IsValid=function()return false end,GetAddress=function()return 0 end}}
@@ -242,13 +246,15 @@ os.time=function()return 1000+math.floor(fixture.now)end
 os.clock=function()return fixture.now end
 if FIXTURE_NATIVE_FONT then package.loadlib=function()return function()end end end
 local realDofile=dofile
+local realLoadfile=loadfile
 local realOpen=io.open
 io.open=function(path,mode)
  if path:match('catalog%.json$') and mode=='rb' then fixture.catalogReads=(fixture.catalogReads or 0)+1 end
  return realOpen(path,mode)
 end
-dofile=function(path)
+loadfile=function(path,...)
  if path:match('fonts%.lua$')then
+  return function()
   local function restoreStep(limit)
    fixture.fontRestoreCalls=fixture.fontRestoreCalls+1
    if fixture.fontRestoreBlocked then return false end
@@ -261,8 +267,9 @@ dofile=function(path)
    end,restore=restoreStep,restoreStep=restoreStep,count=function()return fixture.fontRecords end,
    diagnostics=function()return {errors=0,recordCount=fixture.fontRecords}end,
    hint=function()end,useRuntimeHints=function()end,prepareWidget=function()end}
+  end
  end
- return realDofile(path)
+ return realLoadfile(path,...)
 end
 print=function(text)fixture.logs[#fixture.logs+1]=text end
 _FIXTURE=fixture

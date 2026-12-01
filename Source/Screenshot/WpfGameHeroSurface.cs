@@ -20,6 +20,12 @@ internal sealed class WpfGameHeroSurface : WC.Panel
     private CoverFraming committed = CoverFraming.Centered, frame = CoverFraming.Centered;
     private bool editing, saving;
     internal Func<CoverFraming,Task<bool>>? SaveFrame { get; set; }
+    private bool compactCover;
+    internal bool CompactCover
+    {
+        get => compactCover;
+        set { if(compactCover!=value){ compactCover=value; InvalidateMeasure(); } }
+    }
     internal bool IsStacked => ActualWidth < 720;
     internal bool IsPortrait => current is not null && pixelWidth < pixelHeight;
     internal WC.Border ArtworkView => image;
@@ -104,8 +110,10 @@ internal sealed class WpfGameHeroSurface : WC.Panel
     {
         double w=double.IsFinite(available.Width)?Math.Max(1,available.Width):1100;
         toolbar.Measure(new(Math.Max(1,w-32),double.PositiveInfinity));
-        text.Measure(new(Math.Max(1,w-(current is null?toolbar.DesiredSize.Width:0)-48),double.PositiveInfinity));
-        double h=current is null?Math.Max(90,text.DesiredSize.Height+32):Math.Max(Math.Clamp(w/3.2,220,360),toolbar.DesiredSize.Height+text.DesiredSize.Height+60);
+        bool compact=CompactCover&&!editing&&w>=720;
+        double reserve=current is null||compact?toolbar.DesiredSize.Width:0;
+        text.Measure(new(Math.Max(1,w-reserve-48),double.PositiveInfinity));
+        double h=current is null?Math.Max(90,text.DesiredSize.Height+32):compact?Math.Max(148,Math.Max(toolbar.DesiredSize.Height,text.DesiredSize.Height)+30):Math.Max(Math.Clamp(w/3.2,220,360),toolbar.DesiredSize.Height+text.DesiredSize.Height+60);
         foreach(var layer in new[]{image,shade,floor})layer.Measure(new(w,h));return new(w,h);
     }
     protected override W.Size ArrangeOverride(W.Size size)
@@ -115,10 +123,10 @@ internal sealed class WpfGameHeroSurface : WC.Panel
         arrangedSize=size;UpdateCrop();
         var rect=new W.Rect(size);image.Arrange(rect);shade.Arrange(rect);floor.Arrange(rect);
         toolbar.Arrange(new(Math.Max(16,size.Width-toolbar.DesiredSize.Width-16),16,Math.Min(toolbar.DesiredSize.Width,size.Width-32),toolbar.DesiredSize.Height));
-        double titleY=current is null?16:Math.Max(toolbar.DesiredSize.Height+28,size.Height-text.DesiredSize.Height-24);
+        double titleY=current is null?16:CompactCover&&!editing&&size.Width>=720?Math.Max(8,size.Height-text.DesiredSize.Height-10):Math.Max(toolbar.DesiredSize.Height+28,size.Height-text.DesiredSize.Height-24);
         double offset=Math.Clamp((titleY-8)/size.Height,.05,.95);
         floor.Background=Gradient(true,(0,0),(Math.Max(0,offset-.28),0),(offset,210),(1,240));
-        text.Arrange(new(24,titleY,Math.Max(1,size.Width-(current is null?toolbar.DesiredSize.Width:0)-48),text.DesiredSize.Height));
+        text.Arrange(new(24,titleY,Math.Max(1,size.Width-(current is null||CompactCover&&!editing&&size.Width>=720?toolbar.DesiredSize.Width:0)-48),text.DesiredSize.Height));
         var clip=new WM.RectangleGeometry(rect,8,8);clip.Freeze();Clip=clip;return size;
     }
     protected override void OnMouseLeftButtonDown(WI.MouseButtonEventArgs e)

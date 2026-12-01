@@ -11,6 +11,8 @@ internal sealed class WpfLibraryPageViewport : WC.Panel, IDisposable
 {
     private readonly W.FrameworkElement canvas, header, footer;
     private readonly NativeGameLibraryGrid grid;
+    private NativeGameLibraryGrid? shelf;
+    internal void SetShelf(W.FrameworkElement view)=>shelf=NativeGameLibraryGrid.GridFromNativeView(view);
     private readonly WM.TranslateTransform headerOffset = new(), footerOffset = new();
     private bool disposed;
     internal double VerticalOffset => grid.ScrollOffset.Y * 96d / grid.DeviceDpi;
@@ -33,6 +35,7 @@ internal sealed class WpfLibraryPageViewport : WC.Panel, IDisposable
         PreviewMouseWheel += PagePreviewMouseWheel;
         RequestBringIntoView += PageRequestBringIntoView;
         GotKeyboardFocus += PageGotKeyboardFocus;
+        PreviewMouseLeftButtonDown += BlankMouseDown;
     }
     internal void ScrollToVerticalOffset(double offset)
         => grid.ScrollPageTo((int)Math.Round(Math.Clamp(offset, 0, int.MaxValue * 96d / grid.DeviceDpi) * grid.DeviceDpi / 96d));
@@ -75,6 +78,30 @@ internal sealed class WpfLibraryPageViewport : WC.Panel, IDisposable
     }
     private static W.DependencyObject? Parent(W.DependencyObject node)
         => node is WM.Visual or System.Windows.Media.Media3D.Visual3D ? WM.VisualTreeHelper.GetParent(node) : W.LogicalTreeHelper.GetParent(node);
+    private void BlankMouseDown(object sender,WI.MouseButtonEventArgs e)
+    {
+        for(var node=e.OriginalSource as W.DependencyObject;node is not null&&node!=this;node=Parent(node))
+            if(node is WC.Primitives.ButtonBase or WC.Primitives.TextBoxBase or WC.ComboBox or WC.Primitives.ScrollBar)return;
+        var point=e.GetPosition(this);
+        if(point.X>=ActualWidth-16)return;
+        if(shelf is {NativeViewVisible:true})
+        {
+            var bounds=shelf.NativeView.TransformToAncestor(this).TransformBounds(new W.Rect(shelf.NativeView.RenderSize));
+            if(point.Y>=bounds.Top&&point.Y<=bounds.Bottom)
+            {
+                if(e.OriginalSource==shelf.NativeView)return;
+                shelf.BeginBlankSelection(e.GetPosition(shelf.NativeView));e.Handled=true;return;
+            }
+        }
+        if(point.Y>=HeaderHeight-VerticalOffset)
+        {
+            if(e.OriginalSource==canvas)return;
+            grid.BeginBlankSelection(e.GetPosition(canvas));e.Handled=true;
+        }
+        else if(point.Y>=HeaderHeight-VerticalOffset-42)
+        {grid.BeginBlankSelection(e.GetPosition(canvas));e.Handled=true;}
+        else if(e.OriginalSource==canvas)e.Handled=true;
+    }
     private bool IsChrome(W.DependencyObject node)
     {
         for (W.DependencyObject? parent = node; parent is not null && parent != this; parent = Parent(parent))
@@ -100,5 +127,6 @@ internal sealed class WpfLibraryPageViewport : WC.Panel, IDisposable
         if (disposed) return;
         disposed = true; grid.PageScrollChanged -= UpdateOffsets; grid.StopPageScroll();
         PreviewMouseWheel -= PagePreviewMouseWheel; RequestBringIntoView -= PageRequestBringIntoView; GotKeyboardFocus -= PageGotKeyboardFocus;
+        PreviewMouseLeftButtonDown-=BlankMouseDown;
     }
 }

@@ -1,0 +1,28 @@
+{
+  "protocol": 1,
+  "x86Checks": 102,
+  "x64Checks": 102,
+  "scope": "Controlled synthetic processes only; no real-game acceptance",
+  "files": [
+    {
+      "file": "FusionSpeed.x86.dll",
+      "size": 136192,
+      "sha256": "C4BB4DA9ED8E36013AB997CEFCB4E240A2F746D204FE0385C5E78449FD4B8D90"
+    },
+    {
+      "file": "FusionSpeed.x64.dll",
+      "size": 175104,
+      "sha256": "4360E05BDC20F6DDAED0316C34C521FE20D9510EA9FE1850CD8607AB94116ED4"
+    },
+    {
+      "file": "FusionSpeedHost.x86.exe",
+      "size": 239104,
+      "sha256": "B7C2A071D32BFB7C3485674EADA66DE42EEED1B4021125416BEC1274E0585A7A"
+    },
+    {
+      "file": "FusionSpeedHost.x64.exe",
+      "size": 294912,
+      "sha256": "D60BC5B3DBCAE1B8859C47C4916136FF06F1415E4928F7B8925D662784B80576"
+    }
+  ]
+}

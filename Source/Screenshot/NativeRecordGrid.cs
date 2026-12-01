@@ -10,9 +10,17 @@ internal sealed class NativeRecordCell : INotifyPropertyChanged
     private object? value;
     internal NativeRecordRow Row { get; }
     internal NativeRecordCell(NativeRecordRow row) => Row = row;
-    internal object? Value { get => value; set { this.value = value; PropertyChanged?.Invoke(this, new(nameof(Text))); } }
+    public bool IsHint {get;private set;}
+    internal object? Value {get=>value;set=>Set(value,false);}
+    internal void SetHint(string text)=>Set(text,true);
+    private void Set(object? content,bool hint)
+    {
+        value=content;
+        if(IsHint!=hint){IsHint=hint;PropertyChanged?.Invoke(this,new(nameof(IsHint)));}
+        PropertyChanged?.Invoke(this,new(nameof(Text)));
+    }
     internal bool Localized;
-    public string Text => Localized?UiLanguage.Text(value?.ToString()??""):value?.ToString()??"";
+    public string Text => (Localized||IsHint)?UiLanguage.Text(value?.ToString()??""):value?.ToString()??"";
     internal void RefreshLanguage()=>PropertyChanged?.Invoke(this,new(nameof(Text)));
     public event PropertyChangedEventHandler? PropertyChanged;
 }
@@ -20,6 +28,7 @@ internal sealed class NativeRecordRow
 {
     public NativeRecordCell[] Cells { get; }
     internal object? Tag { get; set; }
+    public W.FrameworkElement? Presentation { get; internal set; }
     internal NativeRecordRow(int count) => Cells = Enumerable.Range(0, count).Select(_ => new NativeRecordCell(this)).ToArray();
 }
 internal sealed class NativeRecordRows(int columns) : ObservableCollection<NativeRecordRow>
@@ -35,6 +44,21 @@ internal sealed class NativeRecordRows(int columns) : ObservableCollection<Nativ
         OnCollectionChanged(new(System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
     }
 }
+// A grid can be loaded while its parent is collapsed. Its scroll template only
+// exists later, when rows first become visible or the theme is reapplied.
+internal sealed class NativeRecordView : WC.DataGrid
+{
+    public override void OnApplyTemplate()
+    {
+        base.OnApplyTemplate();
+        if(Template.FindName("DG_ScrollViewer",this) is not WC.ScrollViewer viewer)return;
+        viewer.ApplyTemplate();
+        if(viewer.Template?.FindName("PART_ColumnHeadersPresenter",viewer) is WC.Primitives.DataGridColumnHeadersPresenter headers &&
+            System.Windows.Media.VisualTreeHelper.GetParent(headers) is WC.Grid layout)
+            WC.Grid.SetColumnSpan(headers,Math.Max(1,layout.ColumnDefinitions.Count-WC.Grid.GetColumn(headers)));
+    }
+}
+
 internal sealed class NativeRecordGrid
 {
     internal WC.DataGrid View { get; }
@@ -48,18 +72,37 @@ internal sealed class NativeRecordGrid
         Rows.LocalizedColumns.UnionWith(columns);
         foreach(var row in Rows)for(int i=0;i<row.Cells.Length;i++){row.Cells[i].Localized=Rows.LocalizedColumns.Contains(i);row.Cells[i].RefreshLanguage();}
     }
+    internal static void SetHeaderMinimum(WC.DataGrid grid, WC.DataGridColumn column)
+    {
+        if (column.Header is not string text || text.Length == 0) return;
+        var label = new WC.TextBlock { Text = text, FontFamily = grid.FontFamily, FontSize = grid.FontSize };
+        label.Measure(new W.Size(double.PositiveInfinity, double.PositiveInfinity));
+        column.MinWidth = Math.Min(210, Math.Ceiling(label.DesiredSize.Width) + 22);
+    }
     internal NativeRecordGrid(params (string Label, double Weight)[] columns)
     {
         Rows = new(columns.Length);
-        View = new() { ItemsSource = Rows, AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false, CanUserDeleteRows = false, SelectionMode = WC.DataGridSelectionMode.Single, SelectionUnit = WC.DataGridSelectionUnit.FullRow, EnableRowVirtualization = true, EnableColumnVirtualization = true, RowHeight = 42, HeadersVisibility = WC.DataGridHeadersVisibility.Column, GridLinesVisibility = WC.DataGridGridLinesVisibility.Horizontal, RowHeaderWidth = 0, MinHeight = 80 };
+        View = new NativeRecordView() { ItemsSource = Rows, AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false, CanUserDeleteRows = false, SelectionMode = WC.DataGridSelectionMode.Single, SelectionUnit = WC.DataGridSelectionUnit.FullRow, EnableRowVirtualization = true, EnableColumnVirtualization = true, RowHeight = 42, HeadersVisibility = WC.DataGridHeadersVisibility.Column, GridLinesVisibility = WC.DataGridGridLinesVisibility.Horizontal, RowHeaderWidth = 0, MinHeight = 80 };
         View.SetResourceReference(WC.Control.BackgroundProperty, "Fusion.Secondary"); View.SetResourceReference(WC.Control.ForegroundProperty, "Fusion.Text"); View.SetResourceReference(WC.Control.BorderBrushProperty, "Fusion.Border");
+        View.SetResourceReference(WC.DataGrid.HorizontalGridLinesBrushProperty, "Fusion.Border");
         var textStyle = new W.Style(typeof(WC.TextBlock)); textStyle.Setters.Add(new W.Setter(WC.TextBlock.TextTrimmingProperty, W.TextTrimming.CharacterEllipsis)); textStyle.Setters.Add(new W.Setter(W.FrameworkElement.VerticalAlignmentProperty, W.VerticalAlignment.Center)); textStyle.Setters.Add(new W.Setter(W.FrameworkElement.MarginProperty, new W.Thickness(6, 0, 6, 0)));
-        for (int i = 0; i < columns.Length; i++) View.Columns.Add(new WC.DataGridTextColumn { Header = UiLanguage.Text(columns[i].Label), Binding = new WD.Binding($"Cells[{i}].Text"), Width = new(columns[i].Weight, WC.DataGridLengthUnitType.Star), ElementStyle = textStyle });
+        for (int i = 0; i < columns.Length; i++)
+        {
+            var column = new WC.DataGridTextColumn { Binding = new WD.Binding($"Cells[{i}].Text"), Width = new(columns[i].Weight, WC.DataGridLengthUnitType.Star), ElementStyle = textStyle };
+            WpfUiLanguage.Property(column, WC.DataGridColumn.HeaderProperty, columns[i].Label);
+            SetHeaderMinimum(View, column);
+            View.Columns.Add(column);
+        }
+        View.SetResourceReference(WC.DataGrid.ColumnHeaderStyleProperty, typeof(WC.Primitives.DataGridColumnHeader));
         View.SelectionChanged += (_, _) => SelectionChanged?.Invoke(this, EventArgs.Empty);
         void RefreshLanguage(object? sender,EventArgs e)
         {
-            foreach(var column in View.Columns)WpfUiLanguage.Property(column,WC.DataGridColumn.HeaderProperty);
-            foreach(var row in Rows)foreach(var cell in row.Cells)if(cell.Localized)cell.RefreshLanguage();
+            foreach(var column in View.Columns)
+            {
+                WpfUiLanguage.Property(column, WC.DataGridColumn.HeaderProperty);
+                SetHeaderMinimum(View, column);
+            }
+            foreach(var row in Rows)foreach(var cell in row.Cells)if(cell.Localized||cell.IsHint)cell.RefreshLanguage();
         }
         bool listening=false;
         View.Loaded+=(_,_)=>{if(!listening){listening=true;UiLanguage.LanguageChanged+=RefreshLanguage;}RefreshLanguage(null,EventArgs.Empty);};

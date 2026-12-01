@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 
 namespace ScreenshotTranslationUiTester;
 
@@ -77,6 +77,7 @@ public static class ConfigurationManager
             if (File.Exists(path))
             {
                 if (File.Exists(backupPath)) File.Delete(backupPath);
+                AtomicDataRead.VerifyWritable(path);
                 File.Replace(temporaryPath, path, backupPath, true);
             }
             else
@@ -178,6 +179,7 @@ public static class ConfigurationManager
         settings.HistoryMaximumMegabytes=Math.Clamp(settings.HistoryMaximumMegabytes<=0?512:settings.HistoryMaximumMegabytes,32,102400);
         settings.HistoryTextSize=Math.Clamp(settings.HistoryTextSize<=0?10:settings.HistoryTextSize,8,24);
         settings.CustomThemeMainBackground??="#121722";settings.CustomThemeSecondaryBackground??="#1D222C";settings.CustomThemeText??="#F4F7FB";settings.CustomThemeSecondaryText??="#BECDDF";settings.CustomThemeAccent??="#4EA1FF";settings.CustomThemeBorder??="#46546A";
+        AppearanceThemeProfiles.Migrate(settings);
         if(!Enum.IsDefined(settings.UiFontMode))settings.UiFontMode=UiFontMode.CurrentDefault;if(!Enum.IsDefined(settings.PreviewTextFontMode))settings.PreviewTextFontMode=PreviewTextFontMode.CurrentDefault;if(!Enum.IsDefined(settings.OverlayFontMode))settings.OverlayFontMode=OverlayFontMode.CurrentDefault;if(!Enum.IsDefined(settings.OverlayBackgroundStyle))settings.OverlayBackgroundStyle=TranslationOverlayBackgroundStyle.Automatic;
         settings.UiFontFamily??="";settings.PreviewTextFontFamily??="";settings.OverlayFontFamily??="";settings.UiFontSize=Math.Clamp(settings.UiFontSize<=0?10:settings.UiFontSize,7,24);settings.PreviewTextFontSize=Math.Clamp(settings.PreviewTextFontSize<=0?10:settings.PreviewTextFontSize,7,48);settings.OverlayFontSize=Math.Clamp(settings.OverlayFontSize,0,48);settings.OverlayBackgroundOpacity=Math.Clamp(settings.OverlayBackgroundOpacity,0,255);
         // V0 CurrentDefault meant each control's historical font. In V1 the same
@@ -203,7 +205,7 @@ public static class ConfigurationManager
 
     private static ApiSettings Read(string path, out bool requiresSave)
     {
-        var json = File.ReadAllText(path);
+        var json = AtomicDataRead.SnapshotText(path);
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         var settings = JsonSerializer.Deserialize<ApiSettings>(json,
@@ -236,6 +238,7 @@ public static class ConfigurationManager
         var oldSchema = settings.SettingsSchemaVersion;
         NormalizeAll(settings);
         requiresSave = oldSchema != CurrentSettingsSchemaVersion || !hasFirstByte || !hasComplete || !hasInterfaceLanguage
+            || !root.TryGetProperty(nameof(ApiSettings.CustomThemeProfile),out var customPalette) || customPalette.ValueKind==JsonValueKind.Null
             || originalFirstByte != settings.FirstByteTimeoutSeconds
             || originalComplete != settings.RequestTimeoutSeconds;
         return settings;
@@ -264,7 +267,7 @@ public static class ConfigurationManager
         ApiSettings current;
         try
         {
-            current = JsonSerializer.Deserialize<ApiSettings>(File.ReadAllText(path)) ?? new ApiSettings();
+            current = JsonSerializer.Deserialize<ApiSettings>(AtomicDataRead.SnapshotText(path)) ?? new ApiSettings();
         }
         catch
         {

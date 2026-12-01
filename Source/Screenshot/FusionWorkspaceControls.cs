@@ -22,6 +22,7 @@ internal static class WorkspaceDrawing
 
 internal sealed record LibraryTile(RecentGame Game,LibraryAnnotation Annotation,string Engine,Bitmap? Cover,Bitmap? Icon):IDisposable
 {
+    internal LibraryDisplayTag[] DisplayTags { get; init; } = [];
     public void Dispose(){Cover?.Dispose();Icon?.Dispose();}
 }
 
@@ -142,13 +143,13 @@ internal sealed partial class GameLibraryGrid:Control,ILibraryGridSession
     protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);if(selecting){UpdateBoxSelection(e.Location);return;}if(MoveScroll(e.Location))return;var i=Hit(e.Location);if(i!=hover){hover=i;Cursor=i>=0?Cursors.Hand:Cursors.Default;Invalidate();}}
     protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=-1;scrollHover=false;Invalidate();}
     protected override void OnMouseDown(MouseEventArgs e)
-    {base.OnMouseDown(e);if(e.Button is not (MouseButtons.Left or MouseButtons.Right))return;Focus();if(BeginScroll(e))return;int i=Hit(e.Location);if(e.Button==MouseButtons.Right){if(i>=0&&!selection.Contains(tiles[i].Game.Id))SelectIndex(i,Keys.None);return;}if(i<0){BeginBoxSelection(e.Location,ModifierKeys);return;}SelectIndex(i,ModifierKeys);}
+    {legacyWheel?.Stop();base.OnMouseDown(e);if(e.Button is not (MouseButtons.Left or MouseButtons.Right))return;Focus();if(BeginScroll(e))return;int i=Hit(e.Location);if(e.Button==MouseButtons.Right){if(i>=0&&!selection.Contains(tiles[i].Game.Id))SelectIndex(i,Keys.None);return;}if(i<0){BeginBoxSelection(e.Location,ModifierKeys);return;}SelectIndex(i,ModifierKeys);}
     protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);if(selecting&&e.Button==MouseButtons.Left){UpdateBoxSelection(e.Location);selecting=false;Capture=false;Invalidate();return;}if(EndScroll())return;int i=Hit(e.Location);if(e.Button==MouseButtons.Right&&i>=0)ContextRequested?.Invoke(tiles[i].Game,e.Location);}
     protected override void OnMouseDoubleClick(MouseEventArgs e){base.OnMouseDoubleClick(e);int i=Hit(e.Location);if(e.Button==MouseButtons.Left&&i>=0)GameActivated?.Invoke(tiles[i].Game);}
     private void Choose(int index)=>SelectIndex(index,Keys.None);
     protected override bool IsInputKey(Keys keyData)=>keyData is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown||base.IsInputKey(keyData);
     protected override void OnKeyDown(KeyEventArgs e)
-    {
+    {legacyWheel?.Stop();
         base.OnKeyDown(e);if(tiles.Length==0)return;if(e.Control&&e.KeyCode==Keys.A){selection=tiles.Select(t=>t.Game.Id).ToHashSet();Invalidate();e.Handled=e.SuppressKeyPress=true;return;}if(e.KeyCode==Keys.Escape){selection.Clear();Invalidate();e.Handled=true;return;}
         int i=Array.FindIndex(tiles,x=>StringComparer.OrdinalIgnoreCase.Equals(x.Game.ExePath,selected));
         if(i>=0&&e.KeyCode==Keys.Enter){GameActivated?.Invoke(tiles[i].Game);e.Handled=e.SuppressKeyPress=true;return;}
@@ -158,7 +159,7 @@ internal sealed partial class GameLibraryGrid:Control,ILibraryGridSession
         if(e.KeyCode is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown)
         {n=Math.Clamp(n,0,tiles.Length-1);if(n!=i)SelectIndex(n,e.Modifiers);EnsureTileVisible(n);e.Handled=e.SuppressKeyPress=true;}
     }
-    protected override void Dispose(bool disposing){if(disposing){wpfCanvas?.StopWheelMotion();ResetTileImages(null);boxScrollTimer?.Dispose();foreach(var tile in tiles)tile.Dispose();tiles=[];}base.Dispose(disposing);}
+    protected override void Dispose(bool disposing){if(disposing){legacyWheel?.Stop();wpfCanvas?.StopWheelMotion();ResetTileImages(null);boxScrollTimer?.Dispose();foreach(var tile in tiles)tile.Dispose();tiles=[];}base.Dispose(disposing);}
 }
 
 internal sealed class GalleryCanvas:Control

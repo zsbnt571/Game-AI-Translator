@@ -1,4 +1,4 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 namespace ScreenshotTranslationUiTester;
 
 // A narrow machine-result check, not language guessing or name translation.
@@ -20,6 +20,7 @@ internal static class AutomaticTranslationQuality
     }
     internal static string Reason(string source,string text,ApiSettings settings,IReadOnlyDictionary<string,string>? terms=null,EmbeddedTextSyntax syntax=EmbeddedTextSyntax.Generic)
     {
+        if(GameBrandNames.Keep(source,settings))return source==text?"":"protected-term-mismatch";
         using var analysis=new TranslationAnalysisScope();
         if(!TranslationWorkspaceStore.Valid(source,text,syntax))return "placeholder-mismatch";
         if(!GameTranslationLiterals.NumbersPreserved(source,text,settings,syntax))return "numeric-mismatch";
@@ -45,6 +46,7 @@ internal static class AutomaticTranslationQuality
         if(Regex.IsMatch(trimmed,introduction,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)
             &&!Regex.IsMatch(visibleSource.TrimStart(),introduction,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))return "nontranslation-output";
         if(syntax==EmbeddedTextSyntax.Generic&&EmbeddedTextContinuity.HasFormatArtifact(source,text))return "format-artifact";
+        if(OnlyChangedNames(visibleSource,visibleText,settings,terms??settings.RequestTerms))return "untranslated-prose";
         if(TranslationGlossary.MissingTranslation(source,text,terms??settings.RequestTerms,settings,syntax))return "term-mismatch";
         if(TranslationLanguageSpans.UnchangedEligibleText(visibleSource,visibleText,settings,terms:terms))return "untranslated-content";
         if(TranslationLanguageSpans.ResidualJapanese(source,text,settings,terms??settings.RequestTerms,syntax))return "untranslated-content";
@@ -68,6 +70,25 @@ internal static class AutomaticTranslationQuality
         return "";
     }
 
+    internal static bool OnlyChangedNames(string source,string text,ApiSettings settings,IReadOnlyDictionary<string,string>? terms)
+    {
+        if(terms==null||source==text||!FusionConfiguration.NormalizeLanguage(settings.TargetLanguage).StartsWith("zh",StringComparison.OrdinalIgnoreCase))return false;
+        if(!Regex.IsMatch(text,@"[A-Za-z]")||!Regex.IsMatch(text,@"[\u3400-\u9fff]"))return false;
+        bool replaced=false;
+        foreach(var p in terms.Where(p=>p.Key!=p.Value&&p.Value.Length>0&&text.Contains(p.Value,StringComparison.Ordinal)&&Regex.IsMatch(source,@"(?<![\p{L}\p{N}_])"+Regex.Escape(p.Key)+@"(?![\p{L}\p{N}_])",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)).OrderByDescending(p=>p.Key.Length)){
+            if(!text.Contains(p.Value,StringComparison.Ordinal))continue;
+            source=Regex.Replace(source,@"(?<![\p{L}\p{N}_])"+Regex.Escape(p.Key)+@"(?![\p{L}\p{N}_])"," ",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+            text=text.Replace(p.Value," ",StringComparison.Ordinal);replaced=true;
+        }
+        if(!replaced)return false;
+        var a=Regex.Matches(source,@"\b[a-zA-Z]+(?:'[a-zA-Z]+)?\b").Select(m=>m.Value.ToLowerInvariant()).ToArray();
+        var b=Regex.Matches(text,@"\b[a-zA-Z]+(?:'[a-zA-Z]+)?\b").Select(m=>m.Value.ToLowerInvariant());
+        if(a.Length==0||!a.SequenceEqual(b)||Regex.IsMatch(text,@"[\u3400-\u9fff]"))return false;
+        // A short greeting or instruction can be an entire line. Standalone initials,
+        // identifiers and a second untranslated proper name are insufficient evidence.
+        return a.Length>=4||Regex.IsMatch(source,@"\b(?:i|you|we|they|he|she|my|the|is|are|do|go|say|stay|stop|come|here|help|hello|hi|hey|bye|goodbye|thanks|thank|please|wait|yes|no|love|look|run|listen|sorry|welcome)\b",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)
+            ||a.Length>=2&&Regex.IsMatch(source,@"(?<![A-Za-z])[a-z]{2,}\b");
+    }
     // This is a wrong-output guard, not a new source-language detector. Unknown
     // Latin prose must remain eligible, but a Latin target must not accept a
     // entirely non-Latin CJK/Hangul/Cyrillic response to it. Existing mixed text

@@ -40,7 +40,7 @@ internal sealed class WpfNovelModificationWorkspace : WC.StackPanel, IDisposable
     private int tableRestoreRevision;
     private bool disposed;
 
-    internal WpfNovelModificationWorkspace(INovelWorkspaceHost host, System.Windows.FrameworkElement? gameSpeed = null)
+    internal WpfNovelModificationWorkspace(INovelWorkspaceHost host, System.Windows.FrameworkElement? gameSpeed = null, WC.Panel? launchSlot=null)
     {
         this.host = host;
         var state = host.NativeNovel;
@@ -59,16 +59,23 @@ internal sealed class WpfNovelModificationWorkspace : WC.StackPanel, IDisposable
             var button=WpfThemeResources.Button(item.Item2,"grid",async()=>await host.NativeNovelCommand(item.Item1));button.Height=36;button.Margin=new(0,3,8,3);Id(button,"Novel"+item.Item1);categories.Children.Insert(categories.Children.Count-2,button);
             bindings.Add(()=>{WpfThemeResources.SetButton(button,item.Item2,"grid",state.Scope==item.Item1);button.Visibility=state.Wolf?W.Visibility.Visible:W.Visibility.Collapsed;});
         }
-        Add(Row(Button(state.Start, "play", "start", true), Button(state.Refresh, "refresh", "refresh"), Button(state.Undo,"back","dataUndo")));
-        Add(categories);
-        Add(Label(() => state.Status)); Add(Label(() => state.Feedback));
+        var start=Button(state.Start,"tool","start");
+        var tools=Row(Button(state.Refresh,"refresh","refresh"),Button(state.Undo,"back","dataUndo"));
+        if(launchSlot==null){tools.Children.Insert(0,start);Add(tools);Add(categories);}
+        else{launchSlot.Children.Add(start);Add(WpfGameSessionWorkspace.BalancedRow(categories,tools));}
+        var status=Label(()=>state.Status);Add(status);
+        bindings.Add(()=>Show(status,!string.IsNullOrWhiteSpace(state.Status)&&
+            !(state.Start.Visible&&state.Start.Enabled&&state.Scope=="common"&&state.Status=="从本软件启动并连接游戏后，可以读取变量。")));
+        var feedback=Label(()=>state.Feedback);Add(feedback);bindings.Add(()=>Show(feedback,!string.IsNullOrWhiteSpace(state.Feedback)));
         if(gameSpeed is not null){Add(gameSpeed);bindings.Add(()=>Show(gameSpeed,state.Scope=="common"));}
-        var columns = new WpfModificationColumns(); Id(columns,"NovelDataBrowser"); Add(columns);
-        var list = new WC.StackPanel(); columns.Children.Add(list);
-        var searchField = WpfModificationLayout.Search(search,"搜索名称、编号或当前数值"); searchField.Margin=new(0,4,0,8); list.Children.Add(searchField);
+        var searchField = WpfModificationLayout.Search(search,"搜索名称、编号或当前数值"); searchField.Margin=new(0,4,0,8); Add(searchField);
         bindings.Add(()=>Show(searchField,state.Scope is not ("common" or "maps" or "events")));
-        var commonHint=Text("角色与关系按对象分类；待确认候选请先核对原始名称和当前值。未识别的项目仍可在变量或通用数据中查找。");list.Children.Add(commonHint);
-        bindings.Add(()=>Show(commonHint,IsCandidateScope(state.Scope)));
+        var commonCard=new WC.StackPanel();
+        var commonFrame=WpfGameSessionWorkspace.Card(commonCard);Add(commonFrame);
+        var commonTitle=Text("常用数值");commonTitle.FontWeight=W.FontWeights.SemiBold;commonTitle.FontSize=16;commonCard.Children.Add(commonTitle);
+        bindings.Add(()=>{Show(commonFrame,IsCandidateScope(state.Scope));Show(commonTitle,state.Scope=="common");});
+        var commonHint=Text("角色与关系按对象分类；待确认候选请先核对原始名称和当前值。未识别的项目仍可在变量或通用数据中查找。");commonCard.Children.Add(commonHint);
+        bindings.Add(()=>Show(commonHint,IsCandidateScope(state.Scope)&&state.CommonRows.Length>0));
         common.Execute=async request=>
         {
             string? key=request["key"]?.GetValue<string>();
@@ -78,12 +85,18 @@ internal sealed class WpfNovelModificationWorkspace : WC.StackPanel, IDisposable
             await host.NativeNovelCommand(request["op"]?.GetValue<string>() switch{"lock"=>"dataLock","unlock"=>"dataUnlock",_=>"dataSet"});
         };
         common.RequestNames=keys=>{var wanted=keys.ToHashSet(StringComparer.Ordinal);host.NativeNovelRequestNames(host.NativeNovel.CommonRows.Where(row=>wanted.Contains(row.Source.GetProperty("id").GetString()??"")));};
-        list.Children.Add(common.View);bindings.Add(()=>Show(common.View,IsCandidateScope(state.Scope)));
-        var emptyCommon=Label(()=>state.Scope=="common"?"尚未识别到可直接修改的常用数值，可在变量和通用数据中查找。":"当前分类没有匹配的项目。可调整搜索，或在变量和通用数据中查找。");list.Children.Add(emptyCommon);
+        commonCard.Children.Add(common.View);bindings.Add(()=>Show(common.View,IsCandidateScope(state.Scope)));
+        var emptyCommon=Label(()=>state.Scope=="common"?"尚未识别到可直接修改的常用数值，可在变量和通用数据中查找。":"当前分类没有匹配的项目。可调整搜索，或在变量和通用数据中查找。");commonCard.Children.Add(emptyCommon);
         bindings.Add(()=>Show(emptyCommon,IsCandidateScope(state.Scope)&&state.CommonRows.Length==0));
+        var findVariable=WpfThemeResources.Button("查看变量",null,async()=>await host.NativeNovelCommand("scope:variables"));
+        var findAll=WpfThemeResources.Button("查看通用数据",null,async()=>await host.NativeNovelCommand("scope:all"));
+        Id(findVariable,"NovelCommonFindVariable");Id(findAll,"NovelCommonFindAll");var findActions=Row(findVariable,findAll);
+        commonCard.Children.Add(findActions);bindings.Add(()=>Show(findActions,state.Scope=="common"));
         var selectionActions=Row(SelectionButton("全选当前结果","check","selectAll"),SelectionButton("取消选择","close","clearSelection"),SelectionButton("开启所选","check","enableMany"),SelectionButton("关闭所选","close","disableMany"));
-        Id(selectionActions,"NovelSelectionActions");list.Children.Add(selectionActions);
+        Id(selectionActions,"NovelSelectionActions");Add(selectionActions);
         bindings.Add(()=>Show(selectionActions,!IsCandidateScope(state.Scope)&&state.Scope is not ("maps" or "events")));
+        var columns = new WpfModificationColumns(); Id(columns,"NovelDataBrowser"); Add(columns);
+        var list = new WC.StackPanel(); columns.Children.Add(list);
         foreach (var column in new[] { ("变量名称", "Name", 55), ("当前值", "Value", 35), ("锁定", "Locked", 10) })
         {
             WC.DataGridColumn view=column.Item2=="Name"
@@ -97,7 +110,7 @@ internal sealed class WpfNovelModificationWorkspace : WC.StackPanel, IDisposable
         var count=Label(()=>UiLanguage.Format($"{state.Rows.Length} 项 · 已选择 {SelectedRows().Length} 项"),localize:false);list.Children.Add(count);bindings.Add(()=>Show(count,!IsCandidateScope(state.Scope)&&state.Scope is not ("maps" or "events")));
         var detail=new WC.StackPanel(); var details=WpfModificationLayout.Details(detail);Id(details,"NovelDetails");columns.Children.Add(details);
         bindings.Add(()=>Show(details,!IsCandidateScope(state.Scope)&&state.Scope is not ("maps" or "events")));
-        var selectedName=Label(()=>SelectedRows() is {Length:>1} rows?UiLanguage.Format($"已选择 {rows.Length} 项 · 右键批量操作"):SelectedRows().FirstOrDefault()?.DisplayName??UiLanguage.Text("选择一项数据"),localize:false);selectedName.FontSize=20;selectedName.FontWeight=W.FontWeights.SemiBold;detail.Children.Add(selectedName);
+        var selectedName=Label(()=>SelectedRows() is {Length:>1} rows?UiLanguage.Format($"已选择 {rows.Length} 项 · 右键批量操作"):SelectedRows().FirstOrDefault()?.DisplayName??UiLanguage.Text("选择一项数据"),localize:false);selectedName.FontSize=16;selectedName.FontWeight=W.FontWeights.SemiBold;detail.Children.Add(selectedName);
         detail.Children.Add(Label(()=>SelectedRows() is [var row]?row.Original:"",localize:false));
         detail.Children.Add(Label(()=>SelectedRows() is [var row]?UiLanguage.Text("编号")+"  "+ReadableModificationKey.Format(RowKey(row)):UiLanguage.Text("在左侧选择项目，查看详情并修改。"),localize:false));
         detail.Children.Add(Label(()=>SelectedRows() is [var row]?UiLanguage.Format($"当前值  {NovelValueDisplay.Format(row)}"):"",localize:false));
@@ -107,7 +120,8 @@ internal sealed class WpfNovelModificationWorkspace : WC.StackPanel, IDisposable
         detail.Children.Add(Row(lockValue,unlockValue,value,boolean,SelectionButton("应用","check","dataSet",true)));
         detail.Children.Add(Text("修改仅应用到所选项目。数值保持数值，开关可选择开启或关闭。"));
         var mixedHint=Text("选择相同类型的项目后再批量修改。");detail.Children.Add(mixedHint);bindings.Add(()=>Show(mixedHint,SelectedRows().Length>1&&SelectionType().Length==0));
-        Add(Text("修改当前运行中的变量；进度请按游戏原有方式保存。读档或切换数据后请重新刷新。"));
+        var saveHint=Text("修改当前运行中的变量；进度请按游戏原有方式保存。读档或切换数据后请重新刷新。");
+        Add(saveHint);bindings.Add(()=>Show(saveHint,state.Scope!="common"&&state.Apply.Enabled));
         var snapshotPanel = new WC.StackPanel();
         snapshotPanel.Children.Add(Text("状态快照（测试）"));
         snapshotPanel.Children.Add(Row(snapshots, Button(state.SnapshotRefresh, "refresh", "list", snapshot: true), Button(state.SnapshotCapture, "copy", "capture", snapshot: true), Button(state.SnapshotLoad, "back", "load", snapshot: true)));

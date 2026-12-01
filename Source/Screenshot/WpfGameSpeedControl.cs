@@ -14,8 +14,8 @@ internal sealed class WpfGameSpeedControl : C.StackPanel
     private readonly C.TextBox input=new(){Width=76,Height=34,VerticalAlignment=W.VerticalAlignment.Center,VerticalContentAlignment=W.VerticalAlignment.Center,TextAlignment=W.TextAlignment.Center,MaxLength=24};
     private readonly C.TextBlock unit=new(){Text="×",VerticalAlignment=W.VerticalAlignment.Center,Margin=new(4,0,6,0)};
     private readonly C.TextBlock inputError=new NativeLocalizedTextBlock{TextWrapping=W.TextWrapping.Wrap,Margin=new(0,5,0,0),Visibility=W.Visibility.Collapsed};
-    private readonly C.TextBlock reason=new NativeLocalizedTextBlock{TextWrapping=W.TextWrapping.Wrap,Margin=new(0,5,0,0),MinHeight=36};
-    private readonly C.TextBlock feedback=new NativeLocalizedTextBlock{TextWrapping=W.TextWrapping.Wrap,Margin=new(0,4,0,0),MinHeight=20};
+    private readonly C.TextBlock reason=new NativeLocalizedTextBlock{TextWrapping=W.TextWrapping.Wrap,Margin=new(0,3,0,0)};
+    private readonly C.TextBlock feedback=new NativeLocalizedTextBlock{TextWrapping=W.TextWrapping.Wrap,Margin=new(0,3,0,0)};
     private readonly C.Button details;
     private readonly C.StackPanel detailsPanel=new(){Margin=new(0,6,0,0),Visibility=W.Visibility.Collapsed};
     private C.TextBox? detailsText;
@@ -36,8 +36,12 @@ internal sealed class WpfGameSpeedControl : C.StackPanel
     internal double CurrentRate=>confirmed;
     internal double PreviewRate=>preview;
 
-    internal WpfGameSpeedControl()
+    private readonly bool compact;
+    private bool expanded;
+    internal WpfGameSpeedControl(bool compact=false)
     {
+        this.compact=compact;
+        if(compact)slider.Visibility=choices.Visibility=W.Visibility.Collapsed;
         MaxWidth=680;HorizontalAlignment=W.HorizontalAlignment.Left;
         W.Automation.AutomationProperties.SetAutomationId(this,"GameSpeed");
         caption.SetResourceReference(C.TextBlock.ForegroundProperty,"Fusion.Text");unit.SetResourceReference(C.TextBlock.ForegroundProperty,"Fusion.Text");reason.SetResourceReference(C.TextBlock.ForegroundProperty,"Fusion.Muted");feedback.SetResourceReference(C.TextBlock.ForegroundProperty,"Fusion.Muted");inputError.SetResourceReference(C.TextBlock.ForegroundProperty,"Fusion.Text");
@@ -83,7 +87,10 @@ internal sealed class WpfGameSpeedControl : C.StackPanel
     }
     private void ToggleDetails()
     {
-        bool show=detailsPanel.Visibility!=W.Visibility.Visible;
+        bool show=compact?!expanded:detailsPanel.Visibility!=W.Visibility.Visible;
+        expanded=show;
+        UpdateReasonVisibility();
+        if(compact)slider.Visibility=choices.Visibility=show?W.Visibility.Visible:W.Visibility.Collapsed;
         if(show&&detailsText is null)
         {
             detailsText=new C.TextBox{IsReadOnly=true,TextWrapping=W.TextWrapping.Wrap,AcceptsReturn=true,MinHeight=90,MaxHeight=240,
@@ -101,9 +108,10 @@ internal sealed class WpfGameSpeedControl : C.StackPanel
             snapshotHint.SetResourceReference(C.TextBlock.ForegroundProperty,"Fusion.Muted");
             detailsPanel.Children.Add(detailsText);detailsPanel.Children.Add(snapshotHint);detailsPanel.Children.Add(copy);detailsPanel.Children.Add(copyFeedback);
         }
-        detailsPanel.Visibility=show?W.Visibility.Visible:W.Visibility.Collapsed;
+        detailsPanel.Visibility=show&&diagnostics.Length>0?W.Visibility.Visible:W.Visibility.Collapsed;
         WpfThemeResources.SetButton(details,show?"收起速度详情":"速度详情",null);
         if(show)RefreshDetails();
+        if(compact)Render();
     }
     private void RefreshDetails()
     {
@@ -132,23 +140,24 @@ internal sealed class WpfGameSpeedControl : C.StackPanel
     }
     internal void SetState(double rate,bool enabled,string? unavailableReason=null,object? contextKey=null)
     {
-        if(!Equals(context,contextKey)){context=contextKey;generation++;pointerEditing=keyEditing=textEditing=busy=false;ClearInputError();detailsPanel.Visibility=W.Visibility.Collapsed;WpfThemeResources.SetButton(details,"速度详情",null);if(detailsText is not null)detailsText.Clear();if(copyFeedback is not null)copyFeedback.Text="";}
+        if(!Equals(context,contextKey)){context=contextKey;generation++;expanded=false;if(compact)slider.Visibility=choices.Visibility=W.Visibility.Collapsed;pointerEditing=keyEditing=textEditing=busy=false;ClearInputError();detailsPanel.Visibility=W.Visibility.Collapsed;WpfThemeResources.SetButton(details,"速度详情",null);if(detailsText is not null)detailsText.Clear();if(copyFeedback is not null)copyFeedback.Text="";}
         // Keep the raw diagnostic for live language changes. NativeLocalizedTextBlock
         // translates it, including nested product-owned diagnostic envelopes.
         confirmed=Normalize(rate);available=enabled;
         string message=unavailableReason??"";if(reason.Text!=UiLanguage.Text(message))reason.Text=message;
-        reason.Visibility=message.Length>0?W.Visibility.Visible:W.Visibility.Hidden;
+        UpdateReasonVisibility();
         // Backend polling can temporarily disable actions during an unrelated
         // request. That is not revocation and must not discard typed text.
         if(!enabled&&!backendBusy){pointerEditing=keyEditing=textEditing=false;ClearInputError();}
         if(!pointerEditing&&!keyEditing&&!textEditing&&!busy)preview=confirmed;
         Render();
     }
+    private void UpdateReasonVisibility() => reason.Visibility=reason.Text.Length>0&&(!compact||expanded||!available)?W.Visibility.Visible:W.Visibility.Collapsed;
     internal void SetState(ModificationSpeedState state,object? contextKey=null)
     {
         supported=state.Supported;integerOnly=state.IntegerOnly;minimum=state.Minimum;maximum=state.Maximum;step=state.Step;
         backendLabel=state.BackendLabel;rateConfirmed=state.RateConfirmed;backendBusy=state.Busy;diagnostics=state.Diagnostics;statusFeedback=state.Feedback;
-        details.Visibility=diagnostics.Length>0?W.Visibility.Visible:W.Visibility.Collapsed;
+        details.Visibility=diagnostics.Length>0||compact&&supported?W.Visibility.Visible:W.Visibility.Collapsed;
         if(diagnostics.Length==0)detailsPanel.Visibility=W.Visibility.Collapsed;
         syncing=true;try{slider.Minimum=minimum;slider.Maximum=maximum;slider.SmallChange=step;slider.LargeChange=step*2;slider.TickFrequency=step;}finally{syncing=false;}
         SetPresets(state.Presets);SetState(state.Value,state.Supported&&state.Enabled&&!state.Busy,state.Reason,contextKey??state.ContextKey);
@@ -197,10 +206,10 @@ internal sealed class WpfGameSpeedControl : C.StackPanel
     private void Restore(){preview=confirmed;Render();}
     private void Render()
     {
-        string confirmation=busy?"正在请求 "+Format(preview)+"…":backendBusy?"正在确认速度设置…":statusFeedback.Length>0?statusFeedback:rateConfirmed?"上次确认 "+Format(confirmed)+"；实际推进效果请以游戏为准。":
+        string confirmation=busy?UiLanguage.Format($"正在请求 {Format(preview)}…"):backendBusy?"正在确认速度设置…":statusFeedback.Length>0?statusFeedback:rateConfirmed?UiLanguage.Format($"上次确认 {Format(confirmed)}；实际推进效果请以游戏为准。"):
             available?"尚未设置倍率。":"";
         feedback.Text=backendLabel.Length==0?confirmation:backendLabel+(confirmation.Length>0?" · "+confirmation:"");
-        feedback.Visibility=feedback.Text.Length>0?W.Visibility.Visible:W.Visibility.Collapsed;
+        feedback.Visibility=feedback.Text.Length>0&&(!compact||expanded||busy||backendBusy||statusFeedback.Length>0)?W.Visibility.Visible:W.Visibility.Collapsed;
         syncing=true;try{slider.Value=preview;slider.IsEnabled=input.IsEnabled=apply.IsEnabled=available&&!busy;reset.IsEnabled=available&&!busy&&minimum<=1&&maximum>=1;UpdateStepButtons();caption.Text="游戏速度";if(!textEditing)input.Text=supported?preview.ToString("0.##",InputCulture):"—";W.Automation.AutomationProperties.SetName(slider,UiLanguage.Format($"游戏速度 {(supported?Format(preview):"—")}"));WpfUiLanguage.Property(slider,W.Automation.AutomationProperties.NameProperty);foreach(var (rate,button) in presets){button.IsEnabled=available&&!busy;WpfThemeResources.SetButton(button,Format(rate),null,Math.Abs(preview-rate)<.001);}}finally{syncing=false;}
     }
     private async Task CommitPreview(double rate)

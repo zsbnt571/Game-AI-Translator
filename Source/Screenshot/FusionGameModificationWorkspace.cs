@@ -13,7 +13,7 @@ internal sealed class GameDataSession(IGameDataConnection connection) : IDisposa
     internal EmbeddedTranslationOptions? TranslationOptions;
     internal RpgLabelTranslations? Labels;
     internal string LabelIdentity="";
-    internal string Feedback="已连接 · 修改关闭";
+    internal string Feedback="";
     public void Dispose(){Translation?.Dispose();Labels?.Dispose();Connection.Dispose();}
 }
 
@@ -100,9 +100,10 @@ public sealed partial class MainForm
             var result=await state.Connection.RequestAsync(new(){["op"]="status"});
             if(!state.Enabled||!IsDataView(game.ExePath,epoch)||_dataWriting||_dataLoading)return;
             state.InBattle=result.GetProperty("inBattle").GetBoolean();
-            bool changedGeneration=result.GetProperty("generation").GetInt32()!=state.Generation;
-            state.Ready=result.GetProperty("ready").GetBoolean();state.Locks=result.GetProperty("lockCount").GetInt32();
-            if(changedGeneration)await RefreshGameDataAsync();else
+            bool ready=result.GetProperty("ready").GetBoolean();
+            bool reload=ready!=state.Ready||result.GetProperty("generation").GetInt32()!=state.Generation;
+            state.Ready=ready;state.Locks=result.GetProperty("lockCount").GetInt32();
+            if(reload)await RefreshGameDataAsync();else
             {
                 RenderGameModificationState();
                 if(!_workspaceResizing&&_dataObjectEditor?.Visible==true&&_dataEventConditionsRefresh is { } refreshConditions)await refreshConditions();
@@ -119,44 +120,50 @@ public sealed partial class MainForm
         if(action=="plain"){await LaunchOrdinaryGameSessionAsyncFor(game);return;}
         var session=_gameSessions.Get(game);var root=RecentGameStore.Normalize(Path.GetDirectoryName(game.ExePath)!);
         if(session.Busy||session.LaunchPending||_gameRootOperations.ContainsKey(root))return;
+        long startedAt=System.Diagnostics.Stopwatch.GetTimestamp();
+        GameComponentSafety.Cleanup? ticket=null;bool launched=false;
         session.Busy=true;session.TranslationRuntimePending=action is "launch" or "modify";_gameRootOperations[root]=session;RenderGameSessionState();RpgGameDataConnection? connection=null;
         try
         {
-            ApiSettings? translationSettings=null;
-            if(action=="launch"){_fusion!.RequireGameReady(game.ExePath);translationSettings=_fusion.GameSettings(UiSettings,game.ExePath);}
+            var playback=action=="launch"?TranslationPlayback(game):null;
             foreach(var other in _gameSessions.Snapshot().Where(s=>!SameGame(s.Game.ExePath,game.ExePath)&&SameGame(Path.GetDirectoryName(s.Game.ExePath),Path.GetDirectoryName(game.ExePath))))
                 if(await Task.Run(()=>_gameLaunchOperations.ProcessState(other.Game))!=FusionGameProcessState.Stopped)throw new InvalidOperationException("同一目录的另一游戏仍在运行，未改动组件。");
             if(await Task.Run(()=>_gameLaunchOperations.ProcessState(game))!=FusionGameProcessState.Stopped)throw new InvalidOperationException("请先退出此游戏，再操作修改组件。");
             if(_dataSessions.Remove(game.ExePath,out var old))old.Dispose();
-            if(action=="restore"){await Task.Run(()=>RpgMakerDataAdapter.Restore(game.ExePath));session.Feedback="连接组件已恢复，原始备份保留。";return;}
-            await Task.Run(()=>RpgMakerDataAdapter.Install(game.ExePath));
+            if(action=="restore"){await Task.Run(()=>GameComponentSafety.PrepareBare(game,()=>RpgMakerDataAdapter.Restore(game.ExePath)));session.Feedback="连接组件已恢复，原始备份保留。";return;}
+            ticket=await PrepareGameComponent(game,action,()=>RpgMakerDataAdapter.Install(game.ExePath));if(ticket is null)return;
             if(action=="install"){session.Feedback="RPG 连接组件已安装。翻译和修改可分别开启。";return;}
             if(await Task.Run(()=>_gameLaunchOperations.ProcessState(game))!=FusionGameProcessState.Stopped)throw new InvalidOperationException("游戏状态已改变，未重复启动。");
             connection=new(game.ExePath);var data=new GameDataSession(connection);_dataSessions[game.ExePath]=data;
+            var observation=new GameComponentObservation(ticket!);
             using var process=Process.Start(connection.StartInfo(action=="launch"))??throw new IOException("未能启动游戏。");
-            session.Launched(action=="launch"?GameLaunchMode.Translation:action=="plain"?GameLaunchMode.Ordinary:GameLaunchMode.Modification,null,null,null);data.Feedback="正在等待此游戏的数据连接…";
+            session.Launched(action=="launch"?GameLaunchMode.Translation:action=="plain"?GameLaunchMode.Ordinary:GameLaunchMode.Modification,null,null,null,startedAt:startedAt);data.Feedback="正在等待此游戏的数据连接…";
+            launched=true;GameComponentSafety.Arm(ticket!,process);
             AppLog.Write("rpg-session","launched; accepting game connection");RenderGameSessionState();await RecordGameStartedAsync(game,process.Id);
             await EmbeddedLaunchWait.AcceptAsync(connection,process,_desktopLifetime.Token,progress=>
-            {if(!IsDisposed&&!Disposing){session.Feedback=progress;RenderGameSessionState();}});
+            {if(!IsDisposed&&!Disposing){session.Feedback=progress;RenderGameSessionState();}},observation:observation);
             AppLog.Write("rpg-session","game connection authenticated");
+            ObserveConnectedComponent(ticket!,observation);
+            session.Timing?.BridgeConnected();
             string fontWarning=await GameFontLive.ReconcileIndependentAsync(game,connection);
             if(action=="modify"){await connection.RequestAsync(new(){["op"]="enable"});data.Enabled=true;}
-            if(translationSettings is not null)
+            if(playback is not null)
             {
-                data.Translation=new(connection,game.ExePath,translationSettings,async(text,settings,token)=>(await _translationService.TranslatePlainAsync(text,settings,token)).Text);
-                await data.Translation.StartAsync();AppLog.Write("rpg-session","translation started");
+                data.Translation=CreateCurrentGameTranslationSession(game,data,playback);
+                await data.Translation.StartAsync();session.Timing?.TranslationReady();AppLog.Write("rpg-session","translation started");
             }
             else
             {
                 await connection.RequestAsync(new(){["op"]="translationDisable"});
                 session.Feedback="";
             }
-            data.Feedback=data.Enabled?"已连接。进入游戏或读取存档后，点击“刷新”读取数据。":"已连接 · 修改关闭";
+            data.Feedback=data.Enabled?"已连接。进入游戏或读取存档后，点击“刷新”读取数据。":"";
             session.Feedback=fontWarning;
             if(data.Enabled&&SameGame(game.ExePath,_selectedGame?.ExePath))await RefreshGameDataAsync();
         }
         catch(Exception ex)
         {
+            await RecoverGameComponent(ticket,ex,launched);
             if(ex is EmbeddedLaunchExitedException)session.LaunchExited();
             connection?.Dispose();
             if(connection is not null&&_dataSessions.TryGetValue(game.ExePath,out var failed)&&ReferenceEquals(failed.Connection,connection))

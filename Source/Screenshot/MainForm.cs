@@ -292,6 +292,8 @@ public sealed partial class MainForm : DesktopApplicationController, IMessageFil
     private void ShowPage(string name)
     {
         if(name=="历史")name="主页";
+        if (WpfFluencyRecorder.Enabled && _currentMainPage != name)
+            WpfFluencyRecorder.Navigate(FluencyLocation.From(name, true, WpfSettingsCategory), FluencyAction.PageChange);
         using var uiTiming=UiPerformanceTrace.Measure("main-navigation" );
         if(name=="设置"){using var timing=DesktopStages.MeasureOnce("settings-first-entry-prepared");EnsureSettingsCategory(WpfWorkspace.Enabled ? _lastSettingsCategory : Math.Max(0,_settingsNavigation.SelectedIndex));}
         if(_currentMainPage=="设置"&&name!="设置"&&!ConfirmSettingsLeave())return;
@@ -324,7 +326,7 @@ public sealed partial class MainForm : DesktopApplicationController, IMessageFil
         if (WpfWorkspace.Enabled)
         {
             _lastThemeEvent=$"{DateTimeOffset.Now:O} QuickThemeToggle";
-            NativeSetTheme(CurrentSettings.ThemeMode == ApplicationThemeMode.Night ? ApplicationThemeMode.Day : ApplicationThemeMode.Night); return;
+            NativeSetTheme(AppearanceThemeProfiles.ActiveMode(CurrentSettings) == ApplicationThemeMode.Night ? ApplicationThemeMode.Day : ApplicationThemeMode.Night); return;
         }
         _themeModeBox.SelectedIndex=CurrentSettings.ThemeMode==ApplicationThemeMode.Night?(int)ApplicationThemeMode.Day:(int)ApplicationThemeMode.Night;
         _translationOptions.ThemeMode=(ApplicationThemeMode)_themeModeBox.SelectedIndex;_lastThemeEvent=$"{DateTimeOffset.Now:O} QuickThemeToggle";SaveSettings(false);
@@ -588,13 +590,14 @@ public sealed partial class MainForm : DesktopApplicationController, IMessageFil
         }
         BeginInvoke(()=>CommitBindingCapture(binding));return true;
     }
-    private static bool IsModifierTrigger(Keys key)=>key is
+    internal static bool IsModifierTrigger(Keys key)=>key is
         Keys.ControlKey or Keys.LControlKey or Keys.RControlKey or
         Keys.Menu or Keys.LMenu or Keys.RMenu or
         Keys.ShiftKey or Keys.LShiftKey or Keys.RShiftKey or
         Keys.LWin or Keys.RWin;
     private InputContextKind CurrentInputContext()
     {
+        if(_nativeMediaCapture is not null)return InputContextKind.BindingCapture;
         if((_activeBindingCapture is not null||_nativeBindingBounds is not null||_nativeGameKeyCapturing)&&(_bindingCaptureState!=BindingCaptureState.Idle||_nativeGameKeyCapturing))return InputContextKind.BindingCapture;
         if(_captureOpen)return InputContextKind.ScreenshotSelection;
         if(WpfWorkspace.Enabled && System.Windows.Application.Current?.Windows.Cast<System.Windows.Window>().Any(x=>x.IsVisible&&x.IsActive&&(x is WpfFormWindow { ModalView: true } or NativeDialogWindow { IsModal: true }))==true)return InputContextKind.ModalProtected;
@@ -1120,8 +1123,10 @@ public sealed partial class MainForm : DesktopApplicationController, IMessageFil
             SaveFusionState();
             var current = CurrentSettings;
             ConfigurationManager.Save(_settingsPath, current);
+            SavePendingLibraryAppearance();
             ApplyHotKey(false);
             _translationOptions = ApiSettingsSnapshot.Copy(current);
+            _desktopDraft.CompleteAppearance(current);
             _session.ApplyHistoryCleanup(current);ApplyDesktopAppearance(current);RefreshFusionChrome();
             var livePreviews=_previews.Where(x=>!x.IsDisposed&&!x.Disposing).ToList();var active=livePreviews.LastOrDefault(x=>x.ContainsFocus)??livePreviews.LastOrDefault();
             foreach (var preview in livePreviews)
@@ -1133,7 +1138,7 @@ public sealed partial class MainForm : DesktopApplicationController, IMessageFil
             if(_currentMainPage=="主页")RefreshHistory();
             if (show) DesktopStatus = "设置已保存。截图设置用于新任务；游戏内设置需应用后在下次启动时生效。";
         }
-        catch (Exception ex) { UpdateSettingsSaveState("保存失败，修改仍然保留");if (show) DesktopStatus = "设置保存失败：" + ex.Message; }
+        catch (Exception ex) { _settingsDirty=true; UpdateSettingsSaveState("保存失败，修改仍然保留");if (show) DesktopStatus = "设置保存失败：" + ex.Message; }
         finally{if(!WpfWorkspace.Enabled&&selectedCategory>=0&&selectedCategory<_settingsNavigation.Items.Count){_settingsNavigation.SelectedIndex=selectedCategory;_settingsTabs!.SelectedIndex=selectedCategory;}ValidateUiInvariants("SettingsSave");RestorePosition(this);if(!WpfWorkspace.Enabled)_settingsNavigation.Commit(_settingsTabs?.SelectedIndex??-1);}
     }
 

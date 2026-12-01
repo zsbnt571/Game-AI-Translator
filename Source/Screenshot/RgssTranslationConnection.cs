@@ -83,6 +83,8 @@ internal sealed class RgssTranslationConnection : IEmbeddedTranslationConnection
     {
         cancellation.ThrowIfCancellationRequested();
         string? operation=request["op"]?.GetValue<string>();
+        if(operation=="translationDisable"&&Connected)
+            await TranslationFrameCommands.PublishRestoreIntentAsync(folder,secret,cancellation);
         bool explicitSpeed=request["activateForSpeed"]?.GetValue<bool>()==true&&
             (operation is "speedEnable" or "speedDisable"||operation=="gameSpeed"&&request.ContainsKey("rate"));
         // Once per explicit user action only. Read-only heartbeats and deferred
@@ -90,7 +92,7 @@ internal sealed class RgssTranslationConnection : IEmbeddedTranslationConnection
         if(native&&explicitSpeed&&Connected&&!foreground(peer!.Id))activateForSpeed(peer.Id);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         if(explicitSpeed)deadline.CancelAfter(TimeSpan.FromSeconds(30));
-        try{return await UnityRequestRecovery.ExecuteAsync(token=>SendAsync(request,token),operation is "translationDisable" or "speedDisable",request["deferIfPaused"]?.GetValue<bool>()==true,deadline.Token,TimeSpan.FromSeconds(30)).ConfigureAwait(false);}
+        try{return await UnityRequestRecovery.ExecuteAsync(token=>SendAsync(request,token),operation is "translationDisable" or "speedDisable",request["deferIfPaused"]?.GetValue<bool>()==true,deadline.Token,TimeSpan.FromSeconds(30),waitForResume:TranslationFrameCommands.WaitForFrame(request)).ConfigureAwait(false);}
         catch(OperationCanceledException)when(explicitSpeed&&deadline.IsCancellationRequested&&!cancellation.IsCancellationRequested&&!lifetime.IsCancellationRequested)
         {throw new IOException("等待游戏确认速度超时，尚未确认是否应用。请返回游戏后再次应用倍率。");}
     }
@@ -107,7 +109,7 @@ internal sealed class RgssTranslationConnection : IEmbeddedTranslationConnection
             if(pending is {} previous)await ReceiveAsync(previous,ct.Token);
             // Native RGSS suspends the Ruby interpreter when inactive. A request
             // deferred here has not been published and can be retried safely.
-            if(native&&!foreground(peer!.Id))throw new UnityMainThreadPausedException();
+            if(native&&!foreground(peer!.Id)&&!TranslationFrameCommands.WaitForFrame(request))throw new UnityMainThreadPausedException();
             int current=++id;var q=(JsonObject)request.DeepClone();q.Remove("deferIfPaused");q.Remove("activateForSpeed");q["id"]=current;q["secret"]=secret;
             string text=q.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
             var sent=new PendingRequest(current,request["op"]?.GetValue<string>()??"",Path.Combine(folder,"request-"+current+".json"),Path.Combine(folder,"response-"+current+".json"));

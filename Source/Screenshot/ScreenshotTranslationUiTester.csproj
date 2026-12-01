@@ -24,7 +24,7 @@
 
     <RootNamespace>ScreenshotTranslationUiTester</RootNamespace>
 
-    <Version>1.1.165</Version><FileVersion>1.1.0.165</FileVersion><AssemblyVersion>1.1.0</AssemblyVersion><InformationalVersion>1.1.165</InformationalVersion>
+    <Version>1.1.241</Version><FileVersion>1.1.0.241</FileVersion><AssemblyVersion>1.1.0</AssemblyVersion><InformationalVersion>1.1.241</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <DefaultItemExcludes>$(DefaultItemExcludes);obj\**;bin\**;obj-core-v2\**;bin-core-v2\**;obj-verify\**;bin-verify\**;obj-temporary-wda\**;bin-temporary-wda\**;obj-settings12\**;bin-settings12\**;obj-consolidation-task-a\**;bin-consolidation-task-a\**;obj-mega-r1\**;bin-mega-r1\**</DefaultItemExcludes>
 
@@ -52,6 +52,8 @@
     <EmbeddedResource Include="RgssTranslationBridge.rb" LogicalName="Fusion.RgssTranslationBridge.rb" />
 
     <EmbeddedResource Include="DefoldTranslationBridge.lua" LogicalName="Fusion.DefoldTranslationBridge.lua" />
+    <EmbeddedResource Include="VisionaireTranslationBridge.lua" LogicalName="Fusion.VisionaireTranslationBridge.lua" />
+    <EmbeddedResource Include="..\UnrealBridge\json.lua" LogicalName="Fusion.VisionaireJson.lua" />
 
     <EmbeddedResource Include="..\WolfBridge\LayoutPattern.txt" LogicalName="Fusion.WolfLayoutPattern.txt" />
 
@@ -69,7 +71,7 @@
 
     <Content Include="..\WolfBridge\Licenses\*" Link="licenses\WolfNative\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 
-    <EmbeddedResource Include="GameCharacterRuntimeBridge.js;GameFontPolicy.js;WebGamePreload.js;WebGameMain.js;WebGameTransport.js;WebGameTranslation.js;ConstructGameSpeed.js;NovelWebTranslation.js;NovelGameData.js;NovelStateBridge.js;TranslationPairsHash.js" LogicalName="Fusion.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="RpgMakerGallery.js;RpgMakerPlayerMovement.js;RpgMakerDataModel.js;GameCharacterRuntimeBridge.js;GameFontPolicy.js;WebGamePreload.js;WebGameMain.js;WebGameTransport.js;WebGameTranslation.js;ConstructGameSpeed.js;NovelWebTranslation.js;NovelGameData.js;NovelStateBridge.js;TranslationPairsHash.js" LogicalName="Fusion.%(Filename)%(Extension)" />
 
     <Content Include="..\..\Dependencies\GameMakerTool\*" Link="adapters\gamemaker\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
 
@@ -77,7 +79,7 @@
 
     <Content Include="..\..\Dependencies\GameMakerFont\LICENSE.txt" Link="licenses\GameMakerFont-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
 
-    <Content Include="WolfTextCatalog.LICENSE.txt;WolfDatabaseCatalog.LICENSE.txt;DefoldCatalogNotice.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="WolfTextCatalog.LICENSE.txt;WolfDatabaseCatalog.LICENSE.txt;DefoldCatalogNotice.txt;VisionaireCatalogNotice.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 
     <Content Include="GameMakerPatch.csx;GameMakerTranslationBridge.gml" Link="adapters\gamemaker\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
 
@@ -131,12 +133,17 @@
 
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2849.39" />
 
+    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
     <PackageReference Include="SkiaSharp" Version="3.119.4" />
 
   </ItemGroup>
 
   <ItemGroup>
 
+    <EmbeddedResource Include="..\UnrealBridge\widget_text.lua" LogicalName="Fusion.UnrealWidgetText.lua" />
+    <EmbeddedResource Include="..\UnrealBridge\main.lua" LogicalName="Fusion.UnrealMain.lua" />
+    <EmbeddedResource Include="..\UnrealBridge\option_labels.lua" LogicalName="Fusion.UnrealOptionLabels.lua" />
+    <EmbeddedResource Include="..\UnrealBridge\runtime.lua" LogicalName="Fusion.UnrealRuntime.lua" />
     <EmbeddedResource Include="..\UnrealBridge\UnrealRuntime.zip" LogicalName="Fusion.UnrealRuntime.zip" />
 
     <Content Include="..\UnrealBridge\licenses\**\*" Link="licenses\Unreal\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -165,7 +172,10 @@
 
 
   <ItemGroup><EmbeddedResource Include="RenpyGameDataBridge.rpy" LogicalName="Fusion.RenpyGameDataBridge.rpy" />
+    <EmbeddedResource Include="RenpyWindowsPaths.rpy" LogicalName="Fusion.RenpyWindowsPaths.rpy" />
 
+    <EmbeddedResource Include="OfflineReaders\renpy_data.py" LogicalName="Fusion.RenpyDataCandidates.py" />
+    <EmbeddedResource Include="OfflineReaders\renpy_catalog.py" LogicalName="Fusion.RenpyOfflineCatalog.py" />
     <EmbeddedResource Include="RenpyTranslationBridge.rpy" LogicalName="Fusion.RenpyTranslationBridge.rpy" /><EmbeddedResource Include="RpgMakerTranslationBridge.js" LogicalName="Fusion.RpgMakerTranslationBridge.js" />
 
     <EmbeddedResource Include="RpgMakerAdvancedBridge.js" LogicalName="Fusion.RpgMakerAdvancedBridge.js" />

@@ -21,7 +21,7 @@ public sealed partial class MainForm
     private readonly NativeRpgText _dataChinese=new(){Width=180,PlaceholderText=UiLanguage.Text("填写译名")};
     private readonly NativeRpgMap _dataMap=new(){Height=260};
     private readonly NativeRpgLabel _dataMapSelection=WorkspaceLabel("点击地图选择格子");
-    private NativeRpgButton? _dataLaunch,_dataToggle,_dataRefresh,_dataRestore;
+    private NativeRpgButton? _dataLaunch,_dataToggle,_dataRefresh,_dataRestore,_dataUndo;
     private NativeRpgElement? _dataBrowser,_dataEditor,_dataMapPanel;
     private string? _dataViewPath;
     private int _dataEpoch;
@@ -45,7 +45,7 @@ public sealed partial class MainForm
             SaveDataReturnView();
             _dataViewPath=game?.ExePath;_dataEpoch++;_dataRevision++;_dataSelectedMapId=0;_dataMapFollowCurrent=true;_dataMapSyncRevision=0;ResetDataDetails();_dataLoading=false;_dataSelected=null;
             _dataSelecting=true;_dataGrid.Rows.Clear();_dataSelecting=false;_dataEditor!.Enabled=false;
-            _dataMapPanel!.Visible=false;_dataSearch.Clear();_dataChinese.Clear();_dataPage.Text="";
+            _dataMapPanel!.Visible=false;SetDataSearchQuery("");_dataChinese.Clear();_dataPage.Text="";
             _dataCommonBoard?.ClearRows();
             _dataAliases=new(StringComparer.Ordinal);_dataAliasWritable=true;
             _dataGrid.IconAtlas?.Dispose();_dataGrid.IconAtlas=null;
@@ -71,12 +71,12 @@ public sealed partial class MainForm
         _dataRestore!.Visible=supported;_dataRestore.Enabled=stopped&&!busy;
         _dataToggle!.Visible=connected;_dataToggle.Enabled=!_dataWriting;_dataToggle.Text=state?.Enabled==true?"关闭修改":"开启修改";
         _dataBrowser!.Visible=supported;_dataBrowser.Enabled=true;_dataRefresh!.Enabled=connected&&state!.Enabled&&!_dataWriting;
+        _dataUndo!.Enabled=connected&&state!.Enabled&&state.Ready&&!_dataWriting;
         _dataEditor!.Enabled=connected&&state!.Enabled&&state.Ready;
         if(_dataContextActions is not null)_dataContextActions.Enabled=connected&&state!.Enabled&&state.Ready&&!_dataWriting;
         if(_dataLockActions is not null)_dataLockActions.Enabled=connected&&state!.Enabled&&state.Ready&&!_dataWriting;
         if(_dataBattleActions is not null)_dataBattleActions.Enabled=connected&&state!.Enabled&&state.Ready&&state.InBattle&&!_dataWriting;
         _dataCommonBoard?.SetAvailability(connected&&state!.Enabled&&state.Ready,connected?state!.Ready?"开启修改后即可直接操作。":"请先进入游戏或读取存档。":"启动并连接游戏后可使用常用操作。");
-        _dataCommonBoard?.SetSpeedContext(ModificationSpeedState.ContextFor(state?.Connection),busy||_dataWriting);
 
         if(state?.Enabled==true&&state.Translation?.Enabled==true&&_dataGrid.Visible)RefreshDataLabels();
     }
@@ -90,9 +90,10 @@ public sealed partial class MainForm
             var result=await state.Connection.RequestAsync(new(){["op"]="status"});
             if(!state.Enabled||!IsDataView(game.ExePath,epoch)||_dataWriting||_dataLoading)return;
             state.InBattle=result.GetProperty("inBattle").GetBoolean();
-            bool changedGeneration=result.GetProperty("generation").GetInt32()!=state.Generation;
-            state.Ready=result.GetProperty("ready").GetBoolean();state.Locks=result.GetProperty("lockCount").GetInt32();
-            if(changedGeneration){_dataSnapshots.Invalidate(state.Connection);await RefreshGameDataAsync();}else
+            bool ready=result.GetProperty("ready").GetBoolean();
+            bool reload=ready!=state.Ready||result.GetProperty("generation").GetInt32()!=state.Generation;
+            state.Ready=ready;state.Locks=result.GetProperty("lockCount").GetInt32();
+            if(reload){_dataSnapshots.Invalidate(state.Connection);await RefreshGameDataAsync();}else
             {
                 RenderGameModificationState();
                 if(!owner._workspaceResizing&&_dataObjectEditor?.Visible==true&&_dataEventConditionsRefresh is { } refreshConditions)await refreshConditions();
@@ -114,7 +115,7 @@ public sealed partial class MainForm
     {
         RenderGameModificationState();
         if(owner._selectedGame is not { } game||SelectedDataSession() is not {Enabled:true} state||!state.Connection.Connected)return;
-        string signature=$"{_dataEpoch}|{_dataRevision}|{ActiveDataScope}|{_dataSearch.Text}|{_dataLimit}|{_dataSelectedMapId}|{_dataMapFollowCurrent}";
+        string signature=DataRequestSignature();
         if(_dataLoading){if(_dataRequestSignature!=signature)_dataRefreshPending=true;return;}
         _dataRequestSignature=signature;
         int epoch=_dataEpoch,revision=_dataRevision;string scope=ActiveDataScope,query=ActiveDataScope is "common" or "maps"?"":_dataSearch.Text.Trim();
@@ -129,7 +130,7 @@ public sealed partial class MainForm
             if(preferCached&&scope is not ("maps" or "mapEvents" or "commonEvents" or "interpreters")&&_dataSnapshots.TryGet(game.ExePath,state.Connection,request,out result,out bool fresh))
             {
                 revalidate=!fresh;
-                if(signature==_dataAppliedSignature&&ReferenceEquals(_dataSnapshotConnection,state.Connection))return;
+                if(signature==_dataAppliedSignature&&ReferenceEquals(_dataSnapshotConnection,state.Connection)){FinishSearchNavigation();return;}
             }
             else result=await _dataSnapshots.ReadAsync(game.ExePath,state.Connection,request);
             if(!StillCurrent())return;
@@ -192,7 +193,10 @@ public sealed partial class MainForm
             if(retainEvent){_dataSelected=(JsonElement)selected!.Tag!;await _dataEventConditionsRefresh!();}
             else{SelectGameDataRow();await _dataDetailLoad;}
             _dataTotal=result.GetProperty("total").GetInt32();_dataPage.Text=$"{incoming.Length} / {_dataTotal} 项"+(incoming.Length<_dataTotal?" · 向下滚动继续加载":"");
+            if(!StillCurrent())return;
             _dataAppliedSignature=signature;
+            if(incoming.Length==0 && query.Length>0)_dataPage.Text=UiLanguage.Text("没有匹配的项目");
+            FinishSearchNavigation();
         }
         catch(Exception ex){state.Feedback=SafeDiagnosticOutput.ExceptionSummary(ex);if(StillCurrent()&&scope=="maps"&&_dataMap.MapId==0){_dataDescription.Text=state.Feedback;_dataPage.Text="地图未能读取";}}
         finally
@@ -239,11 +243,15 @@ public sealed partial class MainForm
         if(type=="event"&&_dataSelected?.GetProperty("key").GetString()==row.Value.GetProperty("key").GetString()
             &&_dataObjectGeneration==SelectedDataSession()?.Generation&&_dataEventConditionsRefresh is not null)return;
         if(type is "actor" or "event"){_dataSelected=row;_dataDetailLoad=ShowGameDataObjectAsync(row.Value);return;}
-        _dataDetailRevision++;ClearDataObjectEditor();ShowGameDataScalar(row);
+        bool sameRow=_dataSelected?.GetProperty("key").GetString()==row.Value.GetProperty("key").GetString()
+            && _dataScalarGeneration==SelectedDataSession()?.Generation;
+        _dataDetailRevision++;ClearDataObjectEditor();ShowGameDataScalar(row,sameRow);
     }
-    private void ShowGameDataScalar(JsonElement? item)
+    private int _dataScalarGeneration=-1;
+    private void ShowGameDataScalar(JsonElement? item,bool preserveDraft=false)
     {
         if(item is not { } row){ResetDataDetails();return;}_dataSelected=row;
+        _dataScalarGeneration=SelectedDataSession()?.Generation??-1;
         _dataScalarEditor!.Visible=true;
         _dataSelectedIcon.Atlas=_dataGrid.IconAtlas;_dataSelectedIcon.Index=row.TryGetProperty("icon",out var icon)?icon.GetInt32():-1;_dataSelectedIcon.Visible=_dataSelectedIcon.Atlas is not null&&_dataSelectedIcon.Index>=0;_dataSelectedIcon.Invalidate();
         var alias=DataChinese(row);_dataSelectedName.Text=alias.Length>0?alias:row.GetProperty("name").GetString()??"";
@@ -256,12 +264,18 @@ public sealed partial class MainForm
         if(_dataNumberField is not null)_dataNumberField.Visible=type=="number";
         _dataApplyButton!.Visible=type!="boolean";
         if(type=="boolean"){_dataScalarUpdating=true;try{_dataBoolean.Checked=row.GetProperty("value").GetBoolean();}finally{_dataScalarUpdating=false;}}
-        else if(type=="string")_dataTextValue.Text=row.GetProperty("value").GetString()??"";
+        else if(type=="string"&&(!preserveDraft||!_dataTextValue.ContainsFocus))_dataTextValue.Text=row.GetProperty("value").GetString()??"";
         else if(type=="number")
         {
-            _dataValue.Minimum=decimal.MinValue;_dataValue.Maximum=decimal.MaxValue;_dataValue.DecimalPlaces=row.GetProperty("key").GetString()!.StartsWith("field:")?3:0;
-            _dataValue.Minimum=row.TryGetProperty("min",out var min)?min.GetDecimal():int.MinValue;_dataValue.Maximum=row.TryGetProperty("max",out var max)?max.GetDecimal():int.MaxValue;
-            _dataValue.Value=Math.Clamp(row.GetProperty("value").GetDecimal(),_dataValue.Minimum,_dataValue.Maximum);
+            decimal minimum=row.TryGetProperty("min",out var min)?min.GetDecimal():int.MinValue;
+            decimal maximum=row.TryGetProperty("max",out var max)?max.GetDecimal():int.MaxValue;
+            _dataValue.RequiresWholeNumber=!row.GetProperty("key").GetString()!.StartsWith("field:",StringComparison.Ordinal);
+            if(_dataValue.Minimum!=minimum||_dataValue.Maximum!=maximum)
+            {
+                _dataValue.Minimum=decimal.MinValue;_dataValue.Maximum=decimal.MaxValue;
+                _dataValue.Minimum=minimum;_dataValue.Maximum=maximum;
+            }
+            if(!preserveDraft||!_dataValue.HasDraft)_dataValue.Value=row.GetProperty("value").GetDecimal();
         }
         _dataChinese.Text=_dataAliases.GetValueOrDefault(row.GetProperty("key").GetString()!,"");
     }
@@ -270,6 +284,7 @@ public sealed partial class MainForm
         if(SelectedDataSession() is not {Enabled:true,Ready:true}||_dataSelected is not { } row)return;
         if(action=="lock"&&!row.GetProperty("canLock").GetBoolean())return;
         string type=row.GetProperty("type").GetString()??"";
+        if(type=="number" && action!="unlock" && !_dataValue.CommitInput())return;
         JsonNode value=type=="boolean"?JsonValue.Create(_dataBoolean.Checked)!:type=="string"?JsonValue.Create(_dataTextValue.Text)!:JsonValue.Create(_dataValue.Value)!;
         await ExecuteGameDataAsync(new(){["op"]=action,["key"]=row.GetProperty("key").GetString(),["value"]=value});
     }

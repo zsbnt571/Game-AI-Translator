@@ -6,23 +6,46 @@ namespace ScreenshotTranslationUiTester;
 internal static class RpgTranslationCache
 {
     internal static Dictionary<string,string> Effective(string exe,ApiSettings settings,EmbeddedTextSyntax syntax=EmbeddedTextSyntax.Generic,bool display=false,bool unreal=false,bool boundaryWhitespace=false)
+        =>EffectiveForLocale(exe,settings,syntax,display,unreal,boundaryWhitespace);
+    internal static Dictionary<string,string> EffectiveForLocale(string exe,ApiSettings settings,EmbeddedTextSyntax syntax=EmbeddedTextSyntax.Generic,bool display=false,bool unreal=false,bool boundaryWhitespace=false,string? activeSourceLocale=null)
     {
-        var store=TranslationWorkspaceStore.For(exe,settings);var document=TranslationLibrary.WithPacks(store.Snapshot(),settings);
+        using var renpyScope=RenpyTranslationText.ForGame(exe);
+        using var wolfScope=GameTranslationLiterals.ForGame(exe);
+        var store=TranslationWorkspaceStore.For(exe,settings);
+        var localeTable=SourceLocaleTranslations.For(exe,settings);
+        if(!string.IsNullOrWhiteSpace(activeSourceLocale))localeTable.Begin(activeSourceLocale);
+        var document=TranslationLibrary.WithPacks(store.Snapshot(),settings);
         var loaded=Normalize(display?LoadDisplay(exe,settings):Load(exe,settings),syntax);
         var receipts=TranslationGlossaryCache.Load(loaded.Path,loaded.Receipts);
         var entries=store.Overlay(loaded.Entries.Where(p=>receipts.Matches(p.Key,p.Value,document.Terms)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal),syntax,unreal);
         foreach(var pair in document.Manual)
             if(TranslationWorkspaceStore.Valid(pair.Key,pair.Value,syntax,unreal))entries[pair.Key]=pair.Value;
+        var language=new GameSourceLanguageTracker(exe);
+        language.ObserveConfiguration(activeSourceLocale);
+        if(language.LastDeclared||language.LiveLocale.Length>0)
+        {
+            SourceLocaleTranslations.For(exe,settings).Apply(language.Locale,entries,document.Manual,display);
+            settings=ApiSettingsSnapshot.Copy(settings);
+            settings.SourceLanguage=SourceLanguageMode.Auto;
+        }
         var valid=entries.Where(p=>TranslationWorkspaceStore.Manual(document,p.Key,syntax,unreal) is not null||AutomaticTranslationQuality.Displayable(p.Key,p.Value,settings,document.Terms,syntax)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
         valid=valid.Where(p=>TranslationLanguagePolicy.ShouldTranslate(p.Key,settings)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
+        // Project the current display names without adding synthetic sentences to the saved text.
+        GameSpeakerLabels.Project(document,valid);
         if(!boundaryWhitespace)return valid;
         var normalized=DisplayBoundaryAliases.Values(valid);
         var manual=document.Manual.Where(p=>TranslationLanguagePolicy.ShouldTranslate(p.Key,settings)&&TranslationWorkspaceStore.Valid(p.Key,p.Value,syntax,unreal))
             .ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
         foreach(var p in DisplayBoundaryAliases.Values(manual))normalized[p.Key]=p.Value;
+        // Startup can precede the first live catalog poll. An authored entry (including a manual one)
+        // wins over any trimmed alias; a known untranslated entry must wait for its own translation.
+        if(normalized.Keys.Any(k=>!valid.ContainsKey(k)) && TranslationOriginIndex.ReadSaved(exe,settings) is {} origins)
+            foreach(var row in origins.Entries)
+                if(!valid.ContainsKey(row.Source))normalized.Remove(row.Source);
+        foreach(var pair in valid)normalized[pair.Key]=pair.Value;
         return normalized;
     }
-    internal sealed record Loaded(string Path,Dictionary<string,string> Entries,bool NeedsSave,IReadOnlyDictionary<string,TranslationGlossaryCache.Receipt>? Receipts=null);
+    internal sealed record Loaded(string Path,Dictionary<string,string> Entries,bool NeedsSave,IReadOnlyDictionary<string,TranslationGlossaryCache.Receipt>? Receipts=null, IReadOnlySet<string>? PreparedLiterals=null);
     internal static Loaded Normalize(Loaded loaded,EmbeddedTextSyntax syntax)
     {
         if(syntax!=EmbeddedTextSyntax.Generic)return loaded;
@@ -43,8 +66,10 @@ internal static class RpgTranslationCache
     }
     internal static string Id(ApiSettings settings,string url)
     {
+        if(settings.TranslationStorageKey.Length>0)return settings.TranslationStorageKey;
         string value="rpg-text-v3|"+url+"|"+settings.Model+"|"+settings.TargetLanguage+"|"+settings.TranslationStyle+"|"+settings.CustomTranslationPrompt+"|"+TranslationLanguagePolicy.Identity(settings)
             +"|protection-1:"+(settings.PreserveNumbers?"1":"0")+(settings.PreserveVariables?"1":"0")+(settings.PreserveIdentifiers?"1":"0")+TranslationLibrary.PresetIdentity(settings)+ChatRequestParameters.IdentitySuffix(settings);
+        if(settings.TranslationEditionId.Length>0)value+="|edition:"+settings.TranslationEditionId;
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     }
     internal static Dictionary<string,string>? Read(string path)
@@ -52,7 +77,7 @@ internal static class RpgTranslationCache
         try
         {
             if(!File.Exists(path)||new FileInfo(path).Length>64*1024*1024)return null;
-            var entries=JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(path));
+            var entries=JsonSerializer.Deserialize<Dictionary<string,string>>(AtomicDataRead.Text(path));
             if(entries is null||entries.Any(p=>p.Value is null||p.Key.Length>6000||p.Value.Length>12000))return null;
             // Older or externally edited caches may contain blank values. A
             // blank is not a translation and must never erase a game label,
@@ -65,9 +90,12 @@ internal static class RpgTranslationCache
         =>TranslationCacheReset.DirectoryFor(exe,scope);
     internal static Loaded Load(string exe,ApiSettings settings,TranslationCacheScope scope=TranslationCacheScope.Native)
     {
+        using var renpyScope=RenpyTranslationText.ForGame(exe);
+        using var wolfScope=GameTranslationLiterals.ForGame(exe);
         var local=LoadLocal(exe,settings,scope);
         if(scope==TranslationCacheScope.Native)local=CatalogTranslationPreparation.Merge(exe,settings,local);
-        return TranslationMemory.Reuse(exe,settings,scope,false,local);
+        var reused=TranslationMemory.Reuse(exe,settings,scope,false,local);
+        return scope==TranslationCacheScope.Native?RpgLocalizedMigration.Reuse(exe,settings,reused):reused;
     }
     internal static Loaded LoadLocal(string exe,ApiSettings settings,TranslationCacheScope scope)
     {
@@ -78,6 +106,7 @@ internal static class RpgTranslationCache
         if(Read(recovered) is {} recoveredEntries)return new(recovered,recoveredEntries,false);
         if(Read(path) is {} current)return new(path,current,false);
         if(Read(path+".previous") is {} previous)return Relocate(File.Exists(path)?recovered:path,path,previous);
+        if(settings.TranslationEditionId.Length>0)return new(File.Exists(path)?recovered:path,new(StringComparer.Ordinal),false);
         string stem=endpoint.EndsWith("/v1/chat/completions",StringComparison.OrdinalIgnoreCase)?endpoint[..^20]:endpoint[..^17];
         var urls=new[]{settings.ApiUrl,settings.ApiUrl.Trim().TrimEnd('/'),stem,stem+"/",stem+"/v1",stem+"/v1/",endpoint+"/"};
         foreach(var url in urls.Distinct())
@@ -111,7 +140,7 @@ internal static class RpgTranslationCache
     // lookup-only startup map; live widget checks still grant writeback authority.
     internal static Loaded LoadDisplay(string exe,ApiSettings settings,TranslationCacheScope scope=TranslationCacheScope.Native)
         =>TranslationMemory.Reuse(exe,settings,scope,true,LoadDisplayLocal(exe,settings,scope));
-    private static Loaded LoadDisplayLocal(string exe,ApiSettings settings,TranslationCacheScope scope)
+    internal static Loaded LoadDisplayLocal(string exe,ApiSettings settings,TranslationCacheScope scope)
     {
         string path=Path.Combine(DirectoryFor(exe,scope),Id(settings,Endpoint(settings.ApiUrl))+".display.json");
         string recovered=path+".recovered.json";
@@ -137,7 +166,7 @@ internal static class RpgTranslationCache
     // copies glossary receipts to a result they were not issued for.
     private static Loaded? ReuseLegacyProfile(string exe,ApiSettings settings,string path,bool display)
     {
-        if(!string.IsNullOrEmpty(settings.PromptPresetId))return null;
+        if(settings.TranslationEditionId.Length>0||!string.IsNullOrEmpty(settings.PromptPresetId))return null;
         if(TranslationCacheReset.Read(exe) is not null||File.Exists(path)||
             File.Exists(path+".recovered.json")||File.Exists(path+".previous"))return null;
         string selection=settings.SourceLanguage==SourceLanguageMode.Mixed?string.Join(',',TranslationLanguagePolicy.Normalize(settings.SourceLanguages)):"";
@@ -187,7 +216,9 @@ internal static class RpgTranslationPrompts
     {
         // Transport instructions do not replace the user's selected style.
         single.TranslationStyle=batch.TranslationStyle=source.TranslationStyle;
-        single.CustomTranslationPrompt=batch.CustomTranslationPrompt=source.CustomTranslationPrompt;
+        single.CustomTranslationPrompt=batch.CustomTranslationPrompt=source.CustomTranslationPrompt
+            +"\nTranslate into the selected target language "+TranslationLanguagePolicy.Canonical(source.TargetLanguage)
+            +". This language selection overrides any conflicting language mentioned in style examples. Keep the requested tone and all protected terms.";
         single.RequestKind=TranslationRequestKind.GameText;
         batch.RequestKind=TranslationRequestKind.GameJson;
     }

@@ -41,7 +41,7 @@ internal sealed class WpfEngineTestPanel : WC.StackPanel, IDisposable
         start=NativeDialogControls.Button("开始引擎测试",()=>_ = Run(),true);
         cancel=NativeDialogControls.Button("取消测试",Cancel);cancel.Visibility=W.Visibility.Collapsed;
         openResult=NativeDialogControls.Button("打开测试结果",OpenResult);openResult.Visibility=W.Visibility.Collapsed;
-        Children.Add(NativeDialogControls.Row(start,cancel,openResult));
+        Children.Add(TestControlGrid.Row(start,cancel,openResult));
         summary.FontWeight=W.FontWeights.SemiBold;Children.Add(summary);Children.Add(testedFont);
         details.Header=Text("测试详情");details.Content=checkRows;details.Visibility=W.Visibility.Collapsed;Children.Add(details);
         engine.SelectionChanged+=(_,_)=>

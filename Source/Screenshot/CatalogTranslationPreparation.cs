@@ -10,43 +10,87 @@ namespace ScreenshotTranslationUiTester;
 internal static class CatalogTranslationPreparation
 {
     private static readonly ConcurrentDictionary<string,SemaphoreSlim> jobs=new(StringComparer.OrdinalIgnoreCase);
+    internal static event Action<IReadOnlySet<string>,IReadOnlyList<string>>? SelectionReviewed;
+    internal static event Action<IReadOnlyList<string>>? SendingPreparedGroup;
     internal sealed record Progress(int Total,int Ready,int Added,int Failed,string Status);
     internal sealed record Entry(string Translation,string? ReplacesHash=null,string? GlossaryStamp=null);
-    internal sealed record Document(int Version,EmbeddedTextSyntax Syntax,Dictionary<string,Entry> Entries);
+    internal sealed record Document(int Version,EmbeddedTextSyntax Syntax,Dictionary<string,Entry> Entries)
+    {public TranslationReviewHistory.Entry? PendingReview {get;set;}}
     private static bool Unity(string engine)=>engine is "Unity Mono" or "Unity IL2CPP";
     internal static bool Supports(string engine)=>engine=="Unreal Engine"||Unity(engine)||engine is "Defold" or "WOLF RPG Editor" or "RPG Maker XP" or "RPG Maker VX" or "RPG Maker VX Ace" or "RPG Maker MV" or "RPG Maker MZ" or "TyranoBuilder" or "TyranoScript" or "Visual Novel Maker" or "ChoiceScript";
     // Legacy game-specific plugins own different caches. Opening this shared
     // preparation view must not imply that those plugins can consume its output.
-    internal static bool Supports(GameInfo game)=>game.AdapterId is "web-rpg" or "web-construct" or "web-tyrano" or "web-vnmaker" or "web-choicescript"
-        ||Supports(game.Engine)&&(!Unity(game.Engine)||game.AdapterId is "unity-mono" or "unity-il2cpp");
-    internal static EmbeddedTextSyntax Syntax(string engine)=>engine=="WOLF RPG Editor"?EmbeddedTextSyntax.Wolf:engine.StartsWith("RPG Maker ",StringComparison.Ordinal)?EmbeddedTextSyntax.Rpg:EmbeddedTextSyntax.Generic;
+    internal static bool Supports(GameInfo game)=>OfflineTranslationCapabilities.Inspect(game).CanRead;
+    internal static bool RegisteredReader(GameInfo game)=>game.AdapterId is "renpy" or "godot3" or "godot4" or "web-rpg" or "web-construct" or "web-tyrano" or "web-vnmaker" or "web-choicescript"
+        ||Supports(game.Engine)&&(!Unity(game.Engine)||game.AdapterId is "unity-mono" or "unity-il2cpp")||BenxStoryCatalog180.Supports(game)||OfflineResourceCatalog181.Supports(game)||VisionaireCatalog183.Supports(game);
+    internal static EmbeddedTextSyntax Syntax(string engine)=>engine is "Ren’Py" or "Ren'Py"?EmbeddedTextSyntax.Renpy:engine is "Java" or "Source" or "Visionaire Studio"?EmbeddedTextSyntax.Resource:engine=="WOLF RPG Editor"?EmbeddedTextSyntax.Wolf:engine.StartsWith("RPG Maker ",StringComparison.Ordinal)?EmbeddedTextSyntax.Rpg:EmbeddedTextSyntax.Generic;
     internal static ExperimentalRpgCatalog.Result ReadCatalog(GameInfo game,ApiSettings settings,CancellationToken token,bool collect=false)
     {
         token.ThrowIfCancellationRequested();
+        OfflineTranslationCapabilities.Inspect(game).RequireReadable();
+        if(game.Engine=="Unreal Engine")
+        {
+            settings=ApiSettingsSnapshot.Copy(settings);
+            settings.CatalogLanguageHint=UnrealPreparationCatalog.PreferredLocale(game.ExePath,settings);
+        }
+        var tracker=new GameSourceLanguageTracker(game.ExePath);
+        if(tracker.LastDeclared)
+        {
+            settings=ApiSettingsSnapshot.Copy(settings);settings.SourceLanguage=SourceLanguageMode.Auto;
+            settings.CatalogLanguageHint=tracker.Locale;
+        }
+        return CatalogRead182.Read(game,settings,token,collect,()=>ReadCore182(game,settings,token,collect)) with{GamePath=game.ExePath};
+    }
+    private static ExperimentalRpgCatalog.Result ReadCore182(GameInfo game,ApiSettings settings,CancellationToken token,bool collect)
+    {
+        token.ThrowIfCancellationRequested();
         if(game.Engine=="Defold")return DefoldTextCatalog.Read(game.ExePath,token);
-        if(game.Engine=="WOLF RPG Editor")return WolfGameAdapter.DisplayBranches(WolfEngineCollection.Read(game.ExePath,token,collect));
+        if(game.Engine=="WOLF RPG Editor")return WolfGameAdapter.DisplayBranches(WolfEngineCollection.Read(game.ExePath,token,collect),game.ExePath);
         if(Unity(game.Engine)&&!Supports(game))throw new IOException("此 Unity 游戏使用专用接入，未更改其译文缓存。请使用当前接入的翻译功能。");
-        RpgTextCatalogResult read=game.Engine=="Unreal Engine"?UnrealPreparationCatalog.Read(game.ExePath,token):
+        RpgTextCatalogResult read=game.AdapterId=="renpy"?RenpyOfflineCatalog.Read(game,settings,token):
+            game.AdapterId is "godot3" or "godot4"?GodotOfflineCatalog.Read(game,settings,token):
+            game.Engine=="Visionaire Studio"?VisionaireCatalog183.Read(game,token,settings.SourceLanguage,settings.CatalogLanguageHint,offlinePreparation:true):OfflineResourceCatalog181.Supports(game)?OfflineResourceCatalog181.Read(game,token,settings.SourceLanguage,settings.CatalogLanguageHint):
+            game.Engine=="GameMaker"?GameMakerGameAdapter.ReadOfflineCatalog(game.ExePath,token):
+            game.Engine=="raylib"?BenxStoryCatalog180.Read(game.ExePath,token):
+            game.Engine=="Unreal Engine"?UnrealPreparationCatalog.Read(game.ExePath,token,settings.CatalogLanguageHint):
             game.Engine is "RPG Maker XP" or "RPG Maker VX" or "RPG Maker VX Ace"?RgssTextCatalog.Read(game.ExePath,token):
             Unity(game.Engine)?UnityEmbeddedCatalog.Read(game.ExePath,token,settings):
             game.AdapterId=="web-rpg"?WebTextCatalog.Read(game.ExePath,token,settings.SourceLanguage,settings.CatalogLanguageHint):
             game.Engine is "RPG Maker MV" or "RPG Maker MZ"?RpgTextCatalog.Read(game.ExePath,token,settings.SourceLanguage,preferredLanguage:settings.CatalogLanguageHint):
             WebTextCatalog.Read(game.ExePath,token,settings.SourceLanguage,settings.CatalogLanguageHint);
+        if(game.Engine=="Visionaire Studio"&&read.Files==0&&read.Report?.Issues.FirstOrDefault(i=>i.Kind==CatalogIssueKind.Failed) is {} failure)
+            throw new IOException(failure.Reason);
+        if (game.Engine.StartsWith("RPG Maker MV", StringComparison.Ordinal) || game.Engine.StartsWith("RPG Maker MZ", StringComparison.Ordinal))
+            read = RpgCharacterRoster.WithMessageNames(read, game.Engine.StartsWith("RPG Maker MZ", StringComparison.Ordinal));
         var selected=read.Texts.ToHashSet(StringComparer.Ordinal);
+        // Reading is an explicit action. Persist its evidence even when the
+        // user chooses not to send any of the extracted text for translation.
+        TranslationOriginIndex.TrySave(game.ExePath,settings,read);
         var origins=(read.Origins??[]).Concat(read.Sources.Select(o=>new CatalogTextOrigin(o.Text,o.File,$"method:{o.MethodToken:x8}/il:{o.Offset:x4}",o.ContentHash,o.Kind,Container:o.ModuleId)))
             .Where(o=>selected.Contains(o.Text)).Distinct().ToArray();
         var located=origins.Select(o=>o.Text).ToHashSet(StringComparer.Ordinal);
-        var entries=origins.Select(o=>new ExperimentalRpgCatalog.Entry(o.File,o.Location,o.Text){ContentHash=o.ContentHash,Kind=o.Kind,Encoding=o.Encoding,SchemaFile=o.SchemaFile,SchemaHash=o.SchemaHash,Context=o.Context})
+        var entries=origins.Select(o=>new ExperimentalRpgCatalog.Entry(o.File,o.Location,o.Text){ContentHash=o.ContentHash,Kind=o.Kind,Encoding=o.Encoding,SchemaFile=o.SchemaFile,SchemaHash=o.SchemaHash,Context=o.Context,Language=o.Language})
             .Concat(read.Texts.Where(t=>!located.Contains(t)).Select(t=>new ExperimentalRpgCatalog.Entry("catalog","display",t))).ToArray();
+        if(game.Engine=="Unreal Engine" && read.SkippedSourceTexts is {Count:>0} excluded)
+            entries=entries.OrderBy(e=>excluded.Contains(e.Text)).ToArray();
         var issues=read.Report?.Issues??[];
         bool completed=read.Report?.Completed??read.ReadCompleted;
         ExperimentalRpgCatalog.FileResult[] files=[new("资源目录（汇总）","读取完成",read.Texts.Length,$"已读取 {read.Files:N0} 个相关文件；详细来源保留在原文字段记录中。"),
-            ..issues.Select(i=>new ExperimentalRpgCatalog.FileResult(i.Source,i.Kind==CatalogIssueKind.Skipped?"已跳过":i.Kind==CatalogIssueKind.Limited?"达到限制":i.Kind==CatalogIssueKind.Failed?"解析失败":"格式未支持",0,i.Reason))];
-        return new(game.Engine,entries,files,completed,"提取结果可整批预译；已保存译文在下次翻译启动时复用。") { SourceCatalog=read };
+            ..issues.Select(i=>new ExperimentalRpgCatalog.FileResult(i.Source,i.Kind==CatalogIssueKind.Skipped?"已跳过":i.Kind==CatalogIssueKind.Limited?"达到限制":i.Kind==CatalogIssueKind.Failed?"解析失败":i.Kind==CatalogIssueKind.Incomplete?"范围有限":"格式未支持",0,i.Reason))];
+        return new(game.Engine,entries,files,completed,game.AdapterId=="renpy"?RenpyOfflineCatalog.Boundary:game.AdapterId is "godot3" or "godot4"?GodotOfflineCatalog.Boundary:VisionaireCatalog183.Supports(game)?VisionaireCatalog183.Boundary:OfflineResourceCatalog181.Supports(game)?OfflineResourceCatalog181.Boundary:game.Engine=="GameMaker"?GameMakerGameAdapter.CatalogBoundary:game.Engine=="raylib"?BenxStoryCatalog180.Boundary:"提取结果可整批预译；已保存译文在下次翻译启动时复用。") { SourceCatalog=read };
     }
     internal static string PathFor(string exe,ApiSettings settings)=>Path.Combine(TranslationCacheReset.DirectoryFor(exe),RpgTranslationCache.Id(settings,RpgTranslationCache.Endpoint(settings.ApiUrl))+".prepared.json");
+    internal static void Export(GameInfo game,string path,ExperimentalRpgCatalog.Result result,ApiSettings profile,IReadOnlyDictionary<string,string> cached)
+    {
+        OfflineTranslationCapabilities.Inspect(game).RequireReadable();
+        GameMakerGameAdapter.RequireCurrentCatalog(game.ExePath,result,CancellationToken.None);
+        Export(path,result,profile,cached);
+    }
+    internal static void Export(string path,ExperimentalRpgCatalog.Result result,ApiSettings profile,IReadOnlyDictionary<string,string> cached)
+        =>PortableDataStorage.WriteJson(path,new{Version=1,result.Engine,result.Complete,result.Boundary,TargetLanguage=profile.TargetLanguage,
+            Entries=result.Entries.Select(e=>new{e.File,e.Location,e.ContentHash,e.Kind,e.Encoding,e.Context,e.Text,Translation=cached.GetValueOrDefault(e.Text,"")}),result.Files});
     internal static string RolePathFor(string exe,ApiSettings settings)=>PathFor(exe,settings)+".dialogue-roles-v2.json";
-    internal static bool SupportsSelection(GameInfo game)=>game.AdapterId!="renpy"&&
+    internal static bool SupportsSelection(GameInfo game)=>(!OfflineTranslationCapabilities.TracksMainResource(game.Engine)||Supports(game))&&
         (Supports(game)||EmbeddedGameAdapters.Handles(game))&&EmbeddedGameAdapters.TextSyntax(game)==Syntax(game.Engine);
     internal static async Task<Progress> PrepareSelectionAsync(GameInfo game,ApiSettings settings,IEnumerable<string> selected,
         Func<string,ApiSettings,CancellationToken,Task<string>> translate,Action<Progress>? progress=null,CancellationToken token=default)
@@ -57,7 +101,9 @@ internal static class CatalogTranslationPreparation
         var store=TranslationWorkspaceStore.For(game.ExePath,settings);
         // The explicit selection is retry authority, not a claim that an entire
         // extracted language pack is active. Human corrections remain excluded.
-        store.RequestRetry(sources);
+        var excluded=store.UserSkippedSources();
+        sources=sources.Where(s=>!excluded.Contains(s)).ToArray();
+        if(sources.Length>0)store.RequestRetry(sources);
         var read=new RpgTextCatalogResult(sources,0,[]){UnlocalizedSourceTexts=sources.ToHashSet(StringComparer.Ordinal),ReadCompleted=true};
         var catalog=new ExperimentalRpgCatalog.Result(game.Engine,sources.Select(s=>new ExperimentalRpgCatalog.Entry("selected-history","retry",s)).ToArray(),[],true,"Explicitly selected originals; no game launch or game-file writes."){SourceCatalog=read};
         return await PrepareAsync(game.ExePath,catalog,settings,translate,progress,token);
@@ -104,7 +150,7 @@ internal static class CatalogTranslationPreparation
         {
             if(!File.Exists(path)||new FileInfo(path).Length>64L*1024*1024)return null;
             var doc=JsonSerializer.Deserialize<Document>(File.ReadAllText(path));
-            if(doc is null||doc.Version!=1||doc.Syntax is not (EmbeddedTextSyntax.Generic or EmbeddedTextSyntax.Rpg or EmbeddedTextSyntax.Wolf)||doc.Entries is null||doc.Entries.Count>100000
+            if(doc is null||doc.Version!=1||doc.Syntax is not (EmbeddedTextSyntax.Generic or EmbeddedTextSyntax.Rpg or EmbeddedTextSyntax.Renpy or EmbeddedTextSyntax.Wolf or EmbeddedTextSyntax.Resource)||doc.Entries is null||doc.Entries.Count>100000
                 ||doc.Entries.Any(p=>p.Value is null||!TranslationWorkspaceStore.Basic(p.Key,p.Value.Translation)
                     ||p.Value.ReplacesHash is {} hash&&(hash.Length!=64||hash.Any(c=>!Uri.IsHexDigit(c)))
                     ||p.Value.GlossaryStamp is {} stamp&&(stamp.Length!=64||stamp.Any(c=>!Uri.IsHexDigit(c)))))return null;
@@ -112,10 +158,47 @@ internal static class CatalogTranslationPreparation
         }
         catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}catch(JsonException){return null;}
     }
-    private static Document? Read(string exe,ApiSettings settings)
+    internal static Document? Read(string exe,ApiSettings settings)
     {
         string path=PathFor(exe,settings);return ReadDocument(path)??ReadDocument(path+".previous");
     }
+    internal static async Task Restore182Async(string exe,ApiSettings settings,CatalogVersions182.Revision version,long expectedRevision,string expectedPrepared,CancellationToken token)
+    {
+        string path=PathFor(exe,settings);var gate=jobs.GetOrAdd(path,_=>new(1,1));await gate.WaitAsync(token);
+        try
+        {
+            string current=File.Exists(path)?File.ReadAllText(path):"";
+            if(CatalogVersions182.PreparedStamp(exe,settings)!=expectedPrepared)throw new IOException("预译缓存在比较后已变化，请刷新后重试。");
+            if(version.ContextCaches.Keys.Any(k=>!CatalogVersions182.ContextSuffixes.Contains(k)))throw new IOException("历史上下文缓存无效。");
+            foreach(var value in version.ContextCaches.Values){using var parsed=JsonDocument.Parse(value);}
+            var contextBefore=CatalogVersions182.ContextSuffixes.ToDictionary(s=>s,s=>File.Exists(path+s)?File.ReadAllText(path+s):null);
+            Document restored=version.Prepared is null?new(1,Syntax(version.Engine),new(StringComparer.Ordinal)):
+                JsonSerializer.Deserialize<Document>(version.Prepared)??throw new IOException("历史预译缓存无效。");
+            if(restored.Version!=1||restored.Syntax!=Syntax(version.Engine)||restored.Entries is null||restored.Entries.Count>100000||restored.Entries.Any(p=>p.Value is null||!TranslationWorkspaceStore.Valid(p.Key,p.Value.Translation,restored.Syntax)))throw new IOException("历史预译缓存无法校验。");
+            var store=TranslationWorkspaceStore.For(exe,settings);var before=store.Snapshot(true);
+            if(before.Revision!=expectedRevision)throw new IOException("译文已变化，请刷新后重试。");
+            token.ThrowIfCancellationRequested();
+            // Persist the cache first; compensate if manual conflict/disk failure
+            // prevents completing the operation. Current private files stay local.
+            try
+            {
+                CatalogPersistence182.Write(path,restored);
+                foreach(string suffix in CatalogVersions182.ContextSuffixes)
+                {if(version.ContextCaches.TryGetValue(suffix,out var value))CatalogPersistence182.Write(path+suffix,JsonSerializer.Deserialize<JsonElement>(value));else if(File.Exists(path+suffix))File.Delete(path+suffix);}
+                store.Restore182(version,expectedRevision,restored.Syntax);
+            }
+            catch
+            {
+                if(current.Length>0)CatalogPersistence182.Write(path,JsonSerializer.Deserialize<JsonElement>(current));else if(File.Exists(path))File.Delete(path);
+                foreach(var p in contextBefore){if(p.Value is not null)CatalogPersistence182.Write(path+p.Key,JsonSerializer.Deserialize<JsonElement>(p.Value));else if(File.Exists(path+p.Key))File.Delete(path+p.Key);}
+                throw;
+            }
+        }
+        finally{gate.Release();}
+    }
+    internal static IReadOnlySet<string>? DecorationLiterals(Document? prepared)
+        =>prepared?.Entries.Keys.Where(DisplayDecorationIndex.MayHaveDecoration).ToHashSet(StringComparer.Ordinal);
+
     internal static RpgTranslationCache.Loaded Merge(string exe,ApiSettings settings,RpgTranslationCache.Loaded local)
     {
         var prepared=Read(exe,settings);if(prepared is null||prepared.Entries.Count==0)return local;
@@ -134,68 +217,194 @@ internal static class CatalogTranslationPreparation
             if(present&&current==p.Value.Translation){receipts.Accept(p.Key,current!,terms);continue;}
             // Explicit retries may replace the exact old value they observed.
             // A subsequently changed native cache keeps priority.
-            if(present&&Valid(p.Key,current!)&&(p.Value.ReplacesHash is null||Hash(current!)!=p.Value.ReplacesHash))continue;
+            if(present&&!(prepared.Syntax==EmbeddedTextSyntax.Renpy&&RenpyTranslationText.HasContextualField(p.Key))&&Valid(p.Key,current!)&&(p.Value.ReplacesHash is null||Hash(current!)!=p.Value.ReplacesHash))continue;
             if(!present&&(changed?.Count??local.Entries.Count)>=100000)continue;
             changed??=new(local.Entries,StringComparer.Ordinal);changed[p.Key]=p.Value.Translation;
             receipts.Accept(p.Key,p.Value.Translation,terms);
         }
-        return local with {Entries=changed??local.Entries,NeedsSave=local.NeedsSave||changed is not null,Receipts=receipts.Snapshot(changed??local.Entries)};
+        return local with {Entries=changed??local.Entries,NeedsSave=local.NeedsSave||changed is not null,Receipts=receipts.Snapshot(changed??local.Entries),PreparedLiterals=DecorationLiterals(prepared)};
     }
-    internal static string[] Sources(ExperimentalRpgCatalog.Result catalog,ApiSettings settings,CancellationToken token=default)
+    internal static string[] Sources(ExperimentalRpgCatalog.Result catalog,ApiSettings settings,CancellationToken token=default,string requestedResourceLanguage="")
     {
-        var policy=new EmbeddedSourceLanguagePolicy(settings);var syntax=Syntax(catalog.Engine);
-        var read=catalog.SourceCatalog;if(read is not null)policy.SelectCatalog(read.Texts,read.SelectedLanguage);
+        var policy=new EmbeddedSourceLanguagePolicy(settings,catalog.GamePath);var syntax=Syntax(catalog.Engine);
+        var read=catalog.SourceCatalog;
+        if(read is not null){policy.Tracker.ObserveConfiguration(read.ConfiguredSourceLocale);policy.SelectCatalog(read.Texts,read.SelectedLanguage);}
         var branches=new CatalogLanguageBranches(read?.LanguageBranches??CatalogLanguageBranches.FromEntries(catalog.Entries));
-        // A user-selected single source can prepare its explicitly selected
-        // locale table without running the game. Auto/default catalogue guesses
-        // and multi-source selections are not authority for inactive locale packs.
-        bool Allowed(string text)=>branches.Allows(text)&&(read is null?policy.AllowsCatalog(text):policy.AllowsSelectedText(text)&&
-            (read.UnlocalizedSourceTexts?.Contains(text)==true||Unity(catalog.Engine)&&policy.AllowsSelectedResource(text,read.SelectedLanguage,read.TrustedSourceTexts?.Contains(text)==true)||
-                policy.AllowsActiveCatalog(text,read.TrustedSourceTexts?.Contains(text)==true)||policy.AllowsScriptCatalog(text,read.ScriptSourceLanguage)));
+        // Only a choice made in the offline tool can authorize the reader's matching
+        // language pack. A scan's default locale is not evidence of a user choice.
+        string offlineLocale = "";
+        if (read != null && requestedResourceLanguage.Length > 0 &&
+            requestedResourceLanguage.Equals(read.SelectedLanguage, StringComparison.OrdinalIgnoreCase) &&
+            read.AvailableLanguages.Contains(requestedResourceLanguage, StringComparer.OrdinalIgnoreCase))
+        {
+            var allowedLanguages = TranslationLanguagePolicy.Selected(settings);
+            if (allowedLanguages.Length == 0 || allowedLanguages.Contains(TranslationLanguagePolicy.Canonical(requestedResourceLanguage)))
+                offlineLocale = read.SelectedLanguage;
+        }
+        string confirmed=CatalogConfirmedLanguage.Manual(catalog.GamePath);
+        string sole=CatalogConfirmedLanguage.Sole(read);
+        var witnessed=new VisibleResourcePacks(catalog.GamePath);
+        if(read is not null){witnessed.Add(read);witnessed.ReadPrevious();}
+        var nativeMissing=GameNativeLocalization.Missing(catalog.GamePath,settings,read);
+        var menuOptions=LanguageOptionNames.VerifiedOptions(read?.Origins??[]);
+        bool Allowed(string text)
+        {
+            if(menuOptions.Contains(text))return false;
+            if(nativeMissing is not null)return nativeMissing.Contains(text)&&policy.AllowsSelectedText(text);
+            string witnessedLocale = witnessed.LocaleFor(text);
+            string knownLocale = policy.Tracker.LastDeclared || policy.Tracker.LiveLocale.Length>0 ? policy.Tracker.Locale : witnessedLocale;
+            string activeLocale = offlineLocale.Length>0 ? offlineLocale : knownLocale.Length>0 ? knownLocale : confirmed.Length>0 ? confirmed : sole;
+            if (!branches.Allows(text, activeLocale)) return false;
+            if (read == null) return policy.AllowsCatalog(text);
+            if (!policy.AllowsSelectedText(text)) return false;
+            if(activeLocale.Length>0 && branches.Contains(text))return true;
+            bool trusted = read.TrustedSourceTexts?.Contains(text) == true;
+            if (offlineLocale.Length > 0 && trusted || witnessedLocale.Length > 0 && witnessedLocale == GameSourceLanguageTracker.CanonicalLocale(activeLocale) ||
+                trusted && knownLocale.Length>0 && knownLocale==GameSourceLanguageTracker.CanonicalLocale(read.SelectedLanguage))return true;
+            return read.UnlocalizedSourceTexts?.Contains(text) == true ||
+                trusted && policy.AllowsSelectedResource(text, read.SelectedLanguage, trusted) ||
+                policy.AllowsActiveCatalog(text, trusted) || policy.AllowsScriptCatalog(text, read.ScriptSourceLanguage) ||
+                policy.AllowsReadAhead(text,activeLocale,read.ScriptSourceLanguage);
+        }
         // Classify each unique original once while retaining all source occurrences.
         return catalog.Entries.Select(e=>e.Text).Distinct(StringComparer.Ordinal).Where(t=>
-        {token.ThrowIfCancellationRequested();return t.Length is >0 and <=6000&&!t.Contains('\0')&&read?.SkippedSourceTexts?.Contains(t)!=true&&Allowed(t)&&RpgTranslationText.HasTranslatableText(t,syntax);}).Take(100000).ToArray();
+        {token.ThrowIfCancellationRequested();return t.Length is >0 and <=6000&&!t.Contains('\0')&&!GameBrandNames.Keep(t,settings)&&!GameResourcePath.IsProgram(t)&&!GameResourcePath.IsFile(t)&&read?.SkippedSourceTexts?.Contains(t)!=true&&Allowed(t)&&RpgTranslationText.HasTranslatableText(t,syntax);}).ToArray();
     }
     internal static bool NeedsPreparation(string exe,ExperimentalRpgCatalog.Result catalog,ApiSettings settings)
     {
-        var syntax=Syntax(catalog.Engine);var existing=RpgTranslationCache.Effective(exe,settings,syntax);
+        var syntax=Syntax(catalog.Engine);var existing=RpgTranslationCache.EffectiveForLocale(exe,settings,syntax,activeSourceLocale:catalog.SourceCatalog?.ConfiguredSourceLocale);
         var store=TranslationWorkspaceStore.For(exe,settings);var document=TranslationLibrary.WithPacks(store.Snapshot(),settings);
         existing=WithPreparedRoles(exe,settings,syntax,existing,RoleContexts(exe,catalog,settings,store),document.Terms,catalog.SourceCatalog);
         return Sources(catalog,settings).Any(t=>!existing.TryGetValue(t,out var value)||TranslationWorkspaceStore.Manual(document,t,syntax) is null&&
             (!AutomaticTranslationQuality.Valid(t,value,settings,document.Terms,syntax)||document.Requests.ContainsKey(t)));
     }
     internal static async Task<Progress> PrepareAsync(string exe,ExperimentalRpgCatalog.Result catalog,ApiSettings source,
-        Func<string,ApiSettings,CancellationToken,Task<string>> translate,Action<Progress>? progress=null,CancellationToken token=default)
+        Func<string,ApiSettings,CancellationToken,Task<string>> translate,Action<Progress>? progress=null,CancellationToken token=default,
+        IReadOnlySet<string>? selectedSourceHashes=null,EditionPreparationScope? editionScope=null,string requestedResourceLanguage="",EditionPlayback? playback=null,string? gameTitle=null)
     {
-        var settings=ApiSettingsSnapshot.Copy(source);string path=PathFor(exe,settings);var gate=jobs.GetOrAdd(path,_=>new(1,1));
+        OfflineTranslationCapabilities.RequireResource(exe,catalog.Engine);
+        bool canShowInGame=File.Exists(exe) && GameCapabilities.EmbeddedTranslation(GameDetector.Detect(exe));
+        string savedStatus=canShowInGame?"译文已保存；下次翻译启动将优先复用。":"译文已保存，可在本页查看或导出；尚未接入此游戏的内嵌显示。";
+        var settings=source.TextProfileName.Length>0?MixedGameTranslation.ForGame(exe,source,source.TextProfileId,source.TextProfileName,true):ApiSettingsSnapshot.Copy(source);
+        if(source.TranslationEditionId.Length>0&&settings.TranslationEditionId!=source.TranslationEditionId)
+            throw new IOException("当前译文文本已更改，请重新开始预译。");
+        if(GameNativeLocalization.OnlyVisible(exe,settings,catalog.SourceCatalog))
+            return new(0,0,0,0,GameNativeLocalization.Notice(settings.TargetLanguage));
+        var tracker=new GameSourceLanguageTracker(exe);
+        tracker.ObserveConfiguration(catalog.SourceCatalog?.ConfiguredSourceLocale);
+        string activeLocale=tracker.LiveLocale.Length>0||tracker.LastDeclared?tracker.Locale:"";
+        if(activeLocale.Length>0)
+        {
+            if(settings.TranslationStorageKey.Length==0)settings.TranslationStorageKey=RpgTranslationCache.Id(settings,RpgTranslationCache.Endpoint(settings.ApiUrl));
+            settings.SourceLanguage=SourceLanguageMode.Auto;
+        }
+        var localeTranslations=SourceLocaleTranslations.For(exe,settings);localeTranslations.Begin(activeLocale);
+        TranslationVersionLinks.CatchUp(exe,settings);
+        using var renpyScope=RenpyTranslationText.ForGame(exe);
+        using var wolfScope=GameTranslationLiterals.ForGame(exe);
+        using var bounds=FixedMessageBounds.Use(FixedMessageBounds.Discover(exe,catalog));
+        using var writing=MixedGameTranslation.Preparing(exe,settings);
+        string path=PathFor(exe,settings);var gate=jobs.GetOrAdd(path,_=>new(1,1));
         using var enhancementLifetime=CharacterGenderEnhancementPolicy.Link(settings,token);
         token=enhancementLifetime.Token;
         await gate.WaitAsync(token);
         try
         {
-            var syntax=Syntax(catalog.Engine);string[] sources=Sources(catalog,settings,token);
+            OfflineTranslationCapabilities.RequireResource(exe,catalog.Engine);
+            GameMakerGameAdapter.RequireCurrentCatalog(exe,catalog,token);
+            var syntax=Syntax(catalog.Engine);string[] sources=Sources(catalog,settings,token,requestedResourceLanguage);
+            if(editionScope is not null)
+            {
+                sources=MixedGameTranslation.Scope(catalog,settings,editionScope.SourceFilter,token);
+                if(MixedGameTranslation.ScopeDigest(sources)!=editionScope.SourceDigest)
+                    throw new IOException("已确认的原文范围发生变化，请重新预览并确认预译。");
+                if(editionScope.EditionId!=settings.TranslationEditionId)throw new IOException("预译任务的文本已变更。");
+            }
+            var catalogueSources=sources;
+            var decorationIndex=new DisplayDecorationIndex(catalog.SourceCatalog?.Texts??catalogueSources);
+            if(!catalog.Complete)
+                decorationIndex.UsePreparedLiterals(DecorationLiterals(Read(exe,settings)));
+            if(selectedSourceHashes is not null)
+            {
+                if(catalog.Engine=="Unreal Engine")
+                    sources=sources.Concat(UnrealMenuVariants.Read(exe,settings,token).Select(e=>e.Text)).Distinct(StringComparer.Ordinal).ToArray();
+                sources=sources.Concat(catalog.Entries.Select(e=>e.Text).Where(t=>GameBrandNames.Whole(t)&&!GameBrandNames.Keep(t,settings)))
+                    .Distinct(StringComparer.Ordinal).ToArray();
+                sources=sources.Where(text=>selectedSourceHashes.Contains(CatalogPersistence182.Hash(text))).ToArray();
+                if(sources.Length==0 || sources.Length!=selectedSourceHashes.Count)
+                    throw new IOException(UiLanguage.Text("部分所选原文或方案已变化，请重新读取并选择。"));
+                var eligible=catalogueSources.ToHashSet(StringComparer.Ordinal);
+                var owners=sources.Select(s=>decorationIndex.Find(s)?.Source).OfType<string>().Where(eligible.Contains);
+                sources=sources.Concat(owners).Distinct(StringComparer.Ordinal).ToArray();
+            }
             token.ThrowIfCancellationRequested();
             TranslationOriginIndex.TrySave(exe,settings,catalog.SourceCatalog??new(catalog.Entries.Select(e=>e.Text).Distinct(StringComparer.Ordinal).ToArray(),catalog.Files.Length,[]){
                 Origins=catalog.Entries.Select(e=>ExperimentalRpgCatalog.Origin(e,"experimental-display-field")).ToArray(),
                 ReadCompleted=catalog.Complete,Report=new(catalog.Complete,[])});
-            var store=TranslationWorkspaceStore.For(exe,settings);var document=TranslationLibrary.WithPacks(store.Snapshot(),settings);
+            var excluded=TranslationWorkspaceStore.For(exe,settings).UserSkippedSources();
+            if(excluded.Count>0)sources=sources.Where(s=>!excluded.Contains(s)).ToArray();
+            if(sources.Length==0) return new(0,0,0,0,"当前来源与语言设置下没有可预译原文，请查看文本与诊断。");
+            var store=TranslationWorkspaceStore.For(exe,settings);await store.FollowPeoplePreference(settings,syntax);var document=TranslationLibrary.WithPacks(store.Snapshot(),settings);
             var terminology=GameTerminology.For(store);
             var acceptedSources=sources.ToHashSet(StringComparer.Ordinal);
-            terminology.Observe(sources,catalog.Entries.Where(e=>acceptedSources.Contains(e.Text)).Select(e=>ExperimentalRpgCatalog.Origin(e,"experimental-display-field")));
+            bool scoped=selectedSourceHashes is not null||editionScope is {SourceFilter.Length:>0}||requestedResourceLanguage.Length>0;
+            // A new text needs a glossary for the whole active source language, even
+            // when the user has selected only a few lines for dialogue translation.
+            bool newText=selectedSourceHashes is not null && document.Terms.Count==0 && document.Manual.Count==0
+                && Read(exe,settings)?.Entries.Count is not >0 && RpgTranslationCache.Effective(exe,settings,syntax).Count==0;
+            var vocabularySources=newText?catalogueSources.Where(s=>!excluded.Contains(s)).ToArray():sources;
+            var vocabularyKeys=newText?vocabularySources.ToHashSet(StringComparer.Ordinal):acceptedSources;
+            var beforeCleanup=store.Snapshot();
+            var speakers=GameTerminologyClassification.SpeakerOrigins(catalog.SourceCatalog).ToArray();
+            terminology.Observe(vocabularySources,catalog.Entries.Where(e=>vocabularyKeys.Contains(e.Text)).Select(e=>ExperimentalRpgCatalog.Origin(e,"experimental-display-field")).Concat(speakers));
+            terminology.RejectOrdinary(exe,vocabularySources,syntax,!scoped||newText);
+            var afterCleanup=store.Snapshot();
+            ReconcilePrepared(exe,settings,new Dictionary<string,RevisionPair>(),beforeCleanup,afterCleanup,refreshSavedNames:true);
             document=store.Snapshot();
-            var existing=RpgTranslationCache.Effective(exe,settings,syntax);
+            var existing=RpgTranslationCache.EffectiveForLocale(exe,settings,syntax,unreal:catalog.Engine=="Unreal Engine",activeSourceLocale:activeLocale);
+            if(!scoped){
+                CatalogueNameReview.MergeCollectedAliases(store,exe,existing,syntax);
+                document=store.Snapshot(true);
+            }
+            if(!scoped){
+                await GameTermContextReview.ReviewSaved(exe,settings,syntax,translate,token);
+                document=store.Snapshot(true);
+                existing=RpgTranslationCache.EffectiveForLocale(exe,settings,syntax,activeSourceLocale:activeLocale);
+            }
             var previousDocument=document;
             var previousExisting=new Dictionary<string,string>(existing,StringComparer.Ordinal);
-            var verified=existing.Where(p=>!document.Manual.ContainsKey(p.Key)&&!document.Requests.ContainsKey(p.Key)
+            var verified=existing.Where(p=>(!scoped||acceptedSources.Contains(p.Key))&&!document.Manual.ContainsKey(p.Key)&&!document.Requests.ContainsKey(p.Key)
                 &&AutomaticTranslationQuality.Valid(p.Key,p.Value,settings,document.Terms,syntax)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
             // Reuse exact verified names before starting their separate provider
             // work. Cached dialogue is never parsed into a name translation.
             using var terminologyOwnership=terminology.OwnSources(settings);
-            terminologyOwnership.Add((catalog.SourceCatalog?.LanguageBranches??CatalogLanguageBranches.FromEntries(catalog.Entries)).Select(b=>b.Source));
+            var branchSources=(catalog.SourceCatalog?.LanguageBranches??CatalogLanguageBranches.FromEntries(catalog.Entries)).Select(b=>b.Source);
+            terminologyOwnership.Add(scoped?branchSources.Where(acceptedSources.Contains):branchSources);
             terminologyOwnership.Add(verified.Keys);
+            if (sources.Length>0)
+            {
+                var reviewed=await CatalogueNameReview.Review(vocabularySources,catalog.Entries.Where(e=>vocabularyKeys.Contains(e.Text))
+                    .Select(e=>ExperimentalRpgCatalog.Origin(e,"experimental-display-field")).Concat(speakers),existing,document.Terms,settings,
+                    (prompt,profile,ct)=>TranslationFlightPool.Shared.Request(translate,prompt,profile,ct),token,terminology.SkippedSources(),syntax:syntax,gameTitle:gameTitle,types:document.NameKinds);
+                var prior=document;
+                if(reviewed.Count>0 && existing.Count>0) TranslationReviewBackup.Create(exe);
+                terminology.AdoptReviewed(reviewed);
+                document=store.Snapshot(true);
+                var aliases=TranslationNameBody.Known(store,document);
+                var names=document.Terms.Select(p=>new CatalogueNameReview.Spellings(p.Key,document.NameKinds.GetValueOrDefault(p.Key)??"自定义",p.Value,aliases[p.Key]));
+                var pendingNames=new HashSet<string>();
+                var corrections=CatalogueNameReview.Corrections(existing.Where(p=>(!scoped||acceptedSources.Contains(p.Key))&&!document.Manual.ContainsKey(p.Key)).ToDictionary(StringComparer.Ordinal),names,syntax,pendingNames,store,settings.TargetLanguage);
+                CatalogueNameReview.RecordUncertain(store,pendingNames);
+                if(!TranslationReviewHistory.WithinAutomaticLimit(store,"自动统一正文译名",corrections.Keys))corrections.Clear();
+                if(corrections.Count>0)TranslationReviewBackup.Create(exe);
+                ReconcilePrepared(exe,settings,corrections,prior,document,"自动复查 · 统一人名");
+                foreach(var pair in corrections)verified.Remove(pair.Key);
+            }
             terminology.ReuseVerifiedTranslations(settings,verified,document,syntax,token);
             progress?.Invoke(new(sources.Length,0,0,0,"正在统一人物、地点和物品等名称…"));
-            await terminology.PrepareAsync(settings,(prompt,profile,ct)=>TranslationFlightPool.Shared.Request(translate,prompt,profile,ct),token);
+            // A scoped job may reuse known terms, but cannot request translations for the project's other names.
+            if(!scoped)
+                await terminology.PrepareAsync(exe,syntax,settings,(prompt,profile,ct)=>TranslationFlightPool.Shared.Request(translate,prompt,profile,ct),token);
             CharacterGenderEnhancementPolicy.ThrowIfRevoked(settings);
             token.ThrowIfCancellationRequested();
             document=store.Snapshot();
@@ -224,14 +433,45 @@ internal static class CatalogTranslationPreparation
             if(catalog.SourceCatalog is {} originalCatalog)legacyCatalogContexts.ReadCatalog(originalCatalog,settings,contextBlocked);
             var characterProfiles=GameCharacterProfiles.For(exe);
             existing=WithPreparedRoles(exe,settings,syntax,existing,roleContexts,document.Terms,catalog.SourceCatalog);
+            if(selectedSourceHashes is not null&&catalog.Engine=="Unreal Engine")
+                foreach(var pair in RpgTranslationCache.Effective(exe,settings,syntax,display:true,unreal:true))
+                    if(acceptedSources.Contains(pair.Key))existing.TryAdd(pair.Key,pair.Value);
+            var preparedNames=Read(exe,settings);
             var readySources=sources.Where(t=>existing.TryGetValue(t,out var value)&&
-                (TranslationWorkspaceStore.Manual(document,t,syntax) is not null||AutomaticTranslationQuality.Valid(t,value,settings,document.Terms,syntax))).ToHashSet(StringComparer.Ordinal);
-            string[] pending=sources.Where(t=>!readySources.Contains(t)||document.Requests.ContainsKey(t)&&TranslationWorkspaceStore.Manual(document,t,syntax) is null).ToArray();
-            int ready=readySources.Count,added=0,failed=0,consecutiveFailures=0;
-            Progress Report(string status){var p=new Progress(sources.Length,ready,added,failed,status);progress?.Invoke(p);return p;}
-            Report("已有译文已读取。");if(pending.Length==0)return Report("已准备完成；已保存译文将在翻译启动时复用。");
+                (TranslationWorkspaceStore.Manual(document,t,syntax) is not null||AutomaticTranslationQuality.Valid(t,value,settings,document.Terms,syntax) ||
+                preparedNames?.Entries.GetValueOrDefault(t)?.Translation==value&&AutomaticTranslationQuality.Reason(t,value,settings,document.Terms,syntax)=="term-mismatch")).ToHashSet(StringComparer.Ordinal);
+            string[] pending=sources.Where(t=>(!readySources.Contains(t)||selectedSourceHashes is null&&document.Requests.ContainsKey(t)&&TranslationWorkspaceStore.Manual(document,t,syntax) is null)).ToArray();
+            // Process authored sentences before their display variants, so preparing both incurs one request.
+            pending=pending.OrderBy(s=>decorationIndex.Find(s)==null?0:1).ToArray();
+            var refused=store.Issues().Where(i=>i.Code=="provider-refusal").Select(i=>i.Source).ToHashSet(StringComparer.Ordinal);
+            // A selected-source job is an explicit retry. Whole-game preparation leaves
+            // recorded refusals alone so restarts do not repeatedly bill the same request.
+            if(selectedSourceHashes is {Count:>0})refused.ExceptWith(sources);
+            int refusedHeld=pending.Count(refused.Contains);
+            pending=pending.Where(s=>!refused.Contains(s)).ToArray();
+            var overwrites=pending.Where(t=>previousExisting.ContainsKey(t)||preparedNames?.Entries.ContainsKey(t)==true).ToHashSet(StringComparer.Ordinal);
+            bool holdOverwrites=!TranslationReviewHistory.WithinAutomaticLimit(store,"复查已有译文",overwrites);
+            if(holdOverwrites)
+                pending=pending.Where(t=>!overwrites.Contains(t)).ToArray();
+            SelectionReviewed?.Invoke(readySources,pending);
+            int ready=readySources.Count,added=0,failed=refusedHeld,consecutiveFailures=0;
+            async Task FinishNames()
+            {
+                try
+                {
+                    if(scoped)return;
+                    CatalogueNameReview.Finish(exe,settings,syntax,token);
+                    await GameTermContextReview.ReviewSaved(exe,settings,syntax,translate,token);
+                }
+                catch(Exception e) when(e is not OperationCanceledException)
+                { AppLog.Write("game-name-review",SafeDiagnosticOutput.ExceptionSummary(e)); }
+            }
+            Progress Report(string status){var p=new Progress(sources.Length,ready,added,failed,status+(holdOverwrites?$" 另有 {overwrites.Count} 条已有译文待确认。":"")+(refusedHeld>0?$" {refusedHeld} 条已拒答，未再发送。":""));progress?.Invoke(p);return p;}
+            Report("已有译文已读取。");if(pending.Length==0)await FinishNames();
+            if(pending.Length==0)return Report(savedStatus);
             if(!ApiConnectionPolicy.IsConfigured(settings))throw new IOException("请先在游戏页面选择并配置翻译方案，再准备译文。");
             var single=ApiSettingsSnapshot.Copy(settings);var batch=ApiSettingsSnapshot.Copy(settings);RpgTranslationPrompts.Configure(settings,single,batch);
+            single=SourceLocaleTranslations.ForRequest(single,activeLocale);batch=SourceLocaleTranslations.ForRequest(batch,activeLocale);
             for(int index=0;index<pending.Length;)
             {
                 token.ThrowIfCancellationRequested();var group=new List<string>();int chars=0;
@@ -241,6 +481,7 @@ internal static class CatalogTranslationPreparation
                 // words; longer dialogue keeps the established eight-item cap.
                 while(index<pending.Length&&group.Count<24&&(group.Count==0||chars+pending[index].Length<=6000))
                 {
+                    if(group.Count>0&&decorationIndex.Find(pending[index]) is {} pendingAlias&&group.Contains(pendingAlias.Source))break;
                     if(group.Count>=8&&(group.Any(t=>t.Length>80)||pending[index].Length>80||chars+pending[index].Length>1200))break;
                     string text=pending[index++];group.Add(text);chars+=text.Length;
                 }
@@ -252,10 +493,20 @@ internal static class CatalogTranslationPreparation
                 var requestTokens=group.ToDictionary(t=>t,t=>document.Requests.GetValueOrDefault(t,""),StringComparer.Ordinal);
                 var native=RpgTranslationCache.LoadLocal(exe,settings,TranslationCacheScope.Native);
                 var replaced=group.ToDictionary(t=>t,t=>native.Entries.TryGetValue(t,out var value)?Hash(value):null,StringComparer.Ordinal);
-                var prompts=TranslationWorkspaceStore.WithTerms(document,group.ToArray(),single,batch);
+                var prompts=TranslationWorkspaceStore.WithTerms(document,group.ToArray(),single,batch,syntax);
                 var requestTerms=document.Terms;
                 roleContexts=GameCharacterAgreement.Combine(characterProfiles,settings,group,legacyCatalogContexts.ForSources(group),contextBlocked,allowCatalog:true);
-                var translated=await RpgTranslationBatch.Translate(group.ToArray(),prompts.Single,prompts.Batch,(prompt,profile,ct)=>TranslationFlightPool.Shared.Request(translate,prompt,profile,ct),token,syntax:syntax,terms:document.Terms,dialogueContexts:roleContexts);
+                var derived=new Dictionary<string,string>(StringComparer.Ordinal);
+                foreach(string shown in group)
+                    if(decorationIndex.Find(shown) is {} alias)
+                    {
+                        var whole=TranslationWorkspaceStore.Manual(document,alias.Source,syntax)??existing.GetValueOrDefault(alias.Source);
+                        if(!string.IsNullOrEmpty(whole))derived[shown]=alias.Render(whole);
+                    }
+                var send=group.Where(t=>!derived.ContainsKey(t)).ToArray();
+                if(send.Length>0)SendingPreparedGroup?.Invoke(send);
+                var translated=send.Length==0?new RpgTranslationBatchResult():await RpgTranslationBatch.Translate(send,prompts.Single,prompts.Batch,(prompt,profile,ct)=>TranslationFlightPool.Shared.Request(translate,prompt,profile,ct),token,syntax:syntax,terms:document.Terms,dialogueContexts:roleContexts,standalone:s=>TranslationWorkspaceStore.WithTerms(document,[s],single,batch,syntax));
+                foreach(var pair in derived)translated[pair.Key]=pair.Value;
                 CharacterGenderEnhancementPolicy.ThrowIfRevoked(settings);
                 token.ThrowIfCancellationRequested();
                 if(!PortableDataStorage.Same(path,PathFor(exe,settings)))throw new OperationCanceledException("机器译文已重置，停止保存此前的准备结果。");
@@ -267,6 +518,11 @@ internal static class CatalogTranslationPreparation
                     &&(!roleContexts.TryGetValue(p.Key,out var context)||context.TermsStamp(requestTerms,p.Key)==context.TermsStamp(document.Terms,p.Key))
                     &&(!roleContexts.TryGetValue(p.Key,out var attributed)||!attributed.HasAgreement||latestContexts.GetValueOrDefault(p.Key)?.Identity==attributed.Identity)
                     &&TranslationWorkspaceStore.Valid(p.Key,p.Value,syntax)&&AutomaticTranslationQuality.Displayable(p.Key,p.Value,settings,document.Terms,syntax)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
+                foreach(var text in accepted.Keys.ToArray())
+                {
+                    var laidOut=TranslationLineLayout.Fit(text,accepted[text],syntax);
+                    if(laidOut!=accepted[text]&&TranslationWorkspaceStore.Valid(text,laidOut,syntax)) accepted[text]=laidOut;
+                }
                 var quality=translated as RpgTranslationBatchResult;
                 var complete=accepted.Keys.Where(t=>quality?.SoftFailures.ContainsKey(t)!=true).ToArray();
                 var retained=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -281,10 +537,17 @@ internal static class CatalogTranslationPreparation
                     // Context-dependent results never enter source-only prepared
                     // or shared memory. Keep the native role file owned by the
                     // running session; this separate sidecar is read next start.
-                    if(ordinaryAccepted.Count>0)Save(exe,settings,syntax,ordinaryAccepted,replaced,path,requestTerms);
+                    if(ordinaryAccepted.Count>0)
+                    {
+                        foreach(var pair in ordinaryAccepted)localeTranslations.Remember(activeLocale,pair.Key,pair.Value);
+                        localeTranslations.Save();
+                        if(localeTranslations.IsDefault(activeLocale))Save(exe,settings,syntax,ordinaryAccepted,replaced,path,requestTerms);
+                    }
                     if(roleAccepted.Count>0)SaveRoles(roleAccepted,roleContexts,path+".dialogue-roles-v2.json",requestTerms);
                     if(characterAccepted.Count>0)GameCharacterTranslationCache.Save(path+".characters-v1.json",characterAccepted,roleContexts,requestTerms);
                     foreach(string text in complete)if(readySources.Add(text))ready++;
+                    TranslationFallbackReceipts.Record(store,accepted,quality?.Models);
+                    foreach(var pair in accepted)existing[pair.Key]=pair.Value;
                     added+=accepted.Count;consecutiveFailures=0;
                     store.CompleteRequests(complete.Where(t=>requestTokens[t].Length>0).ToDictionary(t=>t,t=>requestTokens[t],StringComparer.Ordinal));
                 }
@@ -312,7 +575,8 @@ internal static class CatalogTranslationPreparation
                 if(translated is RpgTranslationBatchResult detail&&detail.Failures.Values.Any(v=>v is "provider-authentication" or "provider-rate-limited"))return Report("翻译服务拒绝或限制了请求；已保留完成部分，请检查翻译方案后继续。");
                 if(consecutiveFailures>=3)return Report("连续三批未能完成，已暂停；已有译文已保存，可稍后继续。");
             }
-            return Report(failed==0?"译文已保存；下次翻译启动将优先复用。":"部分文字未能翻译；完成部分已保存，再次准备只补缺失译文。");
+            await FinishNames();
+            return Report(failed==0?(savedStatus):"部分文字未能翻译；完成部分已保存，再次准备只补缺失译文。");
         }
         finally
         {
@@ -363,7 +627,107 @@ internal static class CatalogTranslationPreparation
         }
         finally{if(held)mutex.ReleaseMutex();}
     }
-    private static void Save(string exe,ApiSettings settings,EmbeddedTextSyntax syntax,Dictionary<string,string> batch,Dictionary<string,string?> replaced,string path,IReadOnlyDictionary<string,string> terms)
+    internal sealed record RevisionPair(string Old,string New,string? Reason=null,string? BrandBaseline=null);
+    internal static (int Updated,int Restamped) ReconcilePrepared(string exe,ApiSettings settings,
+        IReadOnlyDictionary<string,RevisionPair> corrections,TranslationWorkspaceStore.Document before,
+        TranslationWorkspaceStore.Document after,string reason="统一人名",bool refreshSavedNames=false,
+        IReadOnlyDictionary<string,string>? native=null, EmbeddedTextSyntax syntax=default)
+    {
+        using var syntaxScope=GameTranslationLiterals.ForGame(exe);
+        string path=PathFor(exe,settings);
+        string id=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant())));
+        using var mutex=new Mutex(false,@"Local\FusionR1.CatalogPreparation."+id);bool held=false;
+        try
+        {
+            try{held=mutex.WaitOne(5000);}catch(AbandonedMutexException){held=true;}
+            if(!held)throw new IOException("预译缓存正在写入，请重试。");
+            if(!File.Exists(path)&&native==null)return (0,0);
+            var document=File.Exists(path)?ReadDocument(path)??throw new IOException("准备译文缓存无法读取。"):new Document(1,syntax,new(StringComparer.Ordinal));
+            if(native!=null)foreach(var (source,fix) in corrections){
+                if(!document.Entries.ContainsKey(source)&&native.GetValueOrDefault(source)==fix.Old)
+                    document.Entries[source]=new(fix.Old,Hash(fix.Old),TranslationGlossary.Stamp(before.Terms,source));
+            }
+            int updated=0,restamped=0;
+            var revised=new List<TranslationReviewHistory.Line>();
+            var changed=TranslationGlossary.Changed(before.Terms,after.Terms);
+            bool automatic=reason.Contains("统一")&&!reason.StartsWith("撤销",StringComparison.Ordinal);
+            var termStore=TranslationWorkspaceStore.For(exe,settings);
+            var blocked=automatic?termStore.Issues().Where(i=>i.Code==TranslationNameDecisions.ConflictCode).Select(i=>i.Source).ToHashSet(StringComparer.Ordinal):new();
+            foreach(var pair in document.Entries.ToArray())
+            {
+                var entry=pair.Value;string source=pair.Key,value=entry.Translation;
+                bool corrected=corrections.TryGetValue(source,out var fix)&&fix.Old==value&&fix.New!=value
+                    && !after.Manual.ContainsKey(source) && TranslationWorkspaceStore.Valid(source,fix.New,document.Syntax);
+                if(corrected && reason==GameBrandNames.RestoreReason)
+                {
+                    corrected=GameBrandNames.TryRestoreOnly(source,fix!.BrandBaseline??value,fix.New,settings,document.Syntax,out string restored,brand=>before.Terms.GetValueOrDefault(brand)??document.Entries.GetValueOrDefault(brand)?.Translation)
+                        && restored!=value && TranslationWorkspaceStore.Valid(source,restored,document.Syntax);
+                    if(corrected)fix=fix with{New=restored};
+                }
+                if(corrected && automatic && (blocked.Contains(source)||after.Terms.TryGetValue(source,out var label)&&label!=fix!.New)){
+                    if(!blocked.Contains(source))termStore.RecordIssues([new TranslationWorkspaceStore.Issue(source,"自动译名冲突，待核对",DateTime.Now){Code=TranslationNameDecisions.ConflictCode,Detail=$"完整词条是「{after.Terms[source]}」，另一条规则建议「{fix!.New}」。"}]);
+                    corrected=false;
+                }
+                if(!corrected && !refreshSavedNames && (changed.Length==0 || !TranslationGlossary.Affected(source,changed) ||
+                    entry.GlossaryStamp!=TranslationGlossary.Stamp(before.Terms,source)))continue;
+                string stamp=TranslationGlossary.Stamp(after.Terms,source);
+                if(!corrected && stamp==entry.GlossaryStamp)continue;
+                document.Entries[source]=entry with {Translation=corrected?fix!.New:value,GlossaryStamp=stamp};
+                if(corrected){updated++;revised.Add(new(source,value,fix!.New,Reason:fix.Reason??reason));}else restamped++;
+            }
+            if(updated+restamped>0)
+            {
+                var store=TranslationWorkspaceStore.For(exe,settings);
+                if(refreshSavedNames)TranslationReviewBackup.Create(exe);
+                if(document.PendingReview is {} previous)TranslationReviewHistory.Write(store,previous);
+                document.PendingReview=revised.Count>0?TranslationReviewHistory.New(string.Join("、",revised.Select(l=>l.Reason??reason).Distinct()),revised.ToArray()) with {Prepared=true}:null;
+                TranslationStorage.WriteJson(path,document);
+                if(document.PendingReview is {} saved)TranslationReviewHistory.Write(store,saved);
+            }
+            return (updated,restamped);
+        }
+        finally{if(held)mutex.ReleaseMutex();}
+    }
+
+    internal static void LeaveUntranslated(string exe,ApiSettings settings,IReadOnlyDictionary<string,string> expected)
+    {
+        if(expected.Count==0)return;
+        var store=TranslationWorkspaceStore.For(exe,settings);
+        string path=PathFor(exe,settings);
+        string id=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant())));
+        using var mutex=new Mutex(false,@"Local\FusionR1.CatalogPreparation."+id);
+        try{if(!mutex.WaitOne(1000))throw new IOException("译文正在保存。");}catch(AbandonedMutexException){}
+        try
+        {
+            var document=ReadDocument(path)??throw new IOException("无法读取现有译文。");
+            if(document.PendingReview is {} pending)TranslationReviewHistory.Write(store,pending);
+            var manual=store.Snapshot(true).Manual;
+            var prior=store.UserSkippedSources();
+            if(expected.Any(p=>manual.ContainsKey(p.Key)||(document.Entries.TryGetValue(p.Key,out var v)?v.Translation!=p.Value:!prior.Contains(p.Key))))
+                throw new IOException("当前译文已经变化。");
+            store.RecordIssues(expected.Keys.Select(s=>new TranslationWorkspaceStore.Issue(s,"用户决定不翻",DateTime.Now){Code=TranslationWorkspaceStore.UserSkipped}));
+            if(!expected.Keys.All(store.UserSkippedSources().Contains))throw new IOException("未保存用户决定。");
+            var changes=expected.Where(p=>document.Entries.ContainsKey(p.Key)).Select(p=>new TranslationReviewHistory.Line(p.Key,p.Value,null)).ToArray();
+            if(changes.Length==0)return;
+            foreach(var line in changes)document.Entries.Remove(line.Source);
+            document.PendingReview=TranslationReviewHistory.New("用户决定不翻",changes) with{Prepared=true};
+            TranslationStorage.WriteJson(path,document);
+            TranslationReviewHistory.Write(store,document.PendingReview);
+        }
+        finally{mutex.ReleaseMutex();}
+    }
+
+    internal static void AddRecovered(string exe,ApiSettings settings,EmbeddedTextSyntax syntax,Dictionary<string,string> additions,string? reason=null)
+    {
+        if(additions.Count==0)return;
+        var store=TranslationWorkspaceStore.For(exe,settings);
+        var doc=store.Snapshot(true);
+        if(additions.Keys.Any(doc.Manual.ContainsKey)||additions.Any(p=>!TranslationWorkspaceStore.Valid(p.Key,p.Value,syntax)))
+            throw new IOException("补译结果与现有数据不符。");
+        Save(exe,settings,syntax,additions,additions.Keys.ToDictionary(k=>k,_=>(string?)null),PathFor(exe,settings),doc.Terms,onlyNew:true,reason:reason);
+        store.RecordIssues([],additions.Keys);
+    }
+    private static void Save(string exe,ApiSettings settings,EmbeddedTextSyntax syntax,Dictionary<string,string> batch,Dictionary<string,string?> replaced,string path,IReadOnlyDictionary<string,string> terms,bool onlyNew=false,string? reason=null)
     {
         // Keep the path captured before the request: a late pre-reset result
         // must remain in its old generation, never enter the freshly reset cache.
@@ -375,6 +739,7 @@ internal static class CatalogTranslationPreparation
             // A corrupt primary remains available for recovery and diagnosis.
             if(File.Exists(path)&&ReadDocument(path) is null)throw new IOException("准备译文缓存读取失败，未覆盖；请先检查该游戏的译文数据。");
             var document=ReadDocument(path)??ReadDocument(path+".previous")??new(1,syntax,new(StringComparer.Ordinal));
+            if(onlyNew&&batch.Keys.Any(document.Entries.ContainsKey))throw new IOException("其他任务已经保存了这些译文。");
             if(document.Syntax!=syntax)
             {
                 if(syntax!=EmbeddedTextSyntax.Wolf||document.Syntax!=EmbeddedTextSyntax.Rpg)
@@ -383,13 +748,20 @@ internal static class CatalogTranslationPreparation
                 // entries under WOLF rules before the new atomic generation.
                 document=new(1,syntax,document.Entries.Where(p=>TranslationWorkspaceStore.Valid(p.Key,p.Value.Translation,syntax)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal));
             }
+            if(document.PendingReview is {} pending){TranslationReviewHistory.Write(TranslationWorkspaceStore.For(exe,settings),pending);document.PendingReview=null;}
+            var updated=batch.Where(p=>document.Entries.TryGetValue(p.Key,out var e)&&e.Translation!=p.Value)
+                .Select(p=>new TranslationReviewHistory.Line(p.Key,document.Entries[p.Key].Translation,p.Value)).ToArray();
+            if(onlyNew&&reason!=null)document.PendingReview=TranslationReviewHistory.New(reason,batch.Select(p=>new TranslationReviewHistory.Line(p.Key,null,p.Value)).ToArray()) with{Prepared=true};
+            if(updated.Length>0)document.PendingReview=TranslationReviewHistory.New("整句重译",updated) with{Prepared=true};
             foreach(var p in batch)document.Entries[p.Key]=new(p.Value,replaced[p.Key],TranslationGlossary.Stamp(terms,p.Key));
             if(document.Entries.Count>100000||JsonSerializer.SerializeToUtf8Bytes(document,new JsonSerializerOptions{WriteIndented=true}).Length>60L*1024*1024)throw new IOException("准备译文缓存已达到容量限制；此前保存的译文保持可用。");
             TranslationStorage.WriteJson(path,document);
+            if(document.PendingReview is {} journal)TranslationReviewHistory.Write(TranslationWorkspaceStore.For(exe,settings),journal);
         }
         finally{if(held)mutex.ReleaseMutex();}
         var receipts=TranslationGlossaryCache.Load(path);
         foreach(var p in batch)receipts.Accept(p.Key,p.Value,terms);
         TranslationMemory.Publish(exe,settings,TranslationCacheScope.Native,false,batch,receipts.Snapshot(batch));
+        TranslationVersionLinks.Written(exe,settings,batch);
     }
 }

@@ -39,7 +39,7 @@ internal static class GameFontSettings
         AppDataPaths.RejectReparsePoints(path);
         if (!File.Exists(path)) return new();
         if (new FileInfo(path).Length > 16384) throw new IOException("游戏字体设置过大，请重新选择字体。");
-        var preference=JsonSerializer.Deserialize<GameFontPreference>(File.ReadAllText(path)) ?? new();
+        var preference=JsonSerializer.Deserialize<GameFontPreference>(AtomicDataRead.SnapshotText(path)) ?? new();
         preference = preference with { Family=preference.Family??"", Path=preference.Path??"", Hash=preference.Hash??"" };
         return ResolveOwnedPreference(preference, System.IO.Path.GetDirectoryName(path)!);
     });
@@ -115,6 +115,31 @@ internal static class GameFontSettings
         using var fonts = new InstalledFontCollection();
         return fonts.Families.Select(f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
+    internal static Dictionary<string,string> BundledFamilies(string exe)
+    {
+        var result = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        string directory = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(exe)!, "Fonts");
+        if (!Directory.Exists(directory)) return result;
+        try
+        {
+            AppDataPaths.RejectReparsePoints(directory);
+            foreach (var file in Directory.EnumerateFiles(directory).Where(f =>
+                System.IO.Path.GetExtension(f).ToLowerInvariant() is ".ttf" or ".otf").Order(StringComparer.OrdinalIgnoreCase).Take(256))
+            {
+                try
+                {
+                    AppDataPaths.RejectReparsePoints(file);
+                    if (new FileInfo(file).Length is > 0 and <= MaximumFileBytes)
+                        result.TryAdd(GameFontNames.Family(File.ReadAllBytes(file)), file);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return result;
+    }
+    private static bool AvailableFamily(string exe,string family) =>
+        Families().Contains(family,StringComparer.OrdinalIgnoreCase) || BundledFamilies(exe).ContainsKey(family);
     internal static string ResolveFamilyFile(string family)
     {
         var typeface = new System.Windows.Media.Typeface(new System.Windows.Media.FontFamily(family), System.Windows.FontStyles.Normal, System.Windows.FontWeights.Normal, System.Windows.FontStretches.Normal);
@@ -166,7 +191,7 @@ internal static class GameFontSettings
             if (!Supports(game)) throw new InvalidOperationException("此游戏暂不支持自定义内嵌字体。");
             if (SystemFamilyOnly(game))
             {
-                if (!Families().Contains(family, StringComparer.OrdinalIgnoreCase)) throw new IOException("此引擎请选择已安装的字体。");
+                if (!AvailableFamily(game.ExePath,family)) throw new IOException("此引擎请选择已安装的字体。");
                 next = new(true, family);
             }
             else
@@ -289,7 +314,7 @@ internal static class GameFontSettings
             // Keep Bold/Italic; a confirmed regular face uses its legacy family.
             runtimeFamily = GameFontNames.RuntimeFaceForCulture(bytes, System.Globalization.CultureInfo.GetCultureInfo("en-US"));
         }
-        else if (!Families().Contains(preference.Family, StringComparer.OrdinalIgnoreCase)) throw new IOException("自定义字体已不可用，请重新选择或恢复默认。");
+        else if (!AvailableFamily(exe,preference.Family)) throw new IOException("自定义字体已不可用，请重新选择或恢复默认。");
         start.Environment[FamilyVariable] = runtimeFamily;
     }
 }

@@ -7,7 +7,16 @@ using WI = System.Windows.Media.Imaging;
 
 namespace ScreenshotTranslationUiTester;
 
-internal sealed class NativeGameMediaDialog : NativeDialogWindow
+internal sealed class NativeGameMediaDialog : NativeDetailToolWindow
+{
+    internal NativeGameMediaDialog(RecentGame game,GameMediaController? shared=null):base(UiLanguage.Format($"截图与录像 · {game.Name}"),1060,760)
+    {
+        MinWidth=640;MinHeight=440;
+        Host(new WpfGameMediaPane(this,Close,game,shared));
+    }
+}
+
+internal sealed class WpfGameMediaPane : WpfDetailTool
 {
     private readonly RecentGame game;
     private readonly GameMediaStore store;
@@ -18,11 +27,12 @@ internal sealed class NativeGameMediaDialog : NativeDialogWindow
     private readonly WC.Button screenshot,start,stop,settings;
     private readonly WC.TextBlock shortcuts=NativeDialogControls.Text("");
     private readonly WC.TextBlock location;
+    private readonly Func<bool>? running;
     private bool busy;
     private long galleryRevision=-1;
-    internal NativeGameMediaDialog(RecentGame game,GameMediaController? shared=null):base(UiLanguage.Format($"截图与录像 · {game.Name}"),1060,760)
+    internal WpfGameMediaPane(IWin32Window owner,Action dismiss,RecentGame game,GameMediaController? shared=null,Func<bool>? running=null):base(owner,dismiss)
     {
-        this.game=game;ownsController=shared is null;controller=shared??new(()=>Task.FromResult(new[]{game}),_=>{});store=new(game.Id,gameName:game.Name);MinWidth=640;MinHeight=440;
+        this.game=game;this.running=running;ownsController=shared is null;controller=shared??new(()=>Task.FromResult(new[]{game}),_=>{});store=new(game.Id,gameName:game.Name);
         var header=NativeDialogControls.Text(game.Name,22,localize:false);header.FontWeight=W.FontWeights.SemiBold;
         screenshot=Button("保存截图","GameMediaScreenshot",()=>Run(CaptureAsync),true);
         start=Button("开始录像","GameMediaRecord",()=>Run(StartAsync));
@@ -33,24 +43,46 @@ internal sealed class NativeGameMediaDialog : NativeDialogWindow
         {var choice=new WC.MenuItem();WpfUiLanguage.Property(choice,WC.HeaderedItemsControl.HeaderProperty,item.Item1);choice.Click+=async(_,_)=>await Run(()=>{Open(item.Item2);return Task.CompletedTask;});folders.Items.Add(choice);}
         folder.ContextMenu=folders;folder.Click+=(_,_)=>{folders.PlacementTarget=folder;folders.IsOpen=true;};
         var refresh=Button("刷新","GameMediaRefresh",()=>Run(()=>{RefreshGallery();return Task.CompletedTask;}));
-        settings=Button("快捷键设置","GameMediaSettings",()=>Run(()=>{using var dialog=new NativeGameMediaSettingsDialog(controller.Preferences,controller.SavePreferences);dialog.ShowDialog(this);return Task.CompletedTask;}));
+        var keyEditor = new WC.ContentControl { HorizontalContentAlignment = W.HorizontalAlignment.Stretch, Visibility = W.Visibility.Collapsed };
+        void HideKeys()
+        {
+            keyEditor.Content = null;
+            keyEditor.Visibility = W.Visibility.Collapsed;
+        }
+        settings=Button("快捷键设置","GameMediaSettings",()=>
+        {
+            if(keyEditor.Content is not null) HideKeys();
+            else
+            {
+                keyEditor.Content = new WpfMediaShortcutEditor(controller.Preferences, controller.SavePreferences, controller.CaptureShortcut, _=>HideKeys());
+                keyEditor.Visibility = W.Visibility.Visible;
+            }
+            return Task.CompletedTask;
+        });
+        Unloaded += (_,_)=>HideKeys();
         WA.AutomationProperties.SetAutomationId(status,"GameMediaStatus");
         var info=NativeDialogControls.Text("截图保存为 PNG。录像保存为 MP4，当前仅录制游戏窗口画面（无声音）。游戏最小化、退出或调整尺寸时，录像会停止并保存。");
         location=NativeDialogControls.Text("默认保存到软件 data 文件夹：截图在 screenshot，录像在 video，按游戏名称归档。",12);
         location.ToolTip=UiLanguage.Format($"截图：{store.ScreenshotDirectory}\n录像：{store.VideoDirectory}");WA.AutomationProperties.SetAutomationId(location,"GameMediaLocation");
         WA.AutomationProperties.SetAutomationId(shortcuts,"GameMediaShortcuts");
-        var top=NativeDialogControls.Column(header,NativeDialogControls.Row(screenshot,start,stop,folder,settings,refresh),info,shortcuts,status,count);
-        var body=new WC.Grid{Margin=new(22)};
+        var top=new WC.StackPanel();
+        if(owner is NativeGameMediaDialog)top.Children.Add(header);
+        top.Children.Add(WpfActionLayout.Row(screenshot,start,stop,folder,settings,refresh));
+        var more=new WC.Expander{Header=UiLanguage.Text("保存位置与快捷键"),Content=NativeDialogControls.Column(shortcuts,info,location)};
+        more.SetResourceReference(W.FrameworkElement.StyleProperty,"Fusion.DetailDisclosure");
+        top.Children.Add(keyEditor);top.Children.Add(more);top.Children.Add(status);top.Children.Add(count);
+        var body=new WC.Grid{Margin=owner is NativeGameMediaDialog?new(16):new(0)};
         body.RowDefinitions.Add(new(){Height=W.GridLength.Auto});body.RowDefinitions.Add(new(){Height=new(1,W.GridUnitType.Star)});body.RowDefinitions.Add(new(){Height=W.GridLength.Auto});
         body.Children.Add(top);
         var scroll=new WC.ScrollViewer{Content=gallery,VerticalScrollBarVisibility=WC.ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=WC.ScrollBarVisibility.Disabled};WC.Grid.SetRow(scroll,1);body.Children.Add(scroll);
-        WC.Grid.SetRow(location,2);body.Children.Add(location);Content=body;
-        Loaded+=(_,_)=>{RefreshGallery();UpdateButtons();controller.Changed+=ControllerChanged;};
+        Content=body;
+        controller.Changed+=ControllerChanged;
+        Loaded+=(_,_)=>{RefreshGallery();UpdateButtons();};
         UiLanguage.LanguageChanged+=LanguageChanged;
-        Closed+=(_,_)=>{UiLanguage.LanguageChanged-=LanguageChanged;controller.Changed-=ControllerChanged;if(ownsController)controller.Dispose();};
+        Released+=()=>{UiLanguage.LanguageChanged-=LanguageChanged;controller.Changed-=ControllerChanged;if(ownsController)controller.Dispose();};
         status.Text=controller.Status;
     }
-    private void LanguageChanged(object? sender,EventArgs e){Title=UiLanguage.Format($"截图与录像 · {game.Name}");location.ToolTip=UiLanguage.Format($"截图：{store.ScreenshotDirectory}\n录像：{store.VideoDirectory}");RefreshGallery();ControllerChanged();}
+    private void LanguageChanged(object? sender,EventArgs e){if(DialogOwner is NativeGameMediaDialog window)window.Title=UiLanguage.Format($"截图与录像 · {game.Name}");location.ToolTip=UiLanguage.Format($"截图：{store.ScreenshotDirectory}\n录像：{store.VideoDirectory}");RefreshGallery();ControllerChanged();}
     private void ControllerChanged()
     {
         if(IsDisposed)return;status.Text=controller.Status;UpdateButtons();
@@ -68,9 +100,9 @@ internal sealed class NativeGameMediaDialog : NativeDialogWindow
         catch(Exception ex){status.Text=UiOperationText.Error(ex);}
         finally{busy=false;if(!IsDisposed)UpdateButtons();}
     }
-    private void UpdateButtons()
+    internal void UpdateButtons()
     {
-        screenshot.IsEnabled=!busy&&!controller.Busy;start.IsEnabled=!busy&&!controller.Busy&&!controller.Recording;
+        screenshot.IsEnabled=!busy&&!controller.Busy&&(running?.Invoke()??true);start.IsEnabled=screenshot.IsEnabled&&!controller.Recording;
         stop.IsEnabled=!busy&&!controller.Busy&&controller.Recording;settings.IsEnabled=!busy;
         shortcuts.Text=controller.ShortcutStatus;
     }

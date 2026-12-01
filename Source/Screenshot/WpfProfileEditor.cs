@@ -22,10 +22,13 @@ internal sealed class WpfProfileEditor : IDisposable
     private readonly WC.StackPanel sourceDetails = new() { Visibility = W.Visibility.Collapsed };
     private readonly List<W.FrameworkElement> advancedRows = [];
     private readonly WC.Button sourceButton, testButton, returnButton, backButton;
+    private readonly WC.ComboBox fallback = Choice("RefusalFallback");
+    private readonly WC.TextBox fallbackModel;
     private bool syncing;
     internal WC.Border Defaults { get; }
     internal WC.Border Connection { get; }
     internal WC.StackPanel Footer { get; } = new();
+    internal WC.Button SaveButton { get; }
 
     internal WpfProfileEditor(IProfileEditorHost host)
     {
@@ -56,6 +59,18 @@ internal sealed class WpfProfileEditor : IDisposable
         var noCredentialHelp = Text(ApiConnectionPolicy.NoCredentialHelp); Identify(noCredentialHelp, "NoCredentialHelp");
         Row(body, "", noCredentialHelp);
         Row(body, "模型", Edit(nameof(state.Model), "ProfileModel"));
+        fallbackModel = Edit(nameof(state.RefusalModel), "RefusalModel");
+        var fallbackPanel = new WC.StackPanel();
+        fallbackPanel.Children.Add(fallback);
+        fallbackPanel.Children.Add(fallbackModel);
+        Row(body, "被拒绝时改用", fallbackPanel);
+        fallback.SelectionChanged += (_, _) =>
+        {
+            if (syncing || fallback.SelectedItem is not ChoiceItem choice) return;
+            state.RefusalProfileId = choice.Id.StartsWith("profile:",StringComparison.Ordinal) ? choice.Id[8..] : "";
+            state.RefusalModel = choice.Id == "model" ? (state.RefusalModel.Length==0 ? TranslationModelFallback.Default : state.RefusalModel) : "";
+            fallbackModel.Visibility = choice.Id == "model" ? W.Visibility.Visible : W.Visibility.Collapsed;
+        };
         Row(body, "首响应 / 总超时（秒）", Actions(
             Number("FirstByteTimeout", () => state.FirstTimeout, v => state.FirstTimeout = v, 10, 90),
             Number("RequestTimeout", () => state.RequestTimeout, v => state.RequestTimeout = v, 30, 180)));
@@ -78,7 +93,10 @@ internal sealed class WpfProfileEditor : IDisposable
         testButton = Button("测试连接", "TestProfile", async () => await host.NativeTestProfileAsync());
         returnButton = Button(state.ReturnLabel, "ReturnProfile", () => host.NativeReturnFromProfile(true));
         backButton = Button("返回", "BackProfile", () => host.NativeReturnFromProfile(false));
-        Row(Footer, "", Actions(testButton, Button("保存 API 方案", "SaveProfile", () => host.NativeSaveProfile(), true), returnButton, backButton));
+        SaveButton = Button("保存 API 方案", "SaveProfile", () => host.NativeSaveProfile(), true);
+        SaveButton.ToolTip = "Ctrl+S";
+        W.Automation.AutomationProperties.SetAcceleratorKey(SaveButton, "Ctrl+S");
+        Row(Footer, "", Actions(testButton, SaveButton, returnButton, backButton));
         Identify(testStatus, "ProfileTestStatus"); Identify(saveStatus, "ProfileSaveStatus");
         Row(Footer, "", testStatus); Row(Footer, "", saveStatus); body.Children.Add(Footer);
         Row(body, "", Text("API 方案保存接口、密钥、模型、超时和高级参数。语言与提示请切换到“翻译内容”。"));
@@ -125,6 +143,11 @@ internal sealed class WpfProfileEditor : IDisposable
         bool previous = syncing; syncing = true;
         try
         {
+            var options = new List<ChoiceItem> { new("",UiLanguage.Text("不切换")), new("model",UiLanguage.Text("同一连接的其他模型")) };
+            options.AddRange(state.EditorChoices.Where(p=>p.Id!=state.EditingId && !p.Unsaved).Select(p=>new ChoiceItem("profile:"+p.Id,p.Name)));
+            if(!fallback.Items.Cast<ChoiceItem>().SequenceEqual(options))fallback.ItemsSource=options;
+            fallback.SelectedValue=state.RefusalProfileId.Length>0 ? "profile:"+state.RefusalProfileId : state.RefusalModel.Length>0?"model":"";
+            fallbackModel.Visibility = Equals(fallback.SelectedValue,"model") ? W.Visibility.Visible : W.Visibility.Collapsed;
             Fill(common, state.CommonChoices, state.CommonId); Fill(editing, state.EditorChoices, state.EditingId);
         }
         finally { syncing = previous; }
@@ -217,7 +240,7 @@ internal sealed class WpfProfileEditor : IDisposable
         {
             if (box.IsDropDownOpen) return;
             for (var p = System.Windows.Media.VisualTreeHelper.GetParent(box); p is not null; p = System.Windows.Media.VisualTreeHelper.GetParent(p))
-                if (p is WC.ScrollViewer scroll) { scroll.ScrollToVerticalOffset(scroll.VerticalOffset - e.Delta); break; }
+                if (p is WC.ScrollViewer scroll) { WpfScrollRouting.Scroll(scroll,e.Delta); break; }
             e.Handled = true;
         };
         return box;
@@ -242,7 +265,7 @@ internal sealed class WpfProfileEditor : IDisposable
         // explicitly, as the other native menus do.
         menu.Resources.MergedDictionaries.Add(WpfThemeResources.Create()); WpfThemeResources.Apply(menu.Resources);
         menu.FontFamily = button.FontFamily; menu.FontSize = button.FontSize;
-        foreach (var (text, run) in actions) { var item = new WC.MenuItem { Header = UiLanguage.Text(text) }; item.Click += (_, _) => run(); menu.Items.Add(item); }
+        foreach (var (text, run) in actions) { var item = WpfUiLanguage.MenuItem(text); item.Click += (_, _) => run(); menu.Items.Add(item); }
         button.ContextMenu = menu; menu.IsOpen = true;
     }
     private static void Identify(W.DependencyObject element, string id) => W.Automation.AutomationProperties.SetAutomationId(element, id);

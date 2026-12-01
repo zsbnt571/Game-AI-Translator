@@ -11,7 +11,8 @@ internal static class NativeTextReader
   var info=new FileInfo(file);
   if(!info.Exists||info.Length is <4096 or >536870912)yield break;
   byte[] data=File.ReadAllBytes(file);
-  foreach(var row in Scan(data))yield return row;
+  string hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+  foreach(var row in Scan(data))yield return row with{origins=(row.origins??[]).Select(o=>o with{file=Path.GetFileName(file),hash=hash}).ToArray()};
  }
  internal static IReadOnlyList<CatalogText> Scan(byte[] data)
  {
@@ -44,7 +45,7 @@ internal static class NativeTextReader
    string? key=Literal(at),ns=Literal(at+7),source=Literal(at+14);
    if(key is null||key.Length is <1 or >256||ns is null||ns.Length>512||source is null
     ||key.Any(char.IsControl)||ns.Any(char.IsControl)||!UnrealTextReader.Accept(source))continue;
-   candidates.Add((new(ns,key,source,"en",new(),CatalogText.NativeLocalizedCandidate),target));
+   candidates.Add((new(ns,key,source,"en",new(),CatalogText.NativeLocalizedCandidate,[new("","byte:"+at,"native-candidate","")]),target));
    at=ret+len+4;
    string? Literal(int op){
     long rva=(long)s.Rva+op-s.Raw+7+I32(op+3);

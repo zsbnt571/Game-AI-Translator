@@ -19,9 +19,10 @@ internal static class RpgTranslationText
         if(string.IsNullOrWhiteSpace(text)||text.Length>12000||text.Contains('\0')||text.Contains("⟦RPG"))return false;
         string[] CodesOf(string value)=>syntax switch
         {
-            EmbeddedTextSyntax.Renpy=>RenpyTranslationText.Protect(value).Codes,
+            EmbeddedTextSyntax.Renpy=>RenpyTranslationText.Protect(value,groupArguments:true).Codes,
             EmbeddedTextSyntax.Wolf=>WolfTranslationText.Protect(value).Codes,
             EmbeddedTextSyntax.Generic=>EmbeddedTranslationText.Protect(value).Codes,
+            EmbeddedTextSyntax.Resource=>EmbeddedTranslationText.Protect(value,resource:true).Codes,
             EmbeddedTextSyntax.Yukar=>EmbeddedTranslationText.Protect(value,yukar:true).Codes,
             _=>Protect(value).Codes
         };
@@ -29,9 +30,10 @@ internal static class RpgTranslationText
         if(!originalCodes.OrderBy(x=>x,StringComparer.Ordinal).SequenceEqual(translatedCodes.OrderBy(x=>x,StringComparer.Ordinal),StringComparer.Ordinal))return false;
         bool Variable(string code)=>syntax switch
         {
-            EmbeddedTextSyntax.Renpy=>code.StartsWith('[')&&!code.StartsWith("[[",StringComparison.Ordinal),
+            EmbeddedTextSyntax.Renpy=>RenpyTranslationText.Variable(code),
             EmbeddedTextSyntax.Wolf=>WolfTranslationText.Variable(code),
-            EmbeddedTextSyntax.Generic or EmbeddedTextSyntax.Yukar=>Regex.IsMatch(code,@"^\{(?:[A-Za-z_][A-Za-z_0-9]*|\d+)(?:[, :][^{}]*)?\}$")
+            EmbeddedTextSyntax.Generic or EmbeddedTextSyntax.Yukar or EmbeddedTextSyntax.Resource=>Regex.IsMatch(code,@"^\{(?:[A-Za-z_][A-Za-z_0-9]*|\d+)(?:[, :][^{}]*)?\}$")
+                ||syntax==EmbeddedTextSyntax.Resource&&Regex.IsMatch(code,@"^(?:![A-Z][A-Z_0-9:]{0,63}!|%[A-Za-z][0-9]+)$")
                 ||Fusion.UnityEmbedded.DisplayTemplateTokens.IsSquareVariable(code)
                 ||Regex.IsMatch(code,@"^%\([A-Za-z_][A-Za-z_0-9]*\)"),
             _=>Regex.IsMatch(code,@"^(?:\\|\x1b)[VN]\[\d+\]$",RegexOptions.IgnoreCase)
@@ -42,11 +44,13 @@ internal static class RpgTranslationText
     }
     internal static bool HasTranslatableText(string value,EmbeddedTextSyntax syntax)
     {
+        if(GameResourcePath.IsFile(value)||GameResourcePath.IsProgram(value))return false;
         var protectedText=syntax switch
         {
             EmbeddedTextSyntax.Renpy=>RenpyTranslationText.Protect(value).Text,
             EmbeddedTextSyntax.Wolf=>WolfTranslationText.Protect(value).Text,
             EmbeddedTextSyntax.Generic=>EmbeddedTranslationText.Protect(value).Text,
+            EmbeddedTextSyntax.Resource=>EmbeddedTranslationText.Protect(value,resource:true).Text,
             EmbeddedTextSyntax.Yukar=>EmbeddedTranslationText.Protect(value,yukar:true).Text,
             _=>Protect(value).Text
         };
@@ -56,10 +60,10 @@ internal static class RpgTranslationText
     // Chinese words need no separating spaces. Unicode word boundaries treated
     // "BGM音量" as missing BGM, invalidating an otherwise reusable cached pair.
     // ASCII boundaries still avoid matching inside identifiers such as MAX_HP.
-    private static readonly Regex Codes=new(@"</?[A-Za-z][^>\r\n]{0,160}>|(?:\\|\x1b)(?:(?i:RESETSHAKE|SHAKE|WAVE|SLIDE|CIRCLE)(?:<[^>\r\n]{0,160}>)?|[A-Za-z]+(?:\[[^\]\r\n]*\])?|[.!|><^{}$\\])|(?<![A-Za-z0-9_])(?:BGM|BGS|ME|SE|HP|MP|TP|ATK|DEF|MAT|MDF|EXP|LV|FPS)(?![A-Za-z0-9_])",RegexOptions.Compiled);
+    private static readonly Regex Codes=new(@"</?[A-Za-z][^>\r\n]{0,160}>|(?:\\|\x1b)(?:(?i:N(?:T|D)?(?:C|R|[1-5])?)<[^<>\r\n]{1,200}>|(?i:NAME)\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\]){1,200}\]|(?i:RESETSHAKE|SHAKE|WAVE|SLIDE|CIRCLE)(?:<[^>\r\n]{0,160}>)?|[A-Za-z]+(?:\[[^\]\r\n]*\])?|[.!|><^{}$\\])|(?<![A-Za-z0-9_])(?:BGM|BGS|ME|SE|HP|MP|TP|ATK|DEF|MAT|MDF|EXP|LV|FPS)(?![A-Za-z0-9_])",RegexOptions.Compiled);
     internal static (string Text,string[] Codes) Protect(string value)
     {
-        var codes=new List<string>();var text=Codes.Replace(value,m=>{var token="⟦RPG"+codes.Count+"⟧";codes.Add(m.Value);return token;});return(text,codes.ToArray());
+        var codes=new List<string>();var text=Codes.Replace(value,m=>{var token="⟦RPG"+codes.Count+"⟧";int n=RgssMessageEscapes.Length(m,value);codes.Add(m.Value[..n]);return token+m.Value[n..];});return(text,codes.ToArray());
     }
     internal static string Restore(string value,string[] codes)
     {

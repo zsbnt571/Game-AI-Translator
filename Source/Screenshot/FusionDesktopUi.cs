@@ -32,8 +32,9 @@ public sealed partial class MainForm
     }
     private void ApplyDesktopAppearance(ApiSettings settings)
     {
+        WpfWheelMotion.Enabled = settings.SmoothScrolling;
         // No credentials or translation parameters participate in this UI identity.
-        var identity=JsonSerializer.Serialize(new{settings.InterfaceLanguage,settings.ThemeMode,settings.IconColorMode,settings.IconSize,settings.CustomThemeMainBackground,
+        var identity=JsonSerializer.Serialize(new{settings.InterfaceLanguage,settings.ThemeMode,Palette=AppearanceThemeProfiles.ResolveActive(settings),settings.IconColorMode,settings.IconSize,settings.CustomThemeMainBackground,
             settings.CustomThemeSecondaryBackground,settings.CustomThemeText,settings.CustomThemeSecondaryText,
             settings.CustomThemeAccent,settings.CustomThemeBorder,settings.UiFontMode,settings.UiFontFamily,settings.UiFontSize});
         if(identity==_desktopAppearance)return;

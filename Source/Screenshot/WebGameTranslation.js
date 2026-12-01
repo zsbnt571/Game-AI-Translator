@@ -6,6 +6,8 @@
     const customFont=typeof createFusionGameFontPolicy==='function'?createFusionGameFontPolicy(g,startup,()=>refresh()):null;
     const prefixes=new Map();let prefixRecovered=0,layoutFits=0;
     const rpg=typeof createFusionRpgTranslation==='function';
+    const gallery=rpg&&typeof createFusionRpgGallery==="function"?createFusionRpgGallery(g):null;
+    const compact = rpg && typeof createFusionRpgDataModel === "function" ? createFusionRpgDataModel(g, null, createFusionRpgPlayerMovement(g)) : null;
     if(rpg)bridge=createFusionRpgTranslation(g);
     const novel=!rpg&&typeof createFusionNovelTranslation==='function'&&typeof g.__fusionNovelEngine==='string';
     if(novel)bridge=createFusionNovelTranslation(g,g.__fusionNovelEngine);
@@ -160,7 +162,24 @@
             if(!customFont||!customFont.configure)throw Error('Font switching unavailable');
             return customFont.configure(q).then(receipt=>Object.assign(receipt,{enabled,writebackPending:enabled||customFont.independent(),restorePending:(enabled||customFont.independent())&&q.mode==='default'}));
         }
-        if(q.op==='gameSpeed'||q.op&&/^speed(?:Enable|Disable|Status)$/.test(q.op)){if(!speed)throw Error('此游戏没有可用的引擎倍率连接。');return speed.command(q);}
+        if(gallery && (q.op==='galleryStatus'||q.op==='gallerySet')) return gallery.command(q);
+        if (compact && q.op === 'compactSnapshot') {
+            if (!['gold','items','movement'].includes(q.scope)) throw Error('无效的小窗分类。');
+            return compact.command({op:'snapshot',scope:q.scope,offset:q.offset,query:q.query,limit:50});
+        }
+        if (compact && q.op === 'compactSet') {
+            if (typeof q.key !== 'string' || !/^(?:gold|option:move|item:[1-9][0-9]{0,8})$/.test(q.key)) throw Error('无效的小窗项目。');
+            return compact.command({op:'set',key:q.key,value:q.value,generation:q.generation});
+        }
+        if (compact && q.op === 'compactUndo') return compact.command({op:'undo',generation:q.generation});
+        if (q.op === 'speedDisable' || q.id < 0) {
+            if (gallery) gallery.reset();
+            if (compact) compact.disable();
+        }
+        if(q.op==='gameSpeed'||q.op&&/^speed(?:Enable|Disable|Status)$/.test(q.op)){if(!speed)throw Error('此游戏没有可用的引擎倍率连接。');
+            const result=speed.command(q);
+            if(compact && q.op==='speedEnable' && result.enabled && !result.error) compact.command({op:'enable'});
+            return result;}
         if(q.op&&q.op.startsWith('state')){if(!state)throw Error('Game state adapter unavailable');return state.command(q);}
         if(q.op&&q.op.startsWith('data')){if(!data)throw Error('Game data adapter unavailable');return data.command(q);}
         if(q.id<0){
@@ -211,8 +230,14 @@
                 }
                 reply={id:q.id,ok:true,result};
             }catch(e){reply={id:q.id,ok:false,error:String(e.message||e).slice(0,256)};}
-            if(q.id<0){clearInterval(timer);return;}transport.reply(JSON.stringify(reply));
+            if(q.id<0){clearInterval(timer);return;}if(!q.restoreIntent)transport.reply(JSON.stringify(reply));
         }catch(_){}
     }
     const timer=setInterval(tick,50);tick();
+    if(g.document)g.document.addEventListener('visibilitychange',()=>{if(!g.document.hidden)tick();});
+    if(typeof g.requestAnimationFrame==='function'){
+        let previous=0;
+        function resumed(now){if(previous&&now-previous>50)tick();previous=now;g.requestAnimationFrame(resumed);}
+        g.requestAnimationFrame(resumed);
+    }
 })(typeof window==='object'?window:self);

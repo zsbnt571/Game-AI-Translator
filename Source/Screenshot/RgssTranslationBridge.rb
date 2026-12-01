@@ -248,6 +248,23 @@ module FusionRgss157
   rescue StandardError
     false
   end
+  # The game uses this persisted index to select its message file.
+  # Without an index and a matching entry there is no declared runtime language.
+  def self.active_text_language
+    return '' unless defined?(::Settings::LANGUAGES) && defined?($PokemonSystem) && $PokemonSystem && $PokemonSystem.respond_to?(:language)
+    langs=::Settings::LANGUAGES
+    index=$PokemonSystem.language
+    return '' unless langs.is_a?(Array) && index.is_a?(Integer) && index>=0 && index<langs.size
+    entry=langs[index]
+    return '' unless entry.is_a?(Array) && entry.size>=2
+    code=entry[1]
+    return code if code.is_a?(String) && code =~ /\A[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*\z/i
+    label=entry[0]
+    label.is_a?(String) && label.size<=50 ? label : ''
+  rescue StandardError
+    ''
+  end
+
   def self.role_poll(q)
     accepted=[]
     @role_bindings.delete_if { |id,binding| !role_live(binding) }
@@ -465,7 +482,55 @@ module FusionRgss157
     return paragraph(direct) if direct
     entry=@formatted_alias[source]; entry ? entry[1] : nil
   end
+  # Some RGSS message windows expand player names and line breaks before asking
+  # the renderer to lay out glyphs. Apply an exact cached message at that boundary.
+  def self.with_native_message(window,source)
+    target=@enabled && !@stopped && source.is_a?(String) ? @cache[source] : nil
+    return yield(source) unless source.is_a?(String) && source.include?("\\n")
+    capture(source) if @enabled && !target
+    return yield(source) unless target.is_a?(String)
+    tokens=/\\(?:pn|[bnr])|[\r\n]/i
+    return yield(source) if [source,target].any? { |s| s.gsub(tokens,'') =~ /[\\<>\x00-\x1f]/ }
+    return yield(source) unless source.scan(tokens)==target.scan(tokens)
+    previous=@native_message_window
+    begin
+      @native_message_window=window
+      yield(target.dup)
+    ensure
+      @native_message_window=previous
+    end
+  end
   def self.bind_formatted(args,chars)
+    if @native_message_window && @native_message_window.respond_to?(:contents) && @native_message_window.contents.equal?(args[0])
+      return chars
+    end
+    raw=args[5]
+    return chars unless raw.is_a?(String) && raw.size<=24000 && chars.is_a?(Array) && chars.size<=6000
+    if raw.include?("\n")
+      # The engine inserts newline glyphs for both fixed breaks and soft wraps.
+      # Match each fixed break to the consumed source text, so a name, menu item
+      # or speaker line can never borrow glyph positions from the next source row.
+      parts=raw.split(/\r?\n/,-1)
+      plain=parts.map { |part| part.strip.empty? ? '' : paragraph(part) }
+      if plain.all? && chars.all? { |ch| ch.is_a?(Array) && ch[0].is_a?(String) }
+        groups=[[]]; seen=''; index=0
+        chars.each do |ch|
+          if ch[0]=="\n" && index+1<parts.size && seen==plain[index].gsub(/\s/,'')
+            groups << []; index+=1; seen=''; next
+          end
+          groups[-1] << ch
+          seen << ch[0].gsub(/\s/,'')
+        end
+        if groups.size==parts.size && seen==plain[-1].gsub(/\s/,'')
+          groups.each_with_index do |group,n|
+            next if group.empty?
+            fragment=args.dup; fragment[5]=parts[n]
+            bind_formatted(fragment,group)
+          end
+        end
+      end
+      return chars
+    end
     source=paragraph(args[5]); return chars unless source && source.size<=12000
     return chars unless chars.is_a?(Array) && chars.size>1 && chars.size<=6000 && args[3].is_a?(Numeric) && args[3]>0
     # This is a display-helper contract, not a game-name exception. Preserve
@@ -902,6 +967,17 @@ module FusionRgss157
   def self.hooks
     formatted=Object.private_method_defined?(:getFormattedText) || Object.method_defined?(:getFormattedText)
     drawing=Object.private_method_defined?(:drawSingleFormattedChar) || Object.method_defined?(:drawSingleFormattedChar)
+    if formatted && drawing && Object.private_method_defined?(:pbMessageDisplay) && !Object.private_method_defined?(:fusion_native_message_display)
+      Object.class_eval do
+        alias_method :fusion_native_message_display,:pbMessageDisplay
+        def pbMessageDisplay(window,message,*args,&block)
+          FusionRgss157.with_native_message(window,message) do |display|
+            fusion_native_message_display(window,display,*args,&block)
+          end
+        end
+        private :fusion_native_message_display,:pbMessageDisplay
+      end
+    end
     if formatted && drawing && !Object.private_method_defined?(:fusion162_get_formatted_text)
       Object.class_eval do
         alias_method :fusion162_get_formatted_text,:getFormattedText
@@ -939,10 +1015,10 @@ module FusionRgss157
       end
     end
   end
-  def self.refresh
+  def self.refresh(before_frame=false)
     deadline=Time.now+0.004
     remaining=@dirty.size
-    until @dirty.empty? || remaining<=0 || Time.now>deadline
+    until @dirty.empty? || remaining<=0 || (!before_frame && Time.now>deadline)
       remaining-=1
       id=@dirty.shift; state=@owners[id]; next unless state
       if state[0].disposed? then release(state[0]); next; end
@@ -960,12 +1036,12 @@ module FusionRgss157
   end
   def self.dispatch(q)
     result={'epoch'=>@epoch}; ok=true
+    if @waiting_for_disable && ['translationPrepare','translationEnable','translationApply'].include?(q['op'])
+      return {'id'=>q['id'],'secret'=>@secret,'ok'=>true,'result'=>{'epoch'=>@epoch,'stale'=>true,'enabled'=>false}}
+    end
+    @waiting_for_disable=false if q['op']=='translationDisable'
     case q['op']
     when 'fontPreferences'
-      if q.has_key?('_font_queued_at')
-        now=Time.now; queued=q['_font_queued_at']
-        raise 'Font request expired before the game resumed.' if now<queued || now-queued>5
-      end
       mode=q['mode']; raise 'Invalid font mode' unless ['default','custom'].include?(mode)
       selected=mode=='custom' ? q['family'].to_s : @default_font_name
       if mode=='custom'
@@ -993,7 +1069,7 @@ module FusionRgss157
         end
       end
       texts=@seen.keys[0,128]; texts.each { |t| @seen.delete(t) }
-      result={'epoch'=>@epoch,'enabled'=>@enabled,'texts'=>texts,'ahead'=>[],'writebacksConfirmed'=>@draws,'fontBlockedBindings'=>@font_blocked,'writebackPending'=>@dirty.size,'runtimeWarning'=>@failure || (@limited>0 ? 'Some drawing surfaces exceeded the refresh limit; original text is retained.' : '')}
+      result={'epoch'=>@epoch,'enabled'=>@enabled,'activeTextLanguage'=>active_text_language,'texts'=>texts,'ahead'=>[],'writebacksConfirmed'=>@draws,'fontBlockedBindings'=>@font_blocked,'writebackPending'=>@dirty.size,'runtimeWarning'=>@failure || (@limited>0 ? 'Some drawing surfaces exceeded the refresh limit; original text is retained.' : '')}
       result.update(roles)
     when 'translationApply'
       stored=0
@@ -1014,6 +1090,14 @@ module FusionRgss157
   def self.tick
     return if @stopped
     Thread.pass
+    restore_before_frame=false
+    if @files.file?('restore-intent.json')
+      intent=read('restore-intent.json',2048)
+      if intent && intent['secret']==@secret && intent['token'].is_a?(String) && intent['token']!=@last_restore_token
+        @last_restore_token=intent['token']; @waiting_for_disable=true; restore_before_frame=true
+        role_reset(false); @enabled=false; @epoch+=1; @cache={}; @formatted_alias={}; @invalidate_all=true
+      end
+    end
     q=nil; responded=false; sync { q=@pending }
     if q
       if q['op']=='stop'
@@ -1040,7 +1124,7 @@ module FusionRgss157
         @settling.delete(id); @dirty << id unless @dirty.include?(id)
       end
     end
-    refresh
+    refresh(restore_before_frame)
     if @closing && @dirty.empty?
       @owners.values.dup.each { |state| release(state[0]) }; @stopped=true
     end
@@ -1107,7 +1191,7 @@ module FusionRgss157
             if ['speedEnable','speedDisable','gameSpeed','fontPreferences'].include?(q['op'])
               # Graphics APIs must run on the render thread, including capability
               # probes and readback. Never acknowledge a merely queued change.
-              q[q['op']=='fontPreferences' ? '_font_queued_at' : '_speed_queued_at']=Time.now
+              q['_speed_queued_at']=Time.now unless q['op']=='fontPreferences'
               sync { @pending=q }
             else
               response=dispatch(q); sync { @reply=response }

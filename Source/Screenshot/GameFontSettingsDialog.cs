@@ -8,6 +8,7 @@ internal sealed class GameFontSettingsDialog : NativeDialogWindow
     private readonly Func<CancellationToken, Task<string>>? apply;
     private readonly CancellationTokenSource applyLifetime = new();
     private bool applying, refreshingSelection;
+    private readonly Dictionary<string,string> bundledFonts;
     private readonly WC.ComboBox mode, family;
     private readonly WC.TextBox path = NativeDialogControls.Input();
     private readonly WC.TextBox previewText = NativeDialogControls.Input();
@@ -28,10 +29,11 @@ internal sealed class GameFontSettingsDialog : NativeDialogWindow
         body.Children.Add(NativeDialogControls.Text("默认保持当前贴合游戏原版的字体适配；只有选择自定义才会替换。"));
         mode = NativeDialogControls.Choice(new[] { GameFontSettings.DefaultLabel, "自定义字体" }, current.Custom ? 1 : 0);
         NativeAppearanceDialog.Add(body, "字体方式", mode);
-        var names = GameFontSettings.Families();
+        bundledFonts = GameFontSettings.SystemFamilyOnly(game) ? GameFontSettings.BundledFamilies(game.ExePath) : new();
+        var names = GameFontSettings.Families().Concat(bundledFonts.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
         family = NativeDialogControls.Choice(names, Math.Max(0, Array.FindIndex(names, n => n.Equals(current.Family, StringComparison.OrdinalIgnoreCase))));
         family.ItemTemplate = null;
-        NativeAppearanceDialog.Add(body, "已安装字体", family);
+        NativeAppearanceDialog.Add(body, bundledFonts.Count > 0 ? "系统及游戏字体" : "已安装字体", family);
         path.Text = current.Path; path.IsReadOnly = true;
         var choose = NativeDialogControls.Button("选择字体文件", ChooseFile);
         var fileRow = NativeDialogControls.Column(path, choose);
@@ -91,11 +93,12 @@ internal sealed class GameFontSettingsDialog : NativeDialogWindow
     }
     private void Preview(string name)
     {
-        if (!GameFontSettings.SystemFamilyOnly(game))
+        string? previewPath = GameFontSettings.SystemFamilyOnly(game) ? bundledFonts.GetValueOrDefault(name) : path.Text;
+        if (previewPath is not null)
         {
-            if (!File.Exists(path.Text)) throw new IOException("自定义字体文件缺失或已改变，请重新选择或恢复默认。");
-            var info = GameFontSettings.Inspect(path.Text, previewText.Text); name = info.Family; notice.Text = info.Coverage;
-            sample.FontFamily = new System.Windows.Media.FontFamily(new Uri(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path.Text))! + System.IO.Path.DirectorySeparatorChar), "./" + Uri.EscapeDataString(System.IO.Path.GetFileName(path.Text)) + "#" + name);
+            if (!File.Exists(previewPath)) throw new IOException("自定义字体文件缺失或已改变，请重新选择或恢复默认。");
+            var info = GameFontSettings.Inspect(previewPath, previewText.Text); name = info.Family; notice.Text = info.Coverage;
+            sample.FontFamily = new System.Windows.Media.FontFamily(new Uri(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(previewPath))! + System.IO.Path.DirectorySeparatorChar), "./" + Uri.EscapeDataString(System.IO.Path.GetFileName(previewPath)) + "#" + name);
         }
         else
         {

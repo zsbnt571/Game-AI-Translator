@@ -33,7 +33,7 @@ internal static class WolfTextCatalog
         r.Int();r.Int();r.Skip(checked(r.Count(1000000)*2));r.Int();r.Int();r.Skip(r.Remaining);
         return fields.ToArray();
     }
-    internal static TextField[] Read(byte[] bytes,bool map,Action check,Action<MapStructure>? observeMap=null)
+    internal static TextField[] Read(byte[] bytes,bool map,Action check,Action<MapStructure>? observeMap=null,Action<IReadOnlyList<MapCommand>>? observeCommon=null)
     {
         if(bytes.Length>32*1024*1024)throw new InvalidDataException("WOLF 文件超过读取限制。");
         static uint U32(byte[] b,int p)=>p>=0&&p<=b.Length-4?BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(p,4)):throw new InvalidDataException("WOLF 文件截断。");
@@ -83,7 +83,7 @@ internal static class WolfTextCatalog
             int count=r.Count(50000);
             for(int i=0;i<count;i++)
             {
-                r.Expect(0x8e);int id=r.Int();r.Skip(11);r.String();Commands($"common:{id}");r.String();r.String();r.Expect(0x8f);
+                r.Expect(0x8e);int id=r.Int();r.Skip(11);r.String();var commands=observeCommon is null?null:new List<MapCommand>();Commands($"common:{id}",commands);if(commands is not null)observeCommon!(commands);r.String();r.String();r.Expect(0x8f);
                 Strings();r.Skip(r.Count());int groups=r.Count(4096);for(int g=0;g<groups;g++)Strings();
                 groups=r.Count(4096);for(int g=0;g<groups;g++)r.Skip(checked(r.Count()*4));
                 r.Skip(29);for(int j=0;j<100;j++)r.String();r.Expect(0x91);r.String();byte end=r.Byte();

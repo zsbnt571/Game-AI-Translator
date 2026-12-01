@@ -21,15 +21,21 @@ internal static class WpfActionLayout
 
     internal static WC.WrapPanel Row(params W.FrameworkElement[] children)
     {
-        var row = new WC.WrapPanel { VerticalAlignment = W.VerticalAlignment.Center };
-        foreach (var child in children)
-        {
-            CenterRowItem(child);
-            // Nested action groups already own the gaps between their children.
-            child.Margin = child is WC.WrapPanel ? new(0) : new(0, 0, Gap, 4);
-            row.Children.Add(child);
-        }
+        var row = new ActionRow { VerticalAlignment = W.VerticalAlignment.Center };
+        foreach (var child in children)row.Children.Add(child);
         return row;
+    }
+
+    private sealed class ActionRow : WC.WrapPanel
+    {
+        protected override void OnVisualChildrenChanged(W.DependencyObject added, W.DependencyObject removed)
+        {
+            base.OnVisualChildrenChanged(added,removed);
+            if(added is not W.FrameworkElement item)return;
+            CenterRowItem(item);
+            if(item is WC.Button action)action.Height=ControlHeight;
+            item.Margin=item is WC.WrapPanel ? new(0) : new(0,0,Gap,4);
+        }
     }
 
     internal static WC.Grid AlignedRow(params W.FrameworkElement[] children)

@@ -20,6 +20,21 @@ public sealed class OcrService
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
+    // A single local pass preserves individual on-screen lines for comparing a captured frame.
+    internal async Task<string[]> ReadFrameLinesAsync(Bitmap frame, string preferredLanguage, CancellationToken token)
+    {
+        var output = await RunHelperAsync(["--languages"], token);
+        var available = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string prefix = preferredLanguage.Split('-')[0];
+        string? language = available.FirstOrDefault(l => l.Equals(preferredLanguage, StringComparison.OrdinalIgnoreCase))
+            ?? available.FirstOrDefault(l => l.Split('-')[0].Equals(prefix, StringComparison.OrdinalIgnoreCase));
+        if (language is null) throw new InvalidOperationException(UiLanguage.Text("此识别语言尚未安装，可直接查看截图核对。"));
+        float scale = Math.Min(1F, 4000F / Math.Max(frame.Width, frame.Height));
+        using var reduced = scale < 1 ? Resize(frame, scale) : null;
+        var document = await RecognizeCandidateAsync(new("游戏画面", reduced ?? frame, scale), language, token);
+        return document.Regions.Select(line => line.Text).Where(line => !string.IsNullOrWhiteSpace(line)).ToArray();
+    }
+
     public async Task<OcrDocument> RecognizeAsync(
         Bitmap original, string mode, CancellationToken cancellationToken = default,
         CleanupStrength cleanupStrength = CleanupStrength.Normal)

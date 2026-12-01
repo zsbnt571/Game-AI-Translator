@@ -141,7 +141,7 @@ public static class ApiSettingsSnapshot
 {
     public static ApiSettings Copy(ApiSettings s) => new()
     {
-        SettingsSchemaVersion = s.SettingsSchemaVersion, TypographyConfigVersion=s.TypographyConfigVersion, ApiUrl = s.ApiUrl, ApiKey = s.ApiKey, AllowEmptyApiKey=s.AllowEmptyApiKey, Model = s.Model,
+        SettingsSchemaVersion = s.SettingsSchemaVersion, TypographyConfigVersion=s.TypographyConfigVersion, ApiUrl = s.ApiUrl, ApiKey = s.ApiKey, AllowEmptyApiKey=s.AllowEmptyApiKey, Model = s.Model, RefusalModel = s.RefusalModel, RefusalProfileId = s.RefusalProfileId,
         TargetLanguage = s.TargetLanguage, OcrLanguage = s.OcrLanguage, AdvancedApiParameters = s.AdvancedApiParameters,
         CharacterGenderEnhancementEnabled=s.CharacterGenderEnhancementEnabled, CharacterGenderEnhancementEpoch=s.CharacterGenderEnhancementEpoch,
         FirstByteTimeoutSeconds = s.FirstByteTimeoutSeconds, RequestTimeoutSeconds = s.RequestTimeoutSeconds,
@@ -157,10 +157,10 @@ public static class ApiSettingsSnapshot
         ProviderDisplayName = s.ProviderDisplayName, TranslationStyle = s.TranslationStyle,
         PromptPresetId=s.PromptPresetId,PromptPresetText=s.PromptPresetText,GlossaryPackIds=[..s.GlossaryPackIds],LibraryPacks=s.LibraryPacks,
         CustomTranslationPrompt = s.CustomTranslationPrompt, RequestKind = s.RequestKind, CatalogLanguageHint=s.CatalogLanguageHint, PreserveIdentifiers = s.PreserveIdentifiers,
-        RequestTerms=s.RequestTerms is null?null:new System.Collections.ObjectModel.ReadOnlyDictionary<string,string>(s.RequestTerms.ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal)),RequestTermsGuidance=s.RequestTermsGuidance,
+        PersonReview=s.PersonReview,RequestTerms=s.RequestTerms,RequestNames=s.RequestNames,NameTitleSources=s.NameTitleSources,RequestTermsGuidance=s.RequestTermsGuidance,
         PreserveNumbers = s.PreserveNumbers, PreserveVariables = s.PreserveVariables,
         TranslationMode = s.TranslationMode, TranslationPromptProfile = s.TranslationPromptProfile,
-        TranslationPromptVersion = s.TranslationPromptVersion, GlossaryVersion = s.GlossaryVersion,
+        TranslationPromptVersion = s.TranslationPromptVersion, GlossaryVersion = s.GlossaryVersion, TranslationEditionId=s.TranslationEditionId, TranslationStorageKey=s.TranslationStorageKey, TextProfileName=s.TextProfileName, TextProfileId=s.TextProfileId,
         PreviewDefaultImage = s.PreviewDefaultImage, PreviewDefaultText = s.PreviewDefaultText,PreviewTextPanelVisible=s.PreviewTextPanelVisible,
         TranslationTextSource = s.TranslationTextSource, RememberLastPreviewSelection = s.RememberLastPreviewSelection,
         PreviewChromeMode=s.PreviewChromeMode,PreviewAlwaysOnTop=s.PreviewAlwaysOnTop,
@@ -172,7 +172,7 @@ public static class ApiSettingsSnapshot
         PreviewWindowWidth = s.PreviewWindowWidth, PreviewWindowHeight = s.PreviewWindowHeight,
         PreviewWindowMaximized = s.PreviewWindowMaximized,
         HasLastUserPreviewBounds=s.HasLastUserPreviewBounds,LastUserPreviewX=s.LastUserPreviewX,LastUserPreviewY=s.LastUserPreviewY,LastUserPreviewWidth=s.LastUserPreviewWidth,LastUserPreviewHeight=s.LastUserPreviewHeight,LastUserPreviewMaximized=s.LastUserPreviewMaximized,
-        InterfaceLanguage=s.InterfaceLanguage,ThemeMode=s.ThemeMode,IconColorMode=s.IconColorMode,IconSize=s.IconSize,CustomThemeMainBackground=s.CustomThemeMainBackground,CustomThemeSecondaryBackground=s.CustomThemeSecondaryBackground,CustomThemeText=s.CustomThemeText,CustomThemeSecondaryText=s.CustomThemeSecondaryText,CustomThemeAccent=s.CustomThemeAccent,CustomThemeBorder=s.CustomThemeBorder,
+        InterfaceLanguage=s.InterfaceLanguage,ThemeMode=s.ThemeMode,DayThemeProfile=s.DayThemeProfile,NightThemeProfile=s.NightThemeProfile,CustomThemeProfile=s.CustomThemeProfile,IconColorMode=s.IconColorMode,IconSize=s.IconSize,CustomThemeMainBackground=s.CustomThemeMainBackground,CustomThemeSecondaryBackground=s.CustomThemeSecondaryBackground,CustomThemeText=s.CustomThemeText,CustomThemeSecondaryText=s.CustomThemeSecondaryText,CustomThemeAccent=s.CustomThemeAccent,CustomThemeBorder=s.CustomThemeBorder,
         CloseMainWindowBehavior=s.CloseMainWindowBehavior,HistoryCleanupByCount=s.HistoryCleanupByCount,HistoryCleanupByAge=s.HistoryCleanupByAge,HistoryRetentionDays=s.HistoryRetentionDays,HistoryCleanupBySpace=s.HistoryCleanupBySpace,HistoryMaximumMegabytes=s.HistoryMaximumMegabytes,HistoryThumbnailSize=s.HistoryThumbnailSize,HistoryTextSize=s.HistoryTextSize,
         PreviewWindowSizingMode=s.PreviewWindowSizingMode,FixedPreviewWidth=s.FixedPreviewWidth,FixedPreviewHeight=s.FixedPreviewHeight,LastPreviewWidth=s.LastPreviewWidth,LastPreviewHeight=s.LastPreviewHeight,
         UiFontMode=s.UiFontMode,UiFontFamily=s.UiFontFamily,UiFontSize=s.UiFontSize,PreviewTextFontMode=s.PreviewTextFontMode,PreviewTextFontFamily=s.PreviewTextFontFamily,PreviewTextFontSize=s.PreviewTextFontSize,

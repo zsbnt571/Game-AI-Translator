@@ -8,6 +8,7 @@ internal static class WpfThemeResources
 {
     static WpfThemeResources()
     {
+        WpfScrollRouting.Initialize();
         // Single-line inputs also contain a ScrollViewer. Its default wheel
         // handler consumes input even when there is nothing inside to scroll.
         W.EventManager.RegisterClassHandler(typeof(WC.TextBox), System.Windows.Input.Mouse.PreviewMouseWheelEvent,
@@ -173,9 +174,43 @@ internal static class WpfThemeResources
           </Style>
           <Style TargetType="Separator"><Setter Property="Margin" Value="5,4"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Separator"><Border Height="1" Background="{DynamicResource Fusion.Border}"/></ControlTemplate></Setter.Value></Setter></Style>
           <Style TargetType="TabControl"><Setter Property="Background" Value="{DynamicResource Fusion.Main}"/><Setter Property="Foreground" Value="{DynamicResource Fusion.Text}"/><Setter Property="BorderBrush" Value="{DynamicResource Fusion.Border}"/></Style>
+          <Style x:Key="Fusion.CatalogTabs" TargetType="TabControl" BasedOn="{StaticResource {x:Type TabControl}}">
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabControl">
+              <Grid KeyboardNavigation.TabNavigation="Local"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="1"/>
+                <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Row="1" ContentSource="SelectedContent"/>
+              </Grid>
+            </ControlTemplate></Setter.Value></Setter>
+          </Style>
           <Style TargetType="TabItem"><Setter Property="Foreground" Value="{DynamicResource Fusion.Text}"/><Setter Property="Padding" Value="14,8"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem"><Border x:Name="Tab" Background="{DynamicResource Fusion.Main}" BorderBrush="Transparent" BorderThickness="0,0,0,2" Padding="{TemplateBinding Padding}"><ContentPresenter ContentSource="Header"/></Border><ControlTemplate.Triggers><Trigger Property="IsSelected" Value="True"><Setter TargetName="Tab" Property="BorderBrush" Value="{DynamicResource Fusion.Accent}"/><Setter Property="Foreground" Value="{DynamicResource Fusion.Accent}"/></Trigger><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tab" Property="Background" Value="{DynamicResource Fusion.Control}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
           <Style TargetType="RadioButton"><Setter Property="Foreground" Value="{DynamicResource Fusion.Text}"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
-          <Style TargetType="DataGridColumnHeader"><Setter Property="Foreground" Value="{DynamicResource Fusion.Text}"/><Setter Property="Background" Value="{DynamicResource Fusion.Control}"/><Setter Property="BorderBrush" Value="{DynamicResource Fusion.Border}"/><Setter Property="BorderThickness" Value="0,0,1,1"/><Setter Property="Padding" Value="8"/></Style>
+          <Style TargetType="DataGridColumnHeader">
+            <Setter Property="Foreground" Value="{DynamicResource Fusion.Text}"/><Setter Property="Background" Value="{DynamicResource Fusion.Control}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Fusion.Border}"/><Setter Property="BorderThickness" Value="1,0,0,1"/><Setter Property="Padding" Value="8"/>
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding Column.DisplayIndex,RelativeSource={RelativeSource Self}}" Value="0"><Setter Property="BorderThickness" Value="0,0,0,1"/></DataTrigger>
+              <Trigger Property="Content" Value="{x:Null}"><Setter Property="BorderThickness" Value="0,0,0,1"/></Trigger>
+            </Style.Triggers>
+          </Style>
+          <Style x:Key="Fusion.DetailDisclosure" TargetType="Expander">
+            <Setter Property="Foreground" Value="{DynamicResource Fusion.Text}"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander">
+              <StackPanel>
+                <ToggleButton x:Name="Toggle" HorizontalAlignment="Left" Content="{TemplateBinding Header}" Foreground="{TemplateBinding Foreground}"
+                              IsChecked="{Binding IsExpanded,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}">
+                  <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+                    <Border Background="Transparent" Padding="2,5"><StackPanel Orientation="Horizontal">
+                      <Path x:Name="Arrow" Data="M 1,2 L 5,6 L 9,2" Stroke="{DynamicResource Fusion.Accent}" StrokeThickness="1.5" VerticalAlignment="Center" Margin="0,0,7,0" RenderTransformOrigin=".5,.5"/>
+                      <ContentPresenter VerticalAlignment="Center"/>
+                    </StackPanel></Border>
+                    <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Arrow" Property="RenderTransform"><Setter.Value><RotateTransform Angle="180"/></Setter.Value></Setter></Trigger></ControlTemplate.Triggers>
+                  </ControlTemplate></ToggleButton.Template>
+                </ToggleButton>
+                <ContentPresenter x:Name="Body" ContentSource="Content" Visibility="Collapsed" Margin="0,3,0,0"/>
+              </StackPanel>
+              <ControlTemplate.Triggers><Trigger Property="IsExpanded" Value="True"><Setter TargetName="Body" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+          </Style>
           <Style TargetType="DataGridRow"><Setter Property="Background" Value="{DynamicResource Fusion.Secondary}"/><Setter Property="Foreground" Value="{DynamicResource Fusion.Text}"/><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{DynamicResource Fusion.Control}"/></Trigger></Style.Triggers></Style>
           <Style TargetType="DataGridCell"><Setter Property="BorderThickness" Value="0"/><Setter Property="Foreground" Value="{DynamicResource Fusion.Text}"/><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{DynamicResource Fusion.Control}"/><Setter Property="Foreground" Value="{DynamicResource Fusion.Text}"/></Trigger></Style.Triggers></Style>
           <Style TargetType="ScrollBar">
@@ -198,10 +233,10 @@ internal static class WpfThemeResources
         return resources;
     }
 
-    internal static void Apply(W.ResourceDictionary resources)
+    internal static void Apply(W.ResourceDictionary resources,ThemePalette? palette=null)
     {
-        var p = UiTheme.Current;
-        foreach (var (name, color) in new[] { ("Main",p.Main),("Secondary",p.Secondary),("Control",p.Control),("Text",p.Text),("Muted",p.SecondaryText),("Accent",p.Accent),("Border",p.Border),("Sidebar",UiTheme.Sidebar) })
+        var p = palette??UiTheme.Current;
+        foreach (var (name, color) in new[] { ("Main",p.Main),("Secondary",p.Secondary),("Control",p.Control),("Text",p.Text),("Muted",p.SecondaryText),("Accent",p.Accent),("Border",p.Border),("Sidebar",p.Main.GetBrightness()<.5f?p.Secondary:p.Control) })
         {
             var key = "Fusion." + name;
             // Assigning even an unchanged resource invalidates all dynamic

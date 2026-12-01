@@ -40,12 +40,8 @@ internal static class WpfModificationLayout
             {
                 column.Width = WC.DataGridLength.Auto;
                 column.MaxWidth = 240;
-                var minimum = new WD.MultiBinding { Converter = StatusColumnMinimum.Instance };
-                minimum.Bindings.Add(new WD.Binding("Header") { Source = column });
-                foreach (string property in new[] { "FontFamily", "FontStyle", "FontWeight", "FontStretch", "FontSize" })
-                    minimum.Bindings.Add(new WD.Binding(property) { Source = grid });
-                WD.BindingOperations.SetBinding(column, WC.DataGridColumn.MinWidthProperty, minimum);
             }
+            KeepHeaderReadable(grid,column);
             var text = new W.Style(typeof(WC.TextBlock));
             text.Setters.Add(new W.Setter(W.FrameworkElement.VerticalAlignmentProperty, W.VerticalAlignment.Center));
             text.Setters.Add(new W.Setter(W.FrameworkElement.MarginProperty, new W.Thickness(8, 0, 8, 0)));
@@ -53,6 +49,15 @@ internal static class WpfModificationLayout
             if (column.Binding is WD.Binding binding) text.Setters.Add(new W.Setter(W.FrameworkElement.ToolTipProperty, new WD.Binding(binding.Path.Path)));
             column.ElementStyle = text;
         }
+    }
+    internal static void KeepHeaderReadable(WC.DataGrid grid,WC.DataGridTextColumn column)
+    {
+        if(column.Header is not string || column.ReadLocalValue(WC.DataGridColumn.MinWidthProperty)!=W.DependencyProperty.UnsetValue)return;
+        var minimum=new WD.MultiBinding {Converter=StatusColumnMinimum.Instance};
+        minimum.Bindings.Add(new WD.Binding("Header"){Source=column});
+        foreach(string property in new[]{"FontFamily","FontStyle","FontWeight","FontStretch","FontSize"})
+            minimum.Bindings.Add(new WD.Binding(property){Source=grid});
+        WD.BindingOperations.SetBinding(column,WC.DataGridColumn.MinWidthProperty,minimum);
     }
     private sealed class StatusColumnMinimum : WD.IMultiValueConverter
     {
@@ -85,7 +90,12 @@ internal static class WpfModificationLayout
         W.Automation.AutomationProperties.SetName(input, UiLanguage.Text(description));
         WpfUiLanguage.Property(input,W.FrameworkElement.ToolTipProperty);
         WpfUiLanguage.Property(input,W.Automation.AutomationProperties.NameProperty);
-        var frame = new WC.Grid { HorizontalAlignment = W.HorizontalAlignment.Stretch };
+        var frame = new WC.Grid
+        {
+            Height = input.Height, Margin = input.Margin,
+            HorizontalAlignment = W.HorizontalAlignment.Stretch, VerticalAlignment = W.VerticalAlignment.Center
+        };
+        input.Margin = new(0);
         frame.Children.Add(input);
         frame.Children.Add(new WC.Image { Source = WpfDrawing.Icon("search", UiTheme.Current.SecondaryText), Width = 16, Height = 16, Margin = new(10, 0, 0, 0), HorizontalAlignment = W.HorizontalAlignment.Left, IsHitTestVisible = false });
         var placeholder=new NativeLocalizedTextBlock{Text=description,Margin=new(34,0,10,0),VerticalAlignment=W.VerticalAlignment.Center,TextTrimming=W.TextTrimming.CharacterEllipsis,IsHitTestVisible=false};
@@ -93,10 +103,11 @@ internal static class WpfModificationLayout
         frame.Children.Add(placeholder);
         void SyncPlaceholder()=>placeholder.Visibility=input.Text.Length==0?W.Visibility.Visible:W.Visibility.Collapsed;
         input.TextChanged+=(_,_)=>SyncPlaceholder();SyncPlaceholder();
+        WpfSearchInteraction.AddClearButton(frame,input);
         return frame;
     }
     internal static WC.ScrollViewer Details(W.FrameworkElement content)
-        => new() { Content = content, Height = DetailHeight, VerticalScrollBarVisibility = WC.ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = WC.ScrollBarVisibility.Disabled };
+        => new() { Content = content, VerticalContentAlignment=W.VerticalAlignment.Top, VerticalAlignment=W.VerticalAlignment.Top, Height = DetailHeight, VerticalScrollBarVisibility = WC.ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = WC.ScrollBarVisibility.Disabled };
     internal static WC.ScrollViewer? TableScroll(W.DependencyObject node)
     {
         if(node is WC.ScrollViewer scroll)return scroll;
@@ -119,6 +130,14 @@ internal static class WpfModificationLayout
 
 internal sealed class WpfModificationColumns : WC.Grid
 {
+    internal bool FitListToContent { get; init; }
+    private double editorViewport = double.NaN;
+    internal void SetEditorViewport(double height)
+    {
+        if (!double.IsFinite(height) || height == editorViewport) return;
+        editorViewport = height;
+        InvalidateMeasure();
+    }
     internal WpfModificationColumns()
     {
         ColumnDefinitions.Add(new() { Width = new(57, W.GridUnitType.Star) });
@@ -127,9 +146,21 @@ internal sealed class WpfModificationColumns : WC.Grid
     }
     protected override W.Size MeasureOverride(W.Size available)
     {
-        bool stack = available.Width < 700;
+        bool stack = available.Width < 760;
+        double windowHeight=W.Window.GetWindow(this)?.ActualHeight??880;
+        if(windowHeight<1)windowHeight=880;
+        double listHeight=Math.Clamp(windowHeight*(stack?.31:.47),200,600);
+        if(double.IsFinite(editorViewport))listHeight=stack?Math.Clamp(editorViewport*.30,156,250):Math.Max(180,editorViewport-174);
+        double detailHeight=Math.Clamp(windowHeight*(stack?.39:.52),240,660);
         if (Children.Count >= 2)
         {
+            if(Children[0] is WC.Panel list)
+                foreach(var table in list.Children.OfType<WC.DataGrid>())
+                {
+                    if (FitListToContent) table.MaxHeight = listHeight;
+                    else table.Height = listHeight;
+                }
+            if(Children[1] is WC.ScrollViewer editor)editor.Height=detailHeight;
             WC.Grid.SetColumnSpan(Children[0], stack || Children[1].Visibility == W.Visibility.Collapsed ? 2 : 1);
             WC.Grid.SetColumn(Children[1], stack ? 0 : 1); WC.Grid.SetRow(Children[1], stack ? 1 : 0);
             WC.Grid.SetColumnSpan(Children[1], stack ? 2 : 1);

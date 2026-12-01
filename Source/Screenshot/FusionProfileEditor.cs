@@ -59,7 +59,7 @@ public sealed partial class MainForm
         AddSettingRow(table,"正在编辑的方案",_profileEditor);
         var create=MakeButton("新建方案",Point.Empty,new(120,34));create.AutoSize=true;create.MinimumSize=new(120,34);create.Click+=(_,_)=>NewProfile();
         var more=MakeButton("更多 ▾",Point.Empty,new(95,34));more.AutoSize=true;more.MinimumSize=new(95,34);
-        var menu=new LocalizedContextMenuStrip();menu.Items.Add("重命名",null,(_,_)=>{_schemeName.Focus();_schemeName.SelectAll();_profileSaveStatus.Text="修改名称后点击“保存方案”，所有引用保持不变。";});
+        var menu=new LocalizedContextMenuStrip();menu.Items.Add("重命名",null,(_,_)=>{_schemeName.Focus();_schemeName.SelectAll();_profileSaveStatus.Text="修改名称后点击“保存 API 方案”，所有引用保持不变。";});
         menu.Items.Add("复制为独立方案",null,(_,_)=>CopyProfile());menu.Items.Add("删除方案",null,(_,_)=>DeleteProfile());more.Click+=(_,_)=>menu.Show(more,new Point(0,more.Height));
         AddSettingRow(table,"",Stack(create,more));AddSettingRow(table,"方案名称",_schemeName);
         AddSettingRow(table,"来源与使用范围",Stack(_profileOrigin,_profileUsage));
@@ -224,6 +224,7 @@ public sealed partial class MainForm
         if(!ConfirmProfileLeave())return;
         var template=FusionProfileDialogs.Template(this,UiSettings);if(template is null)return;
         var p=ApiSettingsSnapshot.Copy(CurrentSettings);p.ApiKey="";p.CustomTranslationPrompt="";
+        p.RefusalModel="";p.RefusalProfileId="";
         p.ApiUrl=template.Value switch{0=>"https://api.deepseek.com",1=>"https://api.openai.com/v1",_=>""};
         p.Model=template.Value switch{0=>"deepseek-v4-flash",1=>"gpt-4.1-mini",_=>""};p.AllowEmptyApiKey=template.Value==3;p.AdvancedApiParameters="";
         _editingProfile=Guid.NewGuid().ToString("N");_draftNew=true;_draftOrigin="用户从接口模板新建";

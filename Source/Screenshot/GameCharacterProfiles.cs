@@ -12,22 +12,10 @@ internal enum CharacterGenderSelection { Auto, Male, Female, Unspecified }
 internal sealed record GameCharacterBinding(string CharacterId,string DisplayName,string Scope,string AutomaticGender="unknown",bool CatalogOnly=false)
 {
     internal static string Hash(string value)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
-    internal static bool ValidId(string? value)=>value is {Length:>0 and <=160}&&Regex.IsMatch(value,@"^(?:(?:renpy|mv|mz|rgss|wolf|tyrano|naninovel|unityds|vnmaker):[A-Za-z_0-9][A-Za-z_0-9.:/-]{0,140}|(?:dialogic|dialogic1|chatterbox):[A-Fa-f0-9]{64}|matcha:(?:[A-Fa-f0-9]{2}){1,64}|yukar:cast:[A-Fa-f0-9]{32})$",RegexOptions.CultureInvariant);
+    internal static bool ValidId(string? value)=>value is {Length:>0 and <=160}&&Regex.IsMatch(value,@"^(?:(?:renpy|mv|mz|rgss|wolf|tyrano|naninovel|unityds|vnmaker):[A-Za-z_0-9][A-Za-z_0-9.:/-]{0,140}|(?:term|dialogic|dialogic1|chatterbox):[A-Fa-f0-9]{64}|matcha:(?:[A-Fa-f0-9]{2}){1,64}|yukar:cast:[A-Fa-f0-9]{32})$",RegexOptions.CultureInvariant);
     internal bool Valid()=>ValidId(CharacterId)&&DisplayName is {Length:<=200}&&!DisplayName.Any(char.IsControl)
         &&Scope is {Length:64}&&Scope.All(Uri.IsHexDigit)&&AutomaticGender is "unknown" or "male" or "female";
-    // Only complete affirmative original self-statements qualify. Name, voice,
-    // pronouns, appearance and an arbitrary game variable do not infer gender.
-    internal static string DetectGender(IEnumerable<string> statements)
-    {
-        var values=new HashSet<string>(StringComparer.Ordinal);
-        foreach(string statement in statements.Take(4))
-        {
-            if(statement.Length>600)continue;
-            var match=Regex.Match(statement,@"^\s*I(?: am|['’]m)\s+(?:(?:a|an)\s+)?(?:trans(?:gender)?\s+)?(man|woman|male|female|boy|girl)\s*[.!]?\s*$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
-            if(match.Success)values.Add(match.Groups[1].Value.ToLowerInvariant() is "woman" or "female" or "girl"?"female":"male");
-        }
-        return values.Count==1?values.Single():"unknown";
-    }
+    internal static string DetectGender(IEnumerable<string> statements) => "unknown";
 }
 internal sealed record GameCharacterResolution(string CharacterId,string DisplayName,string Scope,CharacterGenderSelection Selection,string AutomaticGender,string EffectiveGender,long Revision,string Identity);
 internal sealed record GameCharacterProfileView(string CharacterId,string DisplayName,CharacterGenderSelection Selection,string AutomaticGender,string EffectiveGender,bool Conflict,long Revision,bool CatalogOnly=false,bool RosterOnly=false,string[]? DisplayNames=null);
@@ -91,17 +79,46 @@ internal sealed class GameCharacterProfiles
         catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {readable=false;lastError="unreadable";preferences=new(StringComparer.Ordinal);version++;}
     }
+    private readonly Dictionary<string,string> termRoster=new(StringComparer.Ordinal);
+    internal static string TermId(string name)=>"term:"+GameCharacterBinding.Hash(name);
+    internal void ObserveTerms(IEnumerable<string> names)
+    {
+        var current=names.Distinct(StringComparer.Ordinal).ToDictionary(TermId,n=>n,StringComparer.Ordinal);
+        lock(gate)
+        {
+            if(termRoster.Count==current.Count&&current.All(p=>termRoster.GetValueOrDefault(p.Key)==p.Value))return;
+            termRoster.Clear();
+            foreach(var pair in current)termRoster.Add(pair.Key,pair.Value);
+            version++;
+        }
+        Notify();
+    }
+    private bool NativeMatches(string id,string name)=>catalogRoster.GetValueOrDefault(id)==name||
+        (rosterAliases.GetValueOrDefault(id)??[]).Contains(name,StringComparer.Ordinal)||
+        catalogBindings.Values.Concat(runtimeBindings.Values).Concat(receiptBindings.Values).Any(b=>b.CharacterId==id&&b.DisplayName==name);
+    private SavedProfile? SelectionFor(string id,string name)
+    {
+        if(preferences.TryGetValue(id,out var saved))return saved;
+        if(id.StartsWith("term:",StringComparison.Ordinal)||!preferences.TryGetValue(TermId(name),out var inherited))return null;
+        var ids=catalogRoster.Keys.Concat(catalogBindings.Values.Concat(receiptBindings.Values).Concat(runtimeBindings.Values).Select(b=>b.CharacterId)).Distinct(StringComparer.Ordinal);
+        return ids.Where(k=>NativeMatches(k,name)).Take(2).Count()==1?inherited:null;
+    }
+    internal bool HasManualGender { get { lock(gate){Load();return preferences.Values.Any(p=>p.Selection is CharacterGenderSelection.Female or CharacterGenderSelection.Male);} } }
     internal GameCharacterProfileView[] Snapshot(bool force=false)
     {
         lock(gate)
         {
             Load(force);var observed=catalogBindings.Values.Concat(receiptBindings.Values).Concat(runtimeBindings.Values).GroupBy(b=>b.CharacterId,StringComparer.Ordinal).ToDictionary(g=>g.Key,g=>g.ToArray(),StringComparer.Ordinal);
-            return observed.Keys.Concat(catalogRoster.Keys).Concat(preferences.Keys).Distinct(StringComparer.Ordinal).OrderBy(id=>id,StringComparer.Ordinal).Take(5000).Select(id=>
+            var native=observed.Keys.Concat(catalogRoster.Keys).Concat(preferences.Keys.Where(k=>!k.StartsWith("term:",StringComparison.Ordinal))).Distinct(StringComparer.Ordinal).ToArray();
+            var nativeNames=observed.Values.SelectMany(bs=>bs.Select(b=>b.DisplayName)).Concat(catalogRoster.Values).Concat(rosterAliases.Values.SelectMany(a=>a)).Concat(native.Select(k=>preferences.GetValueOrDefault(k)?.DisplayName??"")).ToHashSet(StringComparer.Ordinal);
+            var knownTerms = termRoster.Concat(preferences.Where(p => p.Key.StartsWith("term:",StringComparison.Ordinal)).Select(p => new KeyValuePair<string,string>(p.Key,p.Value.DisplayName)));
+            return native.Concat(knownTerms.Where(p=>!nativeNames.Contains(p.Value)).Select(p=>p.Key).Distinct(StringComparer.Ordinal)).OrderBy(id=>id,StringComparer.Ordinal).Take(5000).Select(id=>
             {
                 observed.TryGetValue(id,out var rows);preferences.TryGetValue(id,out var saved);
                 string[] genders=(rows??[]).Select(b=>b.AutomaticGender).Where(g=>g!="unknown").Distinct(StringComparer.Ordinal).ToArray();
                 string automatic=genders.Length==1?genders[0]:"unknown";
-                string name=(rows??[]).Select(b=>b.DisplayName).FirstOrDefault(n=>n.Length>0)??catalogRoster.GetValueOrDefault(id)??saved?.DisplayName??id;
+                string name=(rows??[]).Select(b=>b.DisplayName).FirstOrDefault(n=>n.Length>0)??catalogRoster.GetValueOrDefault(id)??termRoster.GetValueOrDefault(id)??saved?.DisplayName??id;
+                saved=SelectionFor(id,name);
                 var selection=saved?.Selection??CharacterGenderSelection.Auto;
                 return new GameCharacterProfileView(id,name,selection,automatic,Effective(selection,automatic),genders.Length>1,saved?.Revision??0,
                     rows is {Length:>0}?rows.All(b=>b.CatalogOnly):catalogRoster.ContainsKey(id),rows is not {Length:>0},
@@ -110,7 +127,7 @@ internal sealed class GameCharacterProfiles
         }
     }
     private static string Effective(CharacterGenderSelection selection,string automatic)=>selection switch
-    {CharacterGenderSelection.Male=>"male",CharacterGenderSelection.Female=>"female",CharacterGenderSelection.Unspecified=>"unknown",_=>automatic};
+    {CharacterGenderSelection.Male=>"male",CharacterGenderSelection.Female=>"female",_=>"unknown"};
     internal bool SetSelection(string id,CharacterGenderSelection selection)
     {
         bool changed=false;
@@ -119,7 +136,7 @@ internal sealed class GameCharacterProfiles
             Load(true);if(!readable)return false;
             if(!GameCharacterBinding.ValidId(id)||!Enum.IsDefined(selection)){lastError="invalid-character";return false;}
             var known=catalogBindings.Values.Concat(receiptBindings.Values).Concat(runtimeBindings.Values).FirstOrDefault(b=>b.CharacterId==id);
-            if(known is null&&!catalogRoster.ContainsKey(id)&&!preferences.ContainsKey(id)){lastError="invalid-character";return false;}
+            if(known is null&&!catalogRoster.ContainsKey(id)&&!termRoster.ContainsKey(id)&&!preferences.ContainsKey(id)){lastError="invalid-character";return false;}
             if((preferences.GetValueOrDefault(id)?.Selection??CharacterGenderSelection.Auto)==selection){lastError="";return true;}
             string mutexName="Local\\Fusion.CharacterProfiles."+GameCharacterBinding.Hash(path.ToUpperInvariant());
             using var mutex=new Mutex(false,mutexName);bool held=false;
@@ -131,7 +148,7 @@ internal sealed class GameCharacterProfiles
                 var previous=preferences.GetValueOrDefault(id);
                 var next=new Dictionary<string,SavedProfile>(preferences,StringComparer.Ordinal);
                 if(next.Count>=5000&&!next.ContainsKey(id))throw new IOException();
-                next[id]=new(known?.DisplayName??catalogRoster.GetValueOrDefault(id)??previous?.DisplayName??id,selection,checked((previous?.Revision??0)+1));
+                next[id]=new(known?.DisplayName??catalogRoster.GetValueOrDefault(id)??termRoster.GetValueOrDefault(id)??previous?.DisplayName??id,selection,checked((previous?.Revision??0)+1));
                 TranslationStorage.WriteJson(path,new Document(1,next));
                 preferences=next;var info=new FileInfo(path);fileStamp=info.LastWriteTimeUtc;fileLength=info.Length;loaded=true;lastError="";version++;changed=true;
             }
@@ -156,7 +173,7 @@ internal sealed class GameCharacterProfiles
             // Runtime receipts remain restricted to the independently checked
             // native Ren'Py protocol below; a source echo is never an upgrade.
             if(binding.CatalogOnly&&!allowCatalog)return false;
-            preferences.TryGetValue(binding.CharacterId,out var saved);var selection=saved?.Selection??CharacterGenderSelection.Auto;
+            var saved=SelectionFor(binding.CharacterId,binding.DisplayName);var selection=saved?.Selection??CharacterGenderSelection.Auto;
             string effective=Effective(selection,binding.AutomaticGender);long revision=saved?.Revision??0;
             string identity=GameCharacterBinding.Hash(JsonSerializer.Serialize(new{binding.CharacterId,binding.Scope,selection,effective,revision}));
             resolution=new(binding.CharacterId,binding.DisplayName,binding.Scope,selection,binding.AutomaticGender,effective,revision,identity);return true;
@@ -201,7 +218,7 @@ internal sealed class GameCharacterProfiles
         {
             Load();resolution=null!;
             if(!binding.Valid()||runtimeBindings.GetValueOrDefault(requestId)!=binding)return false;
-            preferences.TryGetValue(binding.CharacterId,out var saved);var selection=saved?.Selection??CharacterGenderSelection.Auto;
+            var saved=SelectionFor(binding.CharacterId,binding.DisplayName);var selection=saved?.Selection??CharacterGenderSelection.Auto;
             string effective=Effective(selection,binding.AutomaticGender);long revision=saved?.Revision??0;
             string identity=GameCharacterBinding.Hash(JsonSerializer.Serialize(new{binding.CharacterId,binding.Scope,selection,effective,revision}));
             resolution=new(binding.CharacterId,binding.DisplayName,binding.Scope,selection,binding.AutomaticGender,effective,revision,identity);return true;

@@ -37,7 +37,11 @@ internal sealed class GameMediaRecording : IDisposable
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);timeout.CancelAfter(20000);
             var line=await worker.StandardOutput.ReadLineAsync(timeout.Token);
             var ready=ReadReply(line);
-            if(ready.Code!="recording")throw new IOException(ready.Message+" ("+ready.Code+")");
+            if(ready.Code!="recording")
+            {
+                AppLog.Write("game-media-recording",ready.Code);
+                throw new IOException(ready.Message);
+            }
             var session=new GameMediaRecording(worker,job,store,name,thumbnail,errors);session.Completion=session.FinishAsync();return session;
         }
         catch

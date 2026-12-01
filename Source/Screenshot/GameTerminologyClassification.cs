@@ -6,15 +6,59 @@ namespace ScreenshotTranslationUiTester;
 internal static class GameTerminologyClassification
 {
     internal static readonly string[] Categories =
-        ["全部", "人物", "地点", "技能", "道具", "武器", "防具", "职业", "状态", "国家", "组织", "种族", "任务", "事件", "自定义"];
+        ["全部", "人物", "地点", "技能", "物品", "组织", "其他"];
+
+    private static readonly HashSet<string> Titles = new(
+        "mr mrs ms miss mister dr drs doctor sir madam madame monsieur ma'am señora señor señorita lady lord mademoiselle herr frau fräulein mlle mme professor prof さん ちゃん くん 様 さま 先生".Split(' '),
+        StringComparer.OrdinalIgnoreCase);
+    private static readonly Regex Role = new(
+        @"^(?:(?:unknown|young|old|male|female|first|second|third|other|best|angry|polite|divine|little|strange|mysterious|masked|random|nameless|tall|short|blond|blonde|the|a|an)\s+)*(?:customer|classmate|teacher|man|woman|boy|girl|student|worker|guard|officer|soldier|beggar|landlord|roommate|cashier|player|protagonist|narrator|mother|father|mom|dad|uncle|aunt|brother|sister|friend|maid|merchant|villager|stranger|voice|unknown|whore|nurse|manager|assistant|clerk|waitress|waiter|boss|shopkeeper|客人|顾客|同学|老师|店員|生徒|教師|客|学生|主人公)s?(?:[\s_-]*(?:#?\d+|[A-C]))?$",
+        RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.Compiled);
+    internal static bool BareTitle(string source) => Titles.Contains(source.Trim().TrimEnd('.','．'));
+    internal static bool SpeakerName(string source) => !BareTitle(source) && !GameSpeakerLabels.Group(source) && source.Any(char.IsLetter)
+        && !source.Any(ch=>char.IsControl(ch) || "[]{}<>\\".Contains(ch)) && !Role.IsMatch(source.Trim());
+    internal static IEnumerable<CatalogTextOrigin> SpeakerOrigins(RpgTextCatalogResult? catalog)
+    {
+        if(catalog==null)return [];
+        var verified=CharacterCatalogRoster.Read(catalog).Values.SelectMany(labels=>labels)
+            .Concat(catalog.CharacterBindings.Values.Where(binding=>binding.Valid()).Select(binding=>binding.DisplayName));
+        var known=verified.Select(s=>s.Trim()).Where(SpeakerName).ToHashSet(StringComparer.Ordinal);
+        return verified.SelectMany(s=>GameSpeakerLabels.Group(s)?GameSpeakerLabels.Members(s,known):new[]{s.Trim()}).Distinct(StringComparer.Ordinal).Where(SpeakerName)
+            .Select(label=>new CatalogTextOrigin(label,"","character-roster","","speaker"));
+    }
+
+    private static readonly Regex AddressedName = new(
+        @"(?<![一-龯々ァ-ヺーA-Za-z])(?<name>[一-龯々]{1,5}|[ァ-ヺ][ァ-ヺー・]{1,17}|[A-Z][a-z]{1,24})(?:さん|ちゃん|くん|君|様|さま)(?![一-龯々])",
+        RegexOptions.Compiled|RegexOptions.CultureInvariant);
+    private static readonly HashSet<string> GenericAddresses = new(StringComparer.Ordinal)
+        {"皆","皆々","客","客様","父","母","姉","兄","爺","婆","奥","嬢","旦那","医者","勇者","神","王","先生","お客","店員","兵士","店長","女王","王子","姫","赤","子供","奥方","坊","御主人","主人","誰","通行人","お前"};
+    internal static IEnumerable<string> AddressedNames(string text)
+    {
+        foreach(Match match in AddressedName.Matches(text)){
+            var name=match.Groups["name"].Value;
+            if(!GenericAddresses.Contains(name))yield return name;
+        }
+    }
+
+    internal static string Category(string? kind) => kind switch
+    {
+        "道具" or "武器" or "防具" => "物品",
+        "国家" => "地点",
+        "人物" or "地点" or "技能" or "物品" or "组织" => kind,
+        _ => "其他"
+    };
+
+    internal static bool AutomaticKind(string kind) => kind is "物品" or "其他" or "作品" or "人物" or "地点" or "国家" or "组织" or "技能" or "道具" or "武器" or "防具";
 
     private static string Field(string context, string key) =>
         Regex.Match(context, @"(?:^|;)\s*" + key + @"=([^;]*)", RegexOptions.IgnoreCase).Groups[1].Value.Trim();
 
     internal static string Kind(CatalogTextOrigin origin)
     {
+        if(BareTitle(origin.Text)||GameResourcePath.IsFile(origin.Text))return "";
         string kind=FieldKind(origin);
-        return AcceptsContent(origin.Text,kind)?kind:"";
+        if(kind=="人物"&&!SpeakerName(origin.Text))return "";
+        return AutomaticKind(kind) && AcceptsContent(origin.Text,kind)?kind:"";
     }
 
     // A field can mention a name as the subject of a reaction without storing
@@ -22,7 +66,7 @@ internal static class GameTerminologyClassification
     // entity-name schema.
     private static string FieldKind(CatalogTextOrigin origin)
     {
-        if (origin.Kind is "speaker" or "display-name") return "人物";
+        if (origin.Kind is "speaker" or "display-name" or "benx-name") return "人物";
         string at = origin.Location.Replace('\\', '/');
         if (origin.Kind == "display-field" &&
             Regex.IsMatch(at, @"/(?:name|nickname|displayName)$", RegexOptions.IgnoreCase))
@@ -35,6 +79,10 @@ internal static class GameTerminologyClassification
         if (origin.Kind != "wolf-database-string") return "";
         string field = Field(origin.Context, "field"), type = Field(origin.Context, "type");
         string typeWords=Regex.Replace(type,@"[_-]"," ");
+        // Event-condition tables can reference a named spell using its display
+        // label, even though the column is not the spell database's name field.
+        if(Regex.IsMatch(field,@"^(?:\[(?:条件|condition)\]\s*)?(?:必要(?:魔法|スキル|技能)|required[ _-]+(?:spell|skill)(?:[ _-]+name)?)$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)
+            && origin.Text.Trim().Length is >0 and <=65 && !origin.Text.Any(char.IsControl))return "技能";
         if (!IsNameField(field)) return "";
         if (Regex.IsMatch(field, @"(?:クエスト|ミッション|quest|mission).*(?:名|name|title)", RegexOptions.IgnoreCase)) return "任务";
         // A character-appearance event's display label is not a person's name.

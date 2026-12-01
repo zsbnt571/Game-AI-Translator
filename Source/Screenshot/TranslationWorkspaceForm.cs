@@ -105,13 +105,31 @@ internal sealed partial class TranslationWorkspaceForm:Form
     private async Task RequestAsync(string[] sources)
     {int count=await Task.Run(()=>store.RequestRetry(sources));await RefreshAsync();feedback.Text=$"已登记重译 {count} 条。需要开启游戏翻译并读取到这些原句；原有译文在新结果通过检查前保留。手动更正不参与重译。";}
     private async Task SaveTermAsync()
-    {string s=termSource.Text.Trim(),t=termText.Text.Trim();await Task.Run(()=>{GameTerminology.For(store).Set(s,t);store.RequestRetry(rows.Where(r=>TranslationGlossary.Contains(r.Source,s)).Select(r=>r.Source));});await RefreshAsync();feedback.Text="统一译名已保存，相关自动译文会重新准备；人工更正保留。原词和译名相同表示保留原文。";}
+    {
+        string key=termSource.Text.Trim(), spelling=termText.Text.Trim();
+        var doc=store.Snapshot(true);
+        var choice=new Dictionary<string,(string Kind,string Localized,bool Keep)>
+            {{key,(doc.NameKinds.GetValueOrDefault(key)??"其他",spelling,key==spelling)}};
+        var saved=await Task.Run(()=>store.ApplyNames(settings,syntax,automatic,choice,null));
+        await RefreshAsync();
+        feedback.Text=UiLanguage.FormatTemplate("已保存统一译名 · 已更新 {0:N0} 句",saved.Lines.Length);
+    }
     private async Task DeleteTermAsync()
-    {string s=termSource.Text;await Task.Run(()=>GameTerminology.For(store).Remove(s));await RefreshAsync();}
-    private Task RetryTermAsync()
-    {string s=termSource.Text.Trim();return RequestAsync(s.Length==0?[]:rows.Where(r=>TranslationGlossary.Contains(r.Source,s)).Select(r=>r.Source).Take(1000).ToArray());}
+    {string s=termSource.Text;await Task.Run(()=>GameTerminology.For(store).Remove(s));await CatalogueNameReview.AfterTermEdit(game.ExePath,settings,syntax);await RefreshAsync();}
+    private async Task RetryTermAsync()
+    {
+        string term=termSource.Text.Trim();
+        if(term.Length==0)return;
+        var selected=store.SentencesToReview(term,rows.Select(r=>r.Source),syntax);
+        if(selected.Length==0){feedback.Text=UiLanguage.Text("没有需要重译的相关句子。");return;}
+        var message=UiLanguage.FormatTemplate("有 {0} 句需要按当前名称重译。{1} 现在重译？",selected.Length,TranslationCostEstimate.ForSelection(settings,selected));
+        if(AppDialog.Show(this,"重译相关原句",message,AppDialogKind.Confirmation)!=DialogResult.Yes)return;
+        var service=new TranslationService();
+        await store.RetranslateSelectedNames(settings,syntax,term,selected,async(t,p,ct)=>(await service.TranslatePlainAsync(t,p,ct)).Text,CancellationToken.None);
+        await RefreshAsync();
+    }
     private async Task ExportAsync()
-    {using var dialog=new SaveFileDialog{Filter=UiLanguage.Text("Fusion 译文文件 (*.json)|*.json"),FileName="Fusion-译文-"+store.Language+".json"};if(dialog.ShowDialog(this)!=DialogResult.OK)return;await Task.Run(()=>store.Export(dialog.FileName,automatic));feedback.Text="译文与术语已导出；文件不含接口密钥、存档或游戏资源。";}
+    {using var dialog=new SaveFileDialog{Filter=UiLanguage.Text("Fusion 译文文件 (*.json)|*.json"),FileName=store.ExportFileName(settings.Model)};if(dialog.ShowDialog(this)!=DialogResult.OK)return;await Task.Run(()=>store.Export(dialog.FileName,automatic,settings.Model));feedback.Text="译文与术语已导出；文件不含接口密钥、存档或游戏资源。";}
     private async Task ImportAsync()
     {
         if(!DiscardEdit())return;using var dialog=new OpenFileDialog{Filter=UiLanguage.Text("Fusion 译文文件 (*.json)|*.json")};if(dialog.ShowDialog(this)!=DialogResult.OK)return;

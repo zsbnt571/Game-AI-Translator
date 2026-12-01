@@ -10,7 +10,7 @@ internal static class UnityRequestRecovery
 {
     internal static async Task<JsonElement> ExecuteAsync(
         Func<CancellationToken,Task<JsonElement>> send,bool disable,bool deferIfPaused,
-        CancellationToken cancellation,TimeSpan budget,TimeSpan? restorePollInterval=null)
+        CancellationToken cancellation,TimeSpan budget,TimeSpan? restorePollInterval=null,bool waitForResume=false)
     {
         var elapsed=Stopwatch.StartNew();bool paused=false,restoring=false;int? pending=null;
         var restoreInterval=restorePollInterval??TimeSpan.FromMilliseconds(100);
@@ -18,14 +18,17 @@ internal static class UnityRequestRecovery
         {
             cancellation.ThrowIfCancellationRequested();
             var remaining=budget-elapsed.Elapsed;
-            if((disable||paused)&&remaining<=TimeSpan.Zero)throw Deadline();
+            if(!waitForResume&&(disable||paused)&&remaining<=TimeSpan.Zero)throw Deadline();
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            if(disable||paused)deadline.CancelAfter(remaining);
+            if(!waitForResume&&(disable||paused))deadline.CancelAfter(remaining);
             try
             {
                 var result=await send(deadline.Token).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
                 if(!disable)return result;
+                if(result.ValueKind==JsonValueKind.Object&&
+                    result.TryGetProperty("enabled",out var enabled)&&enabled.ValueKind==JsonValueKind.False&&
+                    result.TryGetProperty("restoreScheduled",out var scheduled)&&scheduled.ValueKind==JsonValueKind.True)return result;
                 if(Restored(result,out pending))return result;
                 // An incomplete receipt is not evidence that restoration can
                 // progress. Preserve the unconfirmed state for the caller.
@@ -45,6 +48,7 @@ internal static class UnityRequestRecovery
         Exception Deadline()=>disable||restoring?new UnityRestoreUnconfirmedException(pending):new UnityMainThreadPausedTimeoutException();
         async Task Delay(TimeSpan interval)
         {
+            if(waitForResume){await Task.Delay(interval,cancellation).ConfigureAwait(false);return;}
             var remaining=budget-elapsed.Elapsed;
             if(remaining<=TimeSpan.Zero)throw Deadline();
             await Task.Delay(remaining<interval?remaining:interval,cancellation).ConfigureAwait(false);

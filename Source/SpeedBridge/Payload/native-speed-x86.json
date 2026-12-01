@@ -1,0 +1,518 @@
+{
+  "architecture": "x86",
+  "checks": [
+    {
+      "measured": 0.0,
+      "name": "default rate",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "counter epoch",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "tick32 epoch",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "tick64 epoch",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "multimedia epoch",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "rate change preserves point",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "4x counter",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "slow change preserves point",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "quarter speed",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "restore preserves accumulated offset",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "100x sleep",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "yield sleep unchanged",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "infinite sleep unchanged",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "large sleep saturates finite",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "rates bounds",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "nonfinite rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "mapping namespace",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "engine module allowlist",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "path component boundary",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "wrong helper architecture rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "stale PID creation identity rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "owner creation identity rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "wrong executable rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "target creation mismatch rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "token mismatch rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "Unicode token rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "cancel before attach rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "expired lease before attach rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "identity rejection never loaded speed DLL",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "same-bitness attach ready",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "both target and engine scoped",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "set 4x acknowledged",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "4x probe completes",
+      "passed": true
+    },
+    {
+      "measured": 4.2111728,
+      "name": "4x target QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 4.2111856,
+      "name": "4x runtime DLL QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 1.0527975999999999,
+      "name": "4x unrelated DLL unscaled",
+      "passed": true
+    },
+    {
+      "measured": 4.212,
+      "name": "4x tick32",
+      "passed": true
+    },
+    {
+      "measured": 4.212,
+      "name": "4x tick64",
+      "passed": true
+    },
+    {
+      "measured": 4.212,
+      "name": "4x multimedia",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "scoped clock calls counted",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "accelerated Sleep returns",
+      "passed": true
+    },
+    {
+      "measured": 203.0,
+      "name": "Sleep scales only target",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "accelerated SleepEx returns",
+      "passed": true
+    },
+    {
+      "measured": 203.0,
+      "name": "SleepEx target timing",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "NaN acknowledged but not applied",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "out of range not clamped",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "invalid mode not applied",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "infinity rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "zero rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "negative rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "fractional rate accepted",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "quarter probe completes",
+      "passed": true
+    },
+    {
+      "measured": 0.2626052,
+      "name": "quarter target QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 0.2626052,
+      "name": "quarter runtime DLL QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 1.05042,
+      "name": "quarter unrelated DLL unscaled",
+      "passed": true
+    },
+    {
+      "measured": 0.264,
+      "name": "quarter tick32",
+      "passed": true
+    },
+    {
+      "measured": 0.264,
+      "name": "quarter tick64",
+      "passed": true
+    },
+    {
+      "measured": 0.264,
+      "name": "quarter multimedia",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "100x accepted",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "100x probe completes",
+      "passed": true
+    },
+    {
+      "measured": 105.64692,
+      "name": "100x target QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 105.64696,
+      "name": "100x runtime DLL QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 1.0564704,
+      "name": "100x unrelated DLL unscaled",
+      "passed": true
+    },
+    {
+      "measured": 105.648,
+      "name": "100x tick32",
+      "passed": true
+    },
+    {
+      "measured": 105.648,
+      "name": "100x tick64",
+      "passed": true
+    },
+    {
+      "measured": 105.648,
+      "name": "100x multimedia",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "second active session rejected",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "stop acknowledged",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "restored probe completes",
+      "passed": true
+    },
+    {
+      "measured": 1.0056168,
+      "name": "restored target QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 1.0056172,
+      "name": "restored runtime DLL QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 1.005618,
+      "name": "restored unrelated DLL unscaled",
+      "passed": true
+    },
+    {
+      "measured": 1.004,
+      "name": "restored tick32",
+      "passed": true
+    },
+    {
+      "measured": 1.004,
+      "name": "restored tick64",
+      "passed": true
+    },
+    {
+      "measured": 1.004,
+      "name": "restored multimedia",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "stop leaves game alive",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "new mapping reconnects same loaded DLL",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "reconnected rate applies",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "heartbeat loss restores 1x",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "lease restored probe completes",
+      "passed": true
+    },
+    {
+      "measured": 1.0033676,
+      "name": "lease restored target QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 1.00337,
+      "name": "lease restored runtime DLL QPC rate",
+      "passed": true
+    },
+    {
+      "measured": 1.0033712,
+      "name": "lease restored unrelated DLL unscaled",
+      "passed": true
+    },
+    {
+      "measured": 1.004,
+      "name": "lease restored tick32",
+      "passed": true
+    },
+    {
+      "measured": 1.004,
+      "name": "lease restored tick64",
+      "passed": true
+    },
+    {
+      "measured": 1.004,
+      "name": "lease restored multimedia",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "real lease test reconnect",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "real lease starts at 100x",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "100x does not accelerate owner lease",
+      "passed": true
+    },
+    {
+      "measured": 4984.0,
+      "name": "real wall-clock lease restores",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "separate owner attach",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "separate owner speed",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "owner exit restores without killing game",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "identity test reconnect",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "identity test speed",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "identity tamper restores 1x",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "late Wolf test attach",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "late Wolf speed",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "synthetic late Wolf loads",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "late Wolf restores and refuses coexistence",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "existing Wolf rejected before attach",
+      "passed": true
+    },
+    {
+      "measured": 0.0,
+      "name": "fixture exits cooperatively",
+      "passed": true
+    }
+  ],
+  "failed": 0,
+  "passed": 102,
+  "scope": "Synthetic child processes only; no real games, user files or APIs"
+}

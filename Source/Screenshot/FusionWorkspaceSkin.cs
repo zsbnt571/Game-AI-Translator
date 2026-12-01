@@ -42,8 +42,9 @@ internal static class WorkspaceSkin
             case "folder":Line(new(3,6),new(3,20),new(21,20),new(21,7),new(11,7),new(9,4),new(3,4),new(3,6));break;
             case "camera":g.DrawRectangle(p,2,6,20,15);Line(new(6,6),new(8,3),new(15,3),new(17,6));g.DrawEllipse(p,8,9,8,8);break;
             case "image":g.DrawRectangle(p,3,3,18,18);Line(new(4,18),new(10,11),new(14,15),new(17,10),new(21,14));g.DrawEllipse(p,7,6,3,3);break;
-            case "plus":Line(new(12,4),new(12,20));Line(new(4,12),new(20,12));break;
+            case "add":case "plus":Line(new(12,4),new(12,20));Line(new(4,12),new(20,12));break;
             case "minus":Line(new(4,12),new(20,12));break;
+            case "up":Line(new(6,15),new(12,9),new(18,15));break;
             case "down":Line(new(6,9),new(12,15),new(18,9));break;
             case "check":Line(new(5,12),new(10,17),new(20,6));break;
             case "lock":g.DrawRectangle(p,5,10,14,11);g.DrawArc(p,8,2,8,14,180,180);Line(new(8,8),new(8,10));Line(new(16,8),new(16,10));g.FillEllipse(b,11,14,2,2);break;

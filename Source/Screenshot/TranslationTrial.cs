@@ -75,5 +75,13 @@ internal static class TranslationTrial
 
 public partial class MainForm
 {
+    internal async Task<RecentGame[]> NativeGameTextLibrary()=>(await RecentStore()).SnapshotAll();
+    internal ApiSettings NativeGameTextProfile(string exe)
+    {
+        var cfg=_fusion!;
+        var id=cfg.GameProfileId(exe);
+        return MixedGameTranslation.ForGame(exe,cfg.GameSettings(UiSettings,exe),id,cfg.Name(id),selectLanguage:true);
+    }
+    internal string? NativeGameTextSelection()=>_selectedGame?.ExePath;
     internal TranslationTrialConfiguration NativeTrialConfiguration()=>TranslationTrial.Snapshot(_fusion!.State);
 }

@@ -50,6 +50,7 @@ public sealed partial class MainForm
             _fusion!.RequireGameReady(game.ExePath);
             var settings=ApiSettingsSnapshot.Copy(_fusion.GameSettings(UiSettings,game.ExePath));
             string profileName=_fusion.Name(_fusion.GameProfileId(game.ExePath));
+            long startedAt=System.Diagnostics.Stopwatch.GetTimestamp();
             session.Busy=true;_gameRootOperations[root]=session;ownsRoot=true;
             _manualScreenFeedback[game.ExePath]="正在开启屏幕翻译…";RenderGameSessionState();
             // Restoring owned plug-ins for a stopped target must not disturb
@@ -63,7 +64,7 @@ public sealed partial class MainForm
             });
             if(launched is {} pid)
             {
-                session.Launched(GameLaunchMode.Ordinary,null);
+                session.Launched(GameLaunchMode.Ordinary,null,startedAt:startedAt);
                 await RecordGameStartedAsync(game,pid);
             }
             _desktopLifetime.Token.ThrowIfCancellationRequested();

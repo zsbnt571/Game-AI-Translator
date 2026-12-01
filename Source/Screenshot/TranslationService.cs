@@ -49,10 +49,10 @@ public sealed class TranslationService
         cancellationToken.ThrowIfCancellationRequested();
         if(settings.SourceLanguage==SourceLanguageMode.Mixed && TranslationLanguagePolicy.Selected(settings).Length==0)
             throw new InvalidOperationException("请至少选择一种需要翻译的原文语言。");
-        var kept=items.Where(i=>!TranslationLanguagePolicy.ShouldTranslate(i.Text,settings)).ToDictionary(i=>i.Id,i=>i.Text,StringComparer.Ordinal);
+        var kept=items.Where(i=>!TranslationLanguagePolicy.NeedsProvider(i.Text,settings)).ToDictionary(i=>i.Id,i=>i.Text,StringComparer.Ordinal);
         var eligible=items.Where(i=>!kept.ContainsKey(i.Id)).Select(i=>i with {RequiredLiteralSpans=TranslationLanguageSpans.Required(i.Text,settings)}).ToArray();
         var result=eligible.Length==0?new TranslationBatchResult(new(StringComparer.Ordinal),0,0,[],false):
-            await TranslateEligibleBatchAsync(eligible,settings,progress,cancellationToken);
+            await TranslationQuota.Run(() => TranslationModelFallback.Run(settings,p=>TranslateEligibleBatchAsync(eligible,p,progress,cancellationToken)), cancellationToken);
         if(kept.Count==0)return result;
         var translations=new Dictionary<string,string>(result.Translations,StringComparer.Ordinal);
         foreach(var pair in kept)translations[pair.Key]=pair.Value;
@@ -143,16 +143,20 @@ public sealed class TranslationService
         return validated;
     }
 
-    public async Task<PlainTranslationResult> TranslatePlainAsync(
-        string text, ApiSettings settings, CancellationToken cancellationToken = default)
+    public Task<PlainTranslationResult> TranslatePlainAsync(string text, ApiSettings settings, CancellationToken cancellationToken = default)
+        => TranslationQuota.Run(() => TranslationModelFallback.Run(settings,p=>TranslatePlainOnceAsync(text,p,cancellationToken)), cancellationToken);
+
+    private async Task<PlainTranslationResult> TranslatePlainOnceAsync(
+        string text, ApiSettings settings, CancellationToken cancellationToken)
     {
         using var enhancementLifetime=CharacterGenderEnhancementPolicy.Link(settings,cancellationToken);
         cancellationToken=enhancementLifetime.Token;
         cancellationToken.ThrowIfCancellationRequested();
+        using var failureReply=TranslationFailureReplies.ForStandalone();
         bool plain=settings.RequestKind==TranslationRequestKind.PlainOrScreenshot;
         if(plain&&settings.SourceLanguage==SourceLanguageMode.Mixed&&TranslationLanguagePolicy.Selected(settings).Length==0)
             throw new InvalidOperationException("请至少选择一种需要翻译的原文语言。");
-        if(plain&&!TranslationLanguagePolicy.ShouldTranslate(text,settings))return new(text,0,0,0);
+        if(plain&&!TranslationLanguagePolicy.NeedsProvider(text,settings))return new(text,0,0,0);
         ValidateSettings(settings);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(settings.RequestTimeoutSeconds, 30, 180)));
@@ -167,6 +171,9 @@ public sealed class TranslationService
             try
             {
                 using var json = JsonDocument.Parse(raw.Body);
+                var choice=json.RootElement.GetProperty("choices")[0];
+                if(IsFilteredChoice(choice))
+                    throw new ProviderRefusalException("接口返回拒答或内容过滤，未提供译文。");
                 translated = json.RootElement.GetProperty("choices")[0]
                     .GetProperty("message").GetProperty("content").GetString()?.Trim();
             }
@@ -174,12 +181,19 @@ public sealed class TranslationService
             {
                 throw new InvalidDataException("服务已响应，但响应格式不是兼容 OpenAI 的聊天补全结果。请核对接口地址、模型及服务协议。", ex);
             }
-            if (string.IsNullOrWhiteSpace(translated)) throw new InvalidOperationException("API返回了空译文。");
+            if (string.IsNullOrWhiteSpace(translated)) throw new ProviderEmptyTranslationException("API返回了空译文。");
+            if(plain && TranslationAttemptStatus.Refusal(translated))throw new ProviderRefusalException("模型拒绝");
             if(plain&&(!TranslationLanguageSpans.Preserved(text,translated,settings)||!TranslationLanguagePolicy.MenuNamesPreserved(text,translated)||
                 TranslationLanguageSpans.UnchangedEligibleText(text,translated,settings)||
                 TranslationLanguageSpans.ResidualJapanese(text,translated,settings,settings.RequestTerms,EmbeddedTextSyntax.Generic)))
                 throw new InvalidDataException("译文改动了应保留的语言内容，或遗漏了需要翻译的内容，未采用此结果。");
             return new(translated, stats.Count, stats.WaitMs, raw.StatusCode);
+        }
+        catch(Exception error) when(error is InvalidDataException or ProviderEmptyTranslationException or ProviderRefusalException)
+        {
+            var reason=error switch { ProviderRefusalException => "provider-refusal", ProviderEmptyTranslationException => "empty-result", _ => "invalid-response" };
+            failureReply?.Save(new Dictionary<string,string>{{text,reason}});
+            throw;
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested&&!CharacterGenderEnhancementPolicy.Revoked(settings))
         {
@@ -192,6 +206,7 @@ public sealed class TranslationService
         ApiSettings settings, IProgress<TranslationProgress>? progress,
         RequestStats stats, CancellationToken cancellationToken, string mode)
     {
+        TranslationQuota.CheckBeforeSending();
         stats.Count++;
         var number = stats.Count;
         progress?.Report(new(TranslationStage.BuildingRequest, number, stats.WaitMs, "正在组装批量请求"));
@@ -228,13 +243,18 @@ public sealed class TranslationService
             var bytes = await ReadBodyAsync(response.Content, number, progress, stats, cancellationToken,
                 Math.Clamp(settings.FirstByteTimeoutSeconds, 10, 90));
             var body = Encoding.UTF8.GetString(bytes);
+            TranslationFailureReplies.Received(settings,(int)response.StatusCode,body);
             TranslationBoundaryDiagnostics.Record("ProductionRawCaptured",number.ToString(),null,body);
             TranslationBoundaryDiagnostics.Record("HttpStatus",number.ToString(),null,((int)response.StatusCode).ToString());
             WriteLog($"response body time={DateTimeOffset.Now:O} number={number} elapsed_ms={watch.ElapsedMilliseconds} bytes={bytes.Length} chars={body.Length}");
-            var metadata=InspectResponseMetadata(body, number, watch.ElapsedMilliseconds);
+            if (!response.IsSuccessStatusCode) TranslationQuota.CheckResponse((int)response.StatusCode, body);
+            if(TranslationModelFallback.LanguageUnsupported((int)response.StatusCode,body))throw new TranslationModelFallback.UnsupportedLanguage();
+            var metadata=InspectResponseMetadata(body, number, watch.ElapsedMilliseconds,settings);
             stats.PromptTokens+=metadata.PromptTokens;
             stats.CompletionTokens+=metadata.CompletionTokens;
             stats.TotalTokens+=metadata.TotalTokens;
+            if ((response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.UnprocessableEntity)&&ProviderRejectedBody(body))
+                throw new ProviderRefusalException("接口拒绝翻译此请求。");
             if (!response.IsSuccessStatusCode)
                 throw new TranslationHttpException((int)response.StatusCode,ApiConnectionPolicy.HttpFailure((int)response.StatusCode,ApiConnectionPolicy.HasKey(settings),ExtractApiError(body)));
             progress?.Report(new(TranslationStage.ParsingResponse, number, stats.WaitMs, "正在解析翻译结果"));
@@ -461,7 +481,7 @@ public sealed class TranslationService
                 .GetProperty("content").GetString()?.Trim() ?? "";
         }
         catch (Exception ex) { throw new BatchJsonException($"无法解析API响应：{SafeSnippet(responseBody)}", ex); }
-        if (string.IsNullOrWhiteSpace(content)) throw new BatchJsonException("API返回了空译文。");
+        if (string.IsNullOrWhiteSpace(content)) throw new ProviderEmptyTranslationException("API返回了空译文。");
         var matches = Regex.Matches(content, @"\[\[((?:SEG|GRP)\d{3,})\]\]\s*([\s\S]*?)(?=\[\[(?:SEG|GRP)\d{3,}\]\]|$)", RegexOptions.IgnoreCase);
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (Match match in matches)
@@ -501,9 +521,27 @@ public sealed class TranslationService
         return request;
     }
 
+    internal static bool IsFilteredChoice(JsonElement choice)
+    {
+        if(choice.ValueKind!=JsonValueKind.Object)return false;
+        if(choice.TryGetProperty("finish_reason",out var finish)&&finish.ToString()=="content_filter")return true;
+        if(!choice.TryGetProperty("message",out var message)||message.ValueKind!=JsonValueKind.Object)return false;
+        if(message.TryGetProperty("refusal",out var refusal)&&refusal.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(refusal.GetString()))return true;
+        return message.TryGetProperty("content",out var body)&&body.ValueKind==JsonValueKind.Array&&
+            body.EnumerateArray().Any(part=>part.ValueKind==JsonValueKind.Object&&part.TryGetProperty("type",out var type)&&type.ToString()=="refusal");
+    }
+    internal static bool ProviderRejectedBody(string body)
+    {
+        try{
+            using var json=JsonDocument.Parse(body);
+            if(json.RootElement.ValueKind!=JsonValueKind.Object||!json.RootElement.TryGetProperty("error",out var error)||error.ValueKind!=JsonValueKind.Object)return false;
+            return new[]{"code","type"}.Any(k=>error.TryGetProperty(k,out var v)&&v.ToString() is "content_filter" or "content_policy_violation" or "content_filter_error" or "ResponsibleAIPolicyViolation" or "data_inspection_failed");
+        }catch(JsonException){return false;}
+    }
+    internal static readonly AsyncLocal<string?> CatalogUsageJob=new();
     private sealed record ResponseMetadata(int PromptTokens=0,int CompletionTokens=0,int TotalTokens=0);
 
-    private static ResponseMetadata InspectResponseMetadata(string responseBody, int requestNumber, long elapsedMs)
+    private static ResponseMetadata InspectResponseMetadata(string responseBody, int requestNumber, long elapsedMs,ApiSettings settings)
     {
         try
         {
@@ -516,9 +554,11 @@ public sealed class TranslationService
                 ? reasoningElement.GetString() ?? "" : "";
             var finishReason = choice.TryGetProperty("finish_reason", out var finishElement)
                 ? finishElement.ToString() : "(missing)";
-            var promptTokens=0;var completionTokens=0;var totalTokens=0;
+            var promptTokens=0;var completionTokens=0;var totalTokens=0;int? cachedTokens=null;
             if(json.RootElement.TryGetProperty("usage",out var usage)&&usage.ValueKind==JsonValueKind.Object)
             {
+                TranslationCostEstimate.Observe(settings,usage);
+                if(usage.TryGetProperty("prompt_tokens_details",out var details)&&details.ValueKind==JsonValueKind.Object&&details.TryGetProperty("cached_tokens",out var cached)&&cached.TryGetInt32(out var cachedInput))cachedTokens=cachedInput;
                 if(usage.TryGetProperty("prompt_tokens",out var prompt)&&prompt.TryGetInt32(out var parsedPrompt))promptTokens=parsedPrompt;
                 if(usage.TryGetProperty("completion_tokens",out var completion)&&completion.TryGetInt32(out var parsedCompletion))completionTokens=parsedCompletion;
                 if(usage.TryGetProperty("total_tokens",out var total)&&total.TryGetInt32(out var parsedTotal))totalTokens=parsedTotal;
@@ -527,7 +567,7 @@ public sealed class TranslationService
                      $"content_chars={content.Length} content_bytes={Encoding.UTF8.GetByteCount(content)} " +
                      $"reasoning_chars={reasoning.Length} reasoning_bytes={Encoding.UTF8.GetByteCount(reasoning)} " +
                      $"finish_reason={Safe(finishReason)} " +
-                     $"prompt_tokens={promptTokens} completion_tokens={completionTokens} total_tokens={totalTokens}");
+                     $"prompt_tokens={promptTokens} completion_tokens={completionTokens} total_tokens={totalTokens} cached_input_tokens={cachedTokens?.ToString()??"unknown"} job_id={CatalogUsageJob.Value??"none"}");
             return new(promptTokens,completionTokens,totalTokens);
         }
         catch (Exception ex)
@@ -631,7 +671,7 @@ public sealed class TranslationService
         string content;
         try{using var envelope=JsonDocument.Parse(responseBody);content=envelope.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()?.Trim()??"";}
         catch(Exception ex){throw new BatchJsonException("MalformedJson: 无法解析 API 响应外层 JSON。",ex);}
-        if(string.IsNullOrWhiteSpace(content))throw new BatchJsonException("MalformedJson: API 返回了空译文。");
+        if(string.IsNullOrWhiteSpace(content))throw new ProviderEmptyTranslationException("MalformedJson: API 返回了空译文。");
         var values=new Dictionary<string,string>(StringComparer.Ordinal);var allocations=new Dictionary<string,TranslationAllocationSegment[]>(StringComparer.Ordinal);var same=new HashSet<string>(StringComparer.Ordinal);var conflicts=new HashSet<string>(StringComparer.Ordinal);
         void Add(string id,string value)
         {
@@ -693,7 +733,7 @@ public sealed class TranslationService
                 .GetProperty("message").GetProperty("content").GetString()?.Trim() ?? "";
         }
         catch (Exception ex) { throw new BatchJsonException("无法解析 API 响应外层 JSON。", ex); }
-        if (string.IsNullOrWhiteSpace(content)) throw new BatchJsonException("API 返回了空译文。");
+        if (string.IsNullOrWhiteSpace(content)) throw new ProviderEmptyTranslationException("API 返回了空译文。");
 
         var responseHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
         Exception? lastError = null;
@@ -821,7 +861,7 @@ public sealed class TranslationService
                 .GetProperty("message").GetProperty("content").GetString()?.Trim() ?? "";
         }
         catch (Exception ex) { throw new BatchJsonException($"无法解析API响应外层JSON。响应片段：{SafeSnippet(responseBody)}", ex); }
-        if (string.IsNullOrWhiteSpace(content)) throw new BatchJsonException("API返回了空译文。");
+        if (string.IsNullOrWhiteSpace(content)) throw new ProviderEmptyTranslationException("API返回了空译文。");
         content = StripMarkdownFence(content);
         try
         {

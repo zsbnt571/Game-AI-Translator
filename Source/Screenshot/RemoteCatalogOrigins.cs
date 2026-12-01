@@ -44,6 +44,24 @@ internal sealed class RemoteCatalogOrigins
         // session must opt in with its own engine identity. Never infer a name
         // from capitalization, an internal variable, or a different page.
         values.AddRange(ReadNames(page,rows,expectedEngine));
+        if(expectedEngine=="renpy" && rows.ValueKind==JsonValueKind.Array && rows.GetArrayLength()<=2048
+            && page.TryGetProperty("dataCandidates",out var candidates) && candidates.ValueKind==JsonValueKind.Array
+            && candidates.GetArrayLength()<=rows.GetArrayLength())
+        {
+            foreach(var item in candidates.EnumerateArray())
+            {
+                if(item.ValueKind!=JsonValueKind.Array || item.GetArrayLength()!=3
+                    || item[0].ValueKind!=JsonValueKind.Number || !item[0].TryGetInt32(out int index)
+                    || index<0 || index>=rows.GetArrayLength() || rows[index].ValueKind!=JsonValueKind.String
+                    || item[1].ValueKind!=JsonValueKind.String || item[2].ValueKind!=JsonValueKind.Number
+                    || !item[2].TryGetInt32(out int line) || line<1)continue;
+                string path=item[1].GetString()!,source=rows[index].GetString()!;
+                if(path.Length>512 || path.Any(char.IsControl) || path.Contains('\\') || path.Contains(':')
+                    || path.Length>0 && path.Split('/').Any(part=>part is "" or "." or "..")
+                    || source.Length is 0 or >6000 || source.Contains('\0'))continue;
+                values.Add(new(source,path,$"line:{line}","","renpy-data-candidate",Container:"renpy-runtime-catalog"));
+            }
+        }
         if(page.TryGetProperty("warnings",out var warningRows))
         {
             if(warningRows.ValueKind!=JsonValueKind.Array)

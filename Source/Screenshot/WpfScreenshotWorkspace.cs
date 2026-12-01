@@ -21,7 +21,7 @@ internal sealed class WpfScreenshotWorkspace : WC.Grid, IDisposable
     private readonly WC.TextBlock records = new(), count = new(), pageNumber = new(), status = new(), heading = new(), profileLabel = new(), historyTitle = new(), historyNote = new(), emptyHistory = new();
     private readonly WC.ComboBox profile = new() { MinWidth = 24, MinHeight = 36, DisplayMemberPath = nameof(WorkspaceProfileChoice.Label), SelectedValuePath = nameof(WorkspaceProfileChoice.Id) };
     private readonly WC.ComboBox date = new() { Width = 97, Height = 27, MinHeight = 0, HorizontalAlignment = W.HorizontalAlignment.Left, Padding = new(6, 2, 6, 2) };
-    private readonly WC.TextBox search = new() { Height = 33, Margin = new(0, 13, 0, 8), Padding = new(9, 4, 9, 4), MinWidth = 0 };
+    private readonly WC.TextBox search = new() { Height = 33, Padding = new(9, 4, 9, 4), MinWidth = 0 };
     private readonly WC.GridSplitter splitter;
     private readonly WpfScreenshotPane left, right;
     private readonly WpfScreenshotHistory historyList;
@@ -100,6 +100,7 @@ internal sealed class WpfScreenshotWorkspace : WC.Grid, IDisposable
             if (IsVisible) { refreshQueue.Request(); refreshQueue.Flush(); }
         };
         refreshQueue.Suspended = !IsVisible;
+        SizeChanged+=(_,e)=>{if(e.WidthChanged)historyBorder.Width=model.HistoryVisible?Math.Clamp(e.NewSize.Width*.19,202,334):64;};
         Refresh();
     }
     private void Add(W.FrameworkElement view, string suffix)
@@ -119,12 +120,35 @@ internal sealed class WpfScreenshotWorkspace : WC.Grid, IDisposable
         historyTitle.FontWeight = W.FontWeights.SemiBold; historyTitle.VerticalAlignment = count.VerticalAlignment = W.VerticalAlignment.Center; count.FontSize = 11;
         historyHeader.Children.Add(historyTitle); WC.Grid.SetColumn(count, 1); historyHeader.Children.Add(count); WC.Grid.SetColumn(collapse, 2); historyHeader.Children.Add(collapse);
         W.Automation.AutomationProperties.SetAutomationId(search, "ScreenshotHistorySearch"); W.Automation.AutomationProperties.SetName(search, UiLanguage.Text("搜索原文或译文")); search.ToolTip = UiLanguage.Text("搜索原文或译文"); WpfUiLanguage.Property(search,W.Automation.AutomationProperties.NameProperty,"搜索原文或译文"); WpfUiLanguage.Property(search,W.FrameworkElement.ToolTipProperty,"搜索原文或译文");
-        WC.Grid.SetRow(search, 1); WC.Grid.SetColumnSpan(search, 3); historyHeader.Children.Add(search);
+        var searchFrame = new WC.Grid { Margin = new(0, 13, 0, 8) };
+        searchFrame.Children.Add(search);
+        WpfSearchInteraction.AddClearButton(searchFrame, search);
+        WC.Grid.SetRow(searchFrame, 1); WC.Grid.SetColumnSpan(searchFrame, 3); historyHeader.Children.Add(searchFrame);
         search.TextChanged += (_, _) => { if (!refreshing) model.Search(search.Text); };
         WC.Grid.SetRow(date, 2); WC.Grid.SetColumnSpan(date, 3); historyHeader.Children.Add(date);
         date.SelectionChanged += (_, _) => { if (!refreshing) model.SetDate(date.SelectedIndex); };
         date.PreviewMouseWheel += (_, e) => { if (!date.IsDropDownOpen) e.Handled = true; };
     }
+    internal bool EditingHistoryQuery => search.IsKeyboardFocusWithin && search.Text.Length > 0;
+
+    internal void RegisterHistoryFind(W.Window window)
+    {
+        W.Automation.AutomationProperties.SetAcceleratorKey(search, "Ctrl+F");
+        window.CommandBindings.Add(new WI.CommandBinding(WI.ApplicationCommands.Find, (_, e) =>
+        {
+            model.SetHistoryVisible(true);
+            Refresh();
+            search.Focus();
+            search.SelectAll();
+            e.Handled = true;
+        }, (_, e) =>
+        {
+            if (!IsVisible) return;
+            e.CanExecute = true;
+            e.Handled = true;
+        }));
+    }
+
     private void ShowOverflow()
     {
         var menu = new WC.ContextMenu();
@@ -132,7 +156,7 @@ internal sealed class WpfScreenshotWorkspace : WC.Grid, IDisposable
         {
             if (b.Visibility == W.Visibility.Visible) continue;
             var label = actions.First(x => ReferenceEquals(x.Button, b)).Text;
-            var item = new WC.MenuItem { Header = UiLanguage.Text(label), IsEnabled = b.IsEnabled };
+            var item = WpfUiLanguage.MenuItem(label, b.IsEnabled);
             item.Click += (_, _) => b.RaiseEvent(new W.RoutedEventArgs(WC.Primitives.ButtonBase.ClickEvent)); menu.Items.Add(item);
         }
         Open(menu, overflow);
@@ -216,7 +240,7 @@ internal sealed class WpfScreenshotWorkspace : WC.Grid, IDisposable
             emptyHistory.Text = UiLanguage.Text(model.History.EmptyMessage); emptyHistory.Visibility = model.History.Count == 0 ? W.Visibility.Visible : W.Visibility.Collapsed;
             left.Refresh(); right.Refresh(); historyList.Refresh(); RefreshStatus();
             bool expanded = model.HistoryVisible;
-            historyBorder.Width = expanded ? 262 : 72; history.Visibility = expanded ? W.Visibility.Visible : W.Visibility.Collapsed; rail.Visibility = expanded ? W.Visibility.Collapsed : W.Visibility.Visible;
+            historyBorder.Width = expanded ? Math.Clamp(ActualWidth*.19,202,334) : 64; history.Visibility = expanded ? W.Visibility.Visible : W.Visibility.Collapsed; rail.Visibility = expanded ? W.Visibility.Collapsed : W.Visibility.Visible;
             var p = ScreenshotRebuildStyle.Palette; Background = WpfDrawing.Brush(p.Main); toolbarBorder.Background = WpfDrawing.Brush(p.Secondary); toolbarBorder.BorderBrush = historyBorder.BorderBrush = WpfDrawing.Brush(p.Border);
             historyBorder.Background = WpfDrawing.Brush(p.Main.GetBrightness() > .5f ? Color.FromArgb(237, 243, 251) : p.Secondary);
             foreach (var label in new[] { heading, profileLabel, historyTitle }) label.Foreground = WpfDrawing.Brush(p.Text);

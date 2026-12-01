@@ -98,6 +98,7 @@ internal static class WebTextCatalog
         try{localized.Complete(Add,preferredLanguage.Length>0?preferredLanguage:null);unlocalized.UnionWith(localized.UnlocalizedSourceTexts);}
         catch(IOException){issues.Add(new(CatalogIssueKind.Limited,"语言资源","语言候选达到本次读取上限，当前可见文本继续补译"));}
         return new(texts.ToArray(),files,issues.Select(i=>i.Source+"："+i.Reason).ToArray()){
+            AvailableLanguages=[..localized.AvailableLanguages.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)],
             SelectedLanguage=localized.SelectedLanguage,TrustedSourceTexts=new HashSet<string>(localized.TrustedSourceTexts,StringComparer.Ordinal),UnlocalizedSourceTexts=unlocalized,
             SkippedByLanguage=localized.SkippedByLanguage,Report=new(false,issues.ToArray())};
     }

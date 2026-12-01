@@ -308,7 +308,22 @@ namespace Fusion.UnityEmbedded
                     catch{page.Failed=true;throw;}
                     pageFonts.Add(page.Font);
                 }
-                stage="clone";object clone;
+                stage="clone";var clone=AttachFaces(original,pageFonts);
+                if(!alive(clone))throw new NotSupportedException();
+                LastError=null;Status="static-pages-ready";return clone;
+            }
+            catch(Exception error){while(error is TargetInvocationException&&error.InnerException!=null)error=error.InnerException;LastError=error;Status="static-"+stage+"-"+error.GetType().Name;retries[key]=clock.ElapsedMilliseconds+10000;return null;}
+        }
+        // Clone the control's original face before adding any game or system
+        // fallback. Other controls can continue using the authored asset.
+        internal object AttachFaces(object original,IEnumerable<object> fallbacks)
+        {
+            int origin;
+            if(!cloneOrigins.TryGetValue(id(original),out origin))origin=id(original);
+            bool legacy=original.GetType().GetProperty("fallbackFontAssetTable")==null;
+            try
+            {
+                object clone;
                 if(cloneIds.Contains(id(original)))clone=original;
                 else if(!clones.TryGetValue(id(original),out clone)||!alive(clone))
                 {if(clones.Count>=128)throw new InvalidOperationException();clone=Clone(original);clones[id(original)]=clone;cloneIds.Add(id(clone));cloneOrigins[id(clone)]=origin;}
@@ -322,12 +337,13 @@ namespace Fusion.UnityEmbedded
                     int count=N(Get(old,"Count"));if(count<0||count>128)throw new InvalidDataException();var item=listType.GetMethod("get_Item",new[]{typeof(int)});
                     for(int i=0;i<count;i++){object value=item.Invoke(old,new object[]{i});if(alive(value))values.Add(value);}
                 }
-                foreach(object value in pageFonts)if(!values.Any(v=>id(v)==id(value)))values.Add(value);
+                foreach(object value in fallbacks)if(!values.Any(v=>id(v)==id(value)))values.Add(value);
                 if(legacy)legacyFallback.SetValue(clone,NewList(legacyFallback.FieldType,values));else fallback.SetValue(clone,NewList(fallback.PropertyType,values),null);
-                clone.GetType().GetMethod(legacy?"ReadFontDefinition":"ReadFontAssetDefinition",Type.EmptyTypes).Invoke(clone,null);
-                LastError=null;Status="static-pages-ready";return clone;
+                var read=clone.GetType().GetMethod(legacy?"ReadFontDefinition":"ReadFontAssetDefinition",Type.EmptyTypes);
+                if(read!=null)read.Invoke(clone,null);
+                return clone;
             }
-            catch(Exception error){while(error is TargetInvocationException&&error.InnerException!=null)error=error.InnerException;LastError=error;Status="static-"+stage+"-"+error.GetType().Name;retries[key]=clock.ElapsedMilliseconds+10000;return null;}
+            catch(Exception error){LastError=error;return null;}
         }
         // Called only after all component references were restored by the bridge.
         internal void Dispose()

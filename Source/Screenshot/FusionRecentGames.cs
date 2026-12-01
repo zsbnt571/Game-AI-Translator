@@ -8,7 +8,7 @@ internal sealed record RecentGame(string Id,string Name,string ExePath,DateTimeO
     bool Saved=false,DateTimeOffset? SavedAt=null,DateTimeOffset? RecentAt=null,
     bool IconManual=false,bool CoverManual=false,string NameSource="file",string IconOrigin="automatic",string CoverOrigin="automatic",
     ArtworkSource? IconPreference=null,ArtworkSource? CoverPreference=null,long ArtworkVersion=0,
-    string? IconSourceUrl=null,string? CoverSourceUrl=null,CoverFraming? CoverFrame=null);
+    string? IconSourceUrl=null,string? CoverSourceUrl=null,CoverFraming? CoverFrame=null,string? TranslationOrigin=null);
 
 // Separate from OCR history, settings, credentials and installation ledgers.
 internal sealed class RecentGameStore
@@ -17,6 +17,7 @@ internal sealed class RecentGameStore
     private readonly object gate=new();
     private readonly string root,file;
     private List<RecentGame> games=[];
+    private string? loadedDocument;
     private sealed record QualityCache(string Path,long Length,long Written,CoverQualityResult Result);
     private readonly Dictionary<string,QualityCache> coverQuality=new(StringComparer.Ordinal);
     private readonly Dictionary<string,long> identityVersions=new(StringComparer.Ordinal);
@@ -31,7 +32,17 @@ internal sealed class RecentGameStore
         try
         {
             if(new FileInfo(file).Length>8_000_000)throw new InvalidDataException();
-            var doc=JsonSerializer.Deserialize<Document>(File.ReadAllText(file));
+            Document? doc;
+            try
+            {
+                loadedDocument=AtomicDataRead.SnapshotText(file);
+                doc=JsonSerializer.Deserialize<Document>(loadedDocument);
+            }
+            catch(IOException)
+            {
+                doc=JsonSerializer.Deserialize<Document>(AtomicDataRead.Text(Path.Combine(root,"games.previous.json")));
+                Writable=false;
+            }
             if(doc is null||doc.Version is not (1 or 2 or 3)||doc.Games is null||doc.Games.Count>10000||doc.RecentLimit is <1 or >1000)throw new InvalidDataException();
             var ids=new HashSet<string>(StringComparer.Ordinal);var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var item in doc.Games)
@@ -70,9 +81,9 @@ internal sealed class RecentGameStore
     }
     internal static string Normalize(string path)=>Path.GetFullPath(path.Trim()).TrimEnd(Path.DirectorySeparatorChar);
     internal RecentGame[] Snapshot(bool saved=false)
-    {lock(gate)return saved?games.Where(x=>x.Saved).OrderBy(x=>x.SavedAt??DateTimeOffset.MinValue).ThenBy(x=>x.Id).ToArray():
-        games.Where(x=>x.RecentAt.HasValue).OrderByDescending(x=>x.RecentAt).ThenBy(x=>x.Id).Take(RecentLimit).ToArray();}
-    internal RecentGame[] SnapshotAll(){lock(gate)return games.OrderByDescending(x=>x.RecentAt??x.SavedAt??x.SelectedAt).ThenBy(x=>x.Id).ToArray();}
+    {lock(gate)return saved?games.Where(x=>x.Saved&&!LibraryImport.IsMacMetadata(x.ExePath)).OrderBy(x=>x.SavedAt??DateTimeOffset.MinValue).ThenBy(x=>x.Id).ToArray():
+        games.Where(x=>x.RecentAt.HasValue&&!LibraryImport.IsMacMetadata(x.ExePath)).OrderByDescending(x=>x.RecentAt).ThenBy(x=>x.Id).Take(RecentLimit).ToArray();}
+    internal RecentGame[] SnapshotAll(){lock(gate)return games.Where(x=>!LibraryImport.IsMacMetadata(x.ExePath)).OrderByDescending(x=>x.RecentAt??x.SavedAt??x.SelectedAt).ThenBy(x=>x.Id).ToArray();}
     internal RecentGame? Find(string path){var p=Normalize(path);lock(gate)return games.FirstOrDefault(x=>StringComparer.OrdinalIgnoreCase.Equals(x.ExePath,p));}
     private static List<RecentGame> Trim(List<RecentGame> list,int limit)
     {
@@ -84,38 +95,46 @@ internal sealed class RecentGameStore
     {
         if(!Writable)throw new InvalidOperationException(Notice);
         Directory.CreateDirectory(root);var temp=Path.Combine(root,Guid.NewGuid().ToString("N")+".tmp");
+        using var writer=new Mutex(false,@"Local\Fusion.GameLibrary."+CatalogPersistence182.Hash(Path.GetFullPath(file).ToUpperInvariant()));
+        bool acquired;
+        try { acquired=writer.WaitOne(350); } catch(AbandonedMutexException){acquired=true;}
+        if(!acquired)throw new IOException("另一进程正在保存游戏库，请稍后重试。");
         try
         {
             using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {JsonSerializer.Serialize(stream,new Document(3,next,limit??RecentLimit),new JsonSerializerOptions{WriteIndented=true});stream.Flush(true);}
-            if(File.Exists(file))File.Replace(temp,file,Path.Combine(root,"games.previous.json"));else File.Move(temp,file);
+            var committed=AtomicDataRead.Text(temp);
+            if(File.Exists(file))
+            {
+                if(loadedDocument==null||AtomicDataRead.Text(file)!=loadedDocument)
+                    throw new IOException("游戏库已有更新，请刷新后再保存。");
+                File.Replace(temp,file,Path.Combine(root,"games.previous.json"));
+            }
+            else if(loadedDocument!=null)throw new IOException("游戏库暂时无法读取，请稍后重试。");
+            else File.Move(temp,file);
+            loadedDocument=committed;
             games=next;RecentLimit=limit??RecentLimit;
         }
-        finally{if(File.Exists(temp))File.Delete(temp);}
+        finally{try{if(File.Exists(temp))File.Delete(temp);}finally{writer.ReleaseMutex();}}
     }
     internal RecentGame Select(string name,string path,string? relinkId=null,bool usage=true)
     {
         path=Normalize(path);
+        if(LibraryImport.IsMacMetadata(path)) throw new ArgumentException("请选择游戏 EXE 文件。");
         lock(gate)
         {
             var same=games.FirstOrDefault(x=>StringComparer.OrdinalIgnoreCase.Equals(x.ExePath,path));
             var old=relinkId is null?same:games.FirstOrDefault(x=>x.Id==relinkId);
             if(relinkId is not null&&old is null)throw new InvalidOperationException("该游戏记录已不存在，请重新选择。");
             if(old is null&&same is null&&games.Count>=10000)throw new InvalidOperationException("游戏身份记录已达安全上限，原有记录仍保留。");
-            var now=DateTimeOffset.UtcNow;RecentGame value;
-            if(same is not null&&old is not null&&same.Id!=old.Id)
-            {
-                value=same with{Saved=same.Saved||old.Saved,SavedAt=new[]{same.SavedAt,old.SavedAt}.Min(),
-                    RecentAt=usage?now:new[]{same.RecentAt,old.RecentAt}.Max()};
-            }
-            else
-            {
-                var changed=old is not null&&!StringComparer.OrdinalIgnoreCase.Equals(old.ExePath,path);
-                value=new(old?.Id??Guid.NewGuid().ToString("N"),old is {NameSource:"window" or "manual"}?old.Name:name,path,usage?now:old?.SelectedAt??default,
-                    changed&&old?.IconManual!=true?null:old?.Icon,old?.Cover,changed?null:old?.IconStamp,
-                    old?.Saved??false,old?.SavedAt,usage?now:old?.RecentAt,
-                    old?.IconManual??false,old?.CoverManual??false,old?.NameSource??"file",old?.IconOrigin??"automatic",old?.CoverOrigin??"automatic",old?.IconPreference,old?.CoverPreference,old?.ArtworkVersion??0,old?.IconSourceUrl,old?.CoverSourceUrl,old?.CoverFrame);
-            }
+            if(same is not null && old is not null && same.Id!=old.Id)
+                throw new InvalidOperationException("该程序已属于另一个游戏记录，请选择本游戏的程序；两份笔记均已保留。");
+            var now=DateTimeOffset.UtcNow;
+            var changed=old is not null&&!StringComparer.OrdinalIgnoreCase.Equals(old.ExePath,path);
+            var value=new RecentGame(old?.Id??Guid.NewGuid().ToString("N"),old is {NameSource:"window" or "manual"}?old.Name:name,path,usage?now:old?.SelectedAt??default,
+                changed&&old?.IconManual!=true?null:old?.Icon,old?.Cover,changed?null:old?.IconStamp,
+                old?.Saved??false,old?.SavedAt,usage?now:old?.RecentAt,
+                old?.IconManual??false,old?.CoverManual??false,old?.NameSource??"file",old?.IconOrigin??"automatic",old?.CoverOrigin??"automatic",old?.IconPreference,old?.CoverPreference,old?.ArtworkVersion??0,old?.IconSourceUrl,old?.CoverSourceUrl,old?.CoverFrame,old?.TranslationOrigin??(changed?old!.ExePath:null));
             // Merely browsing an existing entry must not rewrite the store or
             // fan out a library rebuild. Launch/usage and real edits still do.
             if(old is not null&&value==old&&same?.Id==old.Id)return old;
@@ -130,7 +149,7 @@ internal sealed class RecentGameStore
         path=Normalize(path);
         // Revalidate before committing; a library relocation must never merge
         // two identities (their notes and metadata belong to separate IDs).
-        if(!File.Exists(path)||!path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
+        if(LibraryImport.IsMacMetadata(path)||!File.Exists(path)||!path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("请选择仍然存在的游戏 EXE 文件。");
         lock(gate)
         {
@@ -141,13 +160,30 @@ internal sealed class RecentGameStore
             if(!changed)return old;
             // The user relocated this existing named item, not a newly imported
             // executable. Keep its displayed name through future detection.
-            var moved=old with{ExePath=path,NameSource=old.NameSource is "manual" or "window"?old.NameSource:"manual",
+            var moved=old with{ExePath=path,TranslationOrigin=old.TranslationOrigin??old.ExePath,NameSource=old.NameSource is "manual" or "window"?old.NameSource:"manual",
                 Icon=old.IconManual?old.Icon:null,IconStamp=null};
             Commit(games.Select(x=>x.Id==id?moved:x).ToList());
             identityVersions[id]=identityVersions.GetValueOrDefault(id)+1;
             Changed?.Invoke();return moved;
         }
     }
+    internal void UseTranslationLocation(string id,RecentGame source)
+    {
+        lock(gate)
+        {
+            var target=games.First(g=>g.Id==id);
+            if(target.Id==source.Id)return;
+            string from=source.TranslationOrigin??source.ExePath;
+            if(string.Equals(target.TranslationOrigin,from,StringComparison.OrdinalIgnoreCase))return;
+            if(target.TranslationOrigin!=null || MixedGameTranslation.Read(target.ExePath).Editions.Length!=0
+                || Directory.Exists(Path.Combine(TranslationRoute.DataRoot(target.ExePath),"translation-workspace"))
+                || Directory.Exists(TranslationCacheReset.DirectoryFor(target.ExePath)))
+                throw new IOException(UiLanguage.Text("这个游戏已有译文，请关联版本。"));
+            Commit(games.Select(g=>g.Id==id?target with{TranslationOrigin=from}:g).ToList());
+        }
+        Changed?.Invoke();
+    }
+
     internal void SetSaved(string id,bool saved)
     {lock(gate){Commit(games.Select(x=>x.Id==id?x with{Saved=saved,SavedAt=saved?(x.SavedAt??DateTimeOffset.UtcNow):null}:x).ToList());Changed?.Invoke();}}
     internal void RemoveRecent(string id)

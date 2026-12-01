@@ -39,12 +39,12 @@ public sealed partial class MainForm
         private static double? Metric(JsonElement reply,string key)=>reply.TryGetProperty(key,out var value)&&value.ValueKind==JsonValueKind.Number&&value.TryGetDouble(out double number)&&double.IsFinite(number)&&number>=0?number:null;
         internal string Feedback(double rate,bool current)
         {
-            string multiplier=rate.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture);
-            if(!current||Unavailable)return "已保留 "+multiplier+"× 设置；当前状态尚未确认，可再次应用。";
+            string multiplier=rate.ToString("0.##",UiLanguage.DisplayCulture);
+            if(!current||Unavailable)return UiLanguage.Format($"已保留 {multiplier}× 设置；当前状态尚未确认，可再次应用。");
             return State switch
             {
-                "paused"=>"已设置 "+multiplier+"×；游戏暂停，恢复后继续。",
-                "game-controlled"=>"游戏临时控制速度，已保留 "+multiplier+"× 设置。",
+                "paused"=>UiLanguage.Format($"已设置 {multiplier}×；游戏暂停，恢复后继续。"),
+                "game-controlled"=>UiLanguage.Format($"游戏临时控制速度，已保留 {multiplier}× 设置。"),
                 "idle"=>"已恢复 1×。",
                 _=>""
             };
@@ -61,12 +61,13 @@ public sealed partial class MainForm
     // These adapters require an explicit capability acknowledgement on the
     // current game's connection. Merely seeing a running process is not enough.
     private static bool EngineTimeSpeed(GameInfo game)=>game.AdapterId is "godot3" or "godot4" or "unity-mono" or "unity-il2cpp" or "web-construct" or "rgss" or "web-rpg";
+    private static bool ConnectedEngineSpeed(GameInfo game)=>game.AdapterId=="unreal"||EngineTimeSpeed(game);
     private static bool IntegerGameSpeed(GameInfo game)=>game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz" or "web-rpg" or "rgss";
     private static bool RequiresRpgSpeedBridge(GameInfo game)=>game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz" or "web-rpg" or "rgss" or "wolf";
     private GameDataSession? IndependentSpeedConnection(GameInfo game)
     {
         if(_independentSpeedRuntime?.Status(game.ExePath).Active==true)return null;
-        if(EngineTimeSpeed(game))
+        if(ConnectedEngineSpeed(game))
         {
             if(!_modificationAuthorizations.TryGetValue(game.ExePath,out var grant)||grant.Connection is null)return null;
             var bound=_embeddedTranslationSessions.GetValueOrDefault(game.ExePath);
@@ -93,14 +94,14 @@ public sealed partial class MainForm
             // A transport can appear during the first speed request. That is not
             // a new UI session and must not discard the in-flight preview.
             string context=game.ExePath+"|"+_gameSessions.Get(game).Revision+"|"+ModificationSpeedState.ContextFor(connection);
-            string reason=!authorized?(!string.IsNullOrEmpty(native?.Message)?native.Message:"请先开启修改，再调整游戏速度。") :!running?"正在等待游戏启动…":
+            string reason=!authorized?(_gameSessions.Get(game).ModificationEndedReason is {Length:>0} ended?ended:!string.IsNullOrEmpty(native?.Message)?native.Message:"请先开启修改，再调整游戏速度。") :!running?"正在等待游戏启动…":
                 _independentSpeedMessages.GetValueOrDefault(game.ExePath)??(connection is null?native?.Message:null)??"";
             if(authorized&&running&&reason.Length==0&&saved is {StatusCurrent:true})reason=saved.Status.Reason;
             if(busy)reason=game.AdapterId=="rgss"?"正在等待游戏确认速度；如未切回，请从任务栏返回游戏。":"正在应用游戏速度…";
             if(running&&!busy&&reason.Length==0)reason=connection is null?
-                RequiresRpgSpeedBridge(game)?"当前游戏未连接专用速度组件，请保存并退出后点击开启修改并启动。":EngineTimeSpeed(game)?"当前未连接引擎速度控制；调整时将尝试通用计时。":"通用加速（实验）；效果取决于游戏。点击恢复 1× 返回正常速度。":
-                integer?"加快游戏逻辑推进；高倍率受游戏负载限制，不加速音频。恢复 1× 返回原有速度。":EngineTimeSpeed(game)?"引擎时间倍率；不加速音频和使用真实时间的剧情。恢复 1× 会还原修改前的倍率。":"用于加快剧情和等待；点击恢复 1× 返回正常速度。";
-            string backend=integer?"方式：逻辑步进":connection is not null&&EngineTimeSpeed(game)?"方式：引擎倍率":"方式：通用计时";
+                RequiresRpgSpeedBridge(game)?"当前游戏未连接专用速度组件，请保存并退出后点击“修改并启动”。":EngineTimeSpeed(game)?"当前未连接引擎速度控制；调整时将尝试通用计时。":"通用加速（实验）；效果取决于游戏。点击恢复 1× 返回正常速度。":
+                integer?"加快游戏逻辑推进；高倍率受游戏负载限制，不加速音频。恢复 1× 返回原有速度。":ConnectedEngineSpeed(game)?"引擎时间倍率；不加速音频和使用真实时间的剧情。恢复 1× 会还原修改前的倍率。":"用于加快剧情和等待；点击恢复 1× 返回正常速度。";
+            string backend=integer?"方式：逻辑步进":connection is not null&&ConnectedEngineSpeed(game)?"方式：引擎倍率":"方式：通用计时";
             bool confirmed=running&&authorized&&(saved is {Confirmed:true,Unavailable:false}||native?.Active==true);
             string feedback=running&&authorized&&saved is {HasAcknowledgement:true}?saved.Status.Feedback(rate,saved.StatusCurrent):"";
             string evidence=connection is null?native?.Diagnostics??"":
@@ -168,7 +169,7 @@ public sealed partial class MainForm
                     if(!CurrentSpeedAuthorization(game,authorization))return;
                     saved.Generation++;saved.Touched=true;saved.Confirmed=false;saved.StatusCurrent=false;
                     LogIndependentSpeed(game,connection,saved,"request",rate);
-                    if(game.AdapterId is "rgss" or "web-rpg")
+                    if(game.AdapterId is "rgss" or "web-rpg" or "unreal")
                     {
                         // These RPG bridges expire their leases while suspended.
                         // Only a new user action may renew that lease. Native
@@ -200,7 +201,7 @@ public sealed partial class MainForm
             {
                 // Do not replace a missing/stale RPG bridge with process-wide
                 // clocks. In NW.js this can desynchronize rAF from game time.
-                if(RequiresRpgSpeedBridge(game))throw new IOException("专用速度连接不可用。请保存并退出游戏，再点击开启修改并启动。");
+                if(RequiresRpgSpeedBridge(game))throw new IOException("专用速度连接不可用。请保存并退出游戏，再点击“修改并启动”。");
                 var runtime=IndependentSpeedRuntime();
                 if(!runtime.Authorized(game.ExePath))
                 {
@@ -234,7 +235,7 @@ public sealed partial class MainForm
         if(_independentSpeedBusy.Contains(game.ExePath)||IndependentSpeedConnection(game) is not {} session)return;
         if(!ModificationAuthorized(game)||!_modificationAuthorizations.TryGetValue(game.ExePath,out var authorization)||!CurrentSpeedAuthorization(game,authorization))return;
         var connection=session.Connection;var saved=_independentEngineSpeeds.GetValue(connection,_=>new());
-        if((!saved.Authorized&&!EngineTimeSpeed(game))||saved.Polling||DateTime.UtcNow<saved.NextPoll)return;
+        if((!saved.Authorized&&!ConnectedEngineSpeed(game))||saved.Polling||DateTime.UtcNow<saved.NextPoll)return;
         saved.Polling=true;saved.NextPoll=DateTime.UtcNow.AddSeconds(2);
         long generation=saved.Generation;
         bool entered=false;

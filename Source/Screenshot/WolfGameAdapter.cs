@@ -140,12 +140,28 @@ internal static class WolfGameAdapter
         foreach(string n in Owned)File.Delete(InGame(exe,Folder+"/"+n));File.Delete(InGame(exe,Folder+"/install.json"));
         if(!Directory.EnumerateFileSystemEntries(InGame(exe,Folder)).Any())Directory.Delete(InGame(exe,Folder));
     }
-    internal static ExperimentalRpgCatalog.Result DisplayBranches(ExperimentalRpgCatalog.Result r)
+    internal static ExperimentalRpgCatalog.Result DisplayBranches(ExperimentalRpgCatalog.Result r,string? exe=null)
     {
         var expanded=r with{Entries=r.Entries.SelectMany(e=>WolfLanguageBranches.IsTemplate(e.Text)
             ?WolfLanguageBranches.Alternatives(e.Text).Distinct().Select(part=>e with{Text=part.Text,Language=part.Language,LanguageGroup=e.Location+"/language-alternative"})
             :new[]{e}).ToArray()};
-        return expanded with{SourceCatalog=Catalog(expanded)};
+        var catalog=Catalog(expanded);
+        if(exe!=null){
+            using var rules=WolfInterpreterRules.ForGame(exe);
+            var separators=WolfInterpreterRules.ActiveSeparators;
+            var roster=new Dictionary<string,string>(catalog.CharacterRoster,StringComparer.Ordinal);
+            if(separators.Count>0)foreach(string row in catalog.Texts){
+                if(!row.Contains('\n'))continue;
+                foreach(string line in row.Split('\n')){
+                    var m=System.Text.RegularExpressions.Regex.Match(line.Trim(),@"^(?<name>[\p{L}][\p{L}\p{M}\p{N} _.'’・\-]{0,63}?)(?<sep>[:：])\s*(?:[0-9０-９]+(?:[,，][0-9０-９]+)*)?$");
+                    if(!m.Success||!separators.Contains(m.Groups["sep"].Value[0]))continue;
+                    string name=m.Groups["name"].Value.Trim();
+                    roster.TryAdd("wolf:"+GameCharacterBinding.Hash("speaker-line\0"+name),name);
+                }
+            }
+            catalog=catalog with{CharacterRoster=roster};
+        }
+        return expanded with{SourceCatalog=catalog};
     }
     internal static bool CatalogFileRead(string status)=>status is "读取完成" or "未发现可提取字段" or "已补充引擎候选" or "未发现候选";
     internal static CatalogReadIssue[] CatalogIssues(ExperimentalRpgCatalog.Result result)=>result.Files.Where(f=>!CatalogFileRead(f.Status)).Select(f=>new CatalogReadIssue(f.Status switch
@@ -158,7 +174,7 @@ internal static class WolfGameAdapter
     internal static RpgTextCatalogResult ReadCatalog(string exe,CancellationToken token,bool collect=false)
     {
         var r=collect?WolfEngineCollection.Read(exe,token,collect:true):ExperimentalRpgCatalog.Read(exe,token);
-        return DisplayBranches(r).SourceCatalog!;
+        return DisplayBranches(r,exe).SourceCatalog!;
     }
     private static RpgTextCatalogResult Catalog(ExperimentalRpgCatalog.Result r)
     {

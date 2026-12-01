@@ -1,4 +1,4 @@
-﻿namespace ScreenshotTranslationUiTester;
+namespace ScreenshotTranslationUiTester;
 
 public sealed partial class MainForm
 {
@@ -9,6 +9,18 @@ public sealed partial class MainForm
     internal LibraryPreferences NativeLibraryPreferences => _libraryPreferences;
     internal void NativeSaveLibraryPreferences(LibraryPreferences preferences) => SaveLibraryPreferences(preferences);
     internal void NativeSaveDesktopSettings() => SaveSettings(true);
+    private void NativeDiscardDesktopSettings()
+    {
+        if (!_settingsLoadSucceeded || !_settingsDirty) return;
+        CancelBindingCapture();
+        _desktopDraft.DiscardAppearance();
+        _desktopDraft.Load(_translationOptions);
+        if (_fusion is not null)
+            _nativeEmbeddedShortcut=GameShortcut.TryNormalize(_fusion.State.EmbeddedToggleKey,out var savedKey)?savedKey:"F8";
+        _settingsDirty=false;
+        NativeShortcutsChanged?.Invoke();
+        UpdateSettingsSaveState();
+    }
     private string _nativeSettingsStatus = "设置已保存";
     private string _nativeOcrInfo = "正在读取已安装语言…";
     private string _nativeCredentialStatus = "";
@@ -22,6 +34,8 @@ public sealed partial class MainForm
     {
         if (index < 0 || index >= NativeSettingsNames.Length || _loadingFusion) return;
         if (_lastSettingsCategory == 3 && index != 3 && !ConfirmSettingsLeave()) { _wpfWindow?.RefreshWorkspace(); return; }
+        if (WpfFluencyRecorder.Enabled && _lastSettingsCategory != index)
+            WpfFluencyRecorder.Navigate(new(FluencyPage.Settings, index), FluencyAction.PageChange);
         EnsureSettingsCategory(index); CancelBindingCapture(); _lastSettingsCategory = index;
         UpdateSettingsSaveState(); RecordPageLocation(); _wpfWindow?.RefreshWorkspace();
     }
@@ -64,7 +78,14 @@ public sealed partial class MainForm
         }
     }
     internal void NativeSetTheme(ApplicationThemeMode theme)
-    { if (_desktopDraft.Get<ApplicationThemeMode>(nameof(ApiSettings.ThemeMode)) == theme) return; _desktopDraft.Set(nameof(ApiSettings.ThemeMode), theme); SaveSettings(false); }
+    {
+        if(!Enum.IsDefined(theme))return;
+        var snapshot=NativeDraftSnapshot();
+        _desktopDraft.Set(nameof(ApiSettings.CustomThemeProfile),AppearanceThemeProfiles.Custom(snapshot));
+        if(_desktopDraft.PendingAppearance is {} pending)
+            _desktopDraft.StageAppearance(pending.Preferences,pending.Custom,theme);
+        _desktopDraft.Set(nameof(ApiSettings.ThemeMode), theme); SaveSettings(false);
+    }
     internal void NativeSetIconColorMode(UiIconColorMode mode)
         =>NativeSetIconAppearance(mode,_desktopDraft.Get<int>(nameof(ApiSettings.IconSize)));
     internal void NativeSetIconAppearance(UiIconColorMode mode,int size)
@@ -81,13 +102,20 @@ public sealed partial class MainForm
     }
     internal void NativeResetLibraryAppearance()
     {
-        _desktopDraft.Set(nameof(ApiSettings.ThemeMode), ApplicationThemeMode.Day);
-        _desktopDraft.Set(nameof(ApiSettings.IconColorMode), UiIconColorMode.Monochrome);
-        _desktopDraft.Set(nameof(ApiSettings.IconSize),17);
-        _desktopDraft.Set(nameof(ApiSettings.UiFontMode), UiFontMode.CurrentDefault);
-        _desktopDraft.Set(nameof(ApiSettings.UiFontSize), 10f);
-        _settingsDirty = true; SaveSettings(false); SaveLibraryPreferences(_libraryPreferences with { Portrait = true, CoverWidth = 158 });
+        var defaults=new ApiSettings();
+        foreach(var name in new[]{nameof(ApiSettings.ThemeMode),nameof(ApiSettings.IconColorMode),nameof(ApiSettings.IconSize),
+            nameof(ApiSettings.UiFontMode),nameof(ApiSettings.UiFontFamily),nameof(ApiSettings.UiFontSize)})
+            _desktopDraft.Set(name,typeof(ApiSettings).GetProperty(name)!.GetValue(defaults));
+        var baseline=new LibraryPreferences();
+        var reset=_libraryPreferences with{Portrait=baseline.Portrait,CoverWidth=baseline.CoverWidth,
+            ShelfPortrait=baseline.ShelfPortrait,ShelfCoverWidth=baseline.ShelfCoverWidth,
+            CardHoverEffect=baseline.CardHoverEffect,ShowNames=true,ShowFrames=true,ShowTags=true,RunningBorder=baseline.RunningBorder,
+            RunningBorderColor=baseline.RunningBorderColor,RunningRim=new LibraryRimSettings(),IdleBorder=null,HoverBorder=null,UseHoverBorderWhileRunning=false,DarkenHoverFrame=baseline.DarkenHoverFrame,GameBorders=null};
+        _desktopDraft.Set(nameof(ApiSettings.CustomThemeProfile),AppearanceThemeProfiles.Default(ApplicationThemeMode.Night) with{Enabled=true});
+        _desktopDraft.StageAppearance(reset,AppearanceThemeProfiles.Default(ApplicationThemeMode.Night) with{Enabled=true},defaults.ThemeMode);
+        _settingsDirty=true;SaveSettings(false);
     }
+
     internal void NativeChooseThemeColor(string property)
     {
         var current = _desktopDraft.Get<string>(property);

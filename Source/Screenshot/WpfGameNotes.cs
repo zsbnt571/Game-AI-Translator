@@ -60,8 +60,8 @@ internal sealed class WpfGameNotes : C.StackPanel,IDisposable
         };
         editor.PreviewMouseRightButtonDown+=(_,e)=>{
             var uri=LinkAt(e.GetPosition(editor));if(uri is null){editor.ContextMenu=null;return;}
-            var menu=new C.ContextMenu();var open=new C.MenuItem{Header=UiLanguage.Text("打开链接")};open.Click+=(_,_)=>OpenLink(uri);
-            var copy=new C.MenuItem{Header=UiLanguage.Text("复制链接")};copy.Click+=(_,_)=>{try{W.Clipboard.SetText(uri.AbsoluteUri);}catch(System.Runtime.InteropServices.ExternalException){}};
+            var menu=new C.ContextMenu();var open=WpfUiLanguage.MenuItem("打开链接");open.Click+=(_,_)=>OpenLink(uri);
+            var copy=WpfUiLanguage.MenuItem("复制链接");copy.Click+=(_,_)=>{try{W.Clipboard.SetText(uri.AbsoluteUri);}catch(System.Runtime.InteropServices.ExternalException){}};
             menu.Items.Add(open);menu.Items.Add(copy);editor.ContextMenu=menu;
         };
         editor.TextChanged+=(_,_)=>{

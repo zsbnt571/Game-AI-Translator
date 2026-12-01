@@ -25,7 +25,7 @@ internal sealed class GameNotesStore
         string path=PathFor(id);
         if(!File.Exists(path))return new(1,"",legacy,DateTimeOffset.MinValue);
         if(new FileInfo(path).Length>MaxFileBytes)throw new InvalidDataException("Note file exceeds its limit.");
-        var document=JsonSerializer.Deserialize<GameNoteDocument>(File.ReadAllText(path));
+        var document=JsonSerializer.Deserialize<GameNoteDocument>(AtomicDataRead.SnapshotText(path));
         if(document is null||document.Schema is not (1 or 2)||document.Text is null||document.Text.Length>MaxLength||!Guid.TryParseExact(document.Revision,"N",out _))
             throw new InvalidDataException("Note file is invalid; the original is preserved.");
         ValidateFormatting(document.Text,document.Paragraphs);
@@ -55,6 +55,7 @@ internal sealed class GameNotesStore
         {
             using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {stream.Write(bytes);stream.Flush(true);}
+            AtomicDataRead.VerifyWritable(path);
             if(File.Exists(path))File.Replace(temporary,path,path+".previous");else File.Move(temporary,path);
             return next;
         }

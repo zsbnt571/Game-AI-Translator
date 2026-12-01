@@ -19,9 +19,14 @@ internal static class AiHarnessEnvironment
     {
         var endpoint = AiConversationClient.Endpoint(settings);
         if (endpoint.Url.Query.Length != 0) throw new AiToolsException("harness_endpoint");
-        // DeepSeek's official Codex instructions explicitly use wire_api=responses. Select
-        // that documented protocol for this backend without modifying the saved API profile.
-        if (backend == "codex" && endpoint.Url.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase) && !endpoint.Responses)
+        bool officialOpenAiChat = endpoint.Url.Scheme == Uri.UriSchemeHttps && endpoint.Url.IsDefaultPort &&
+            endpoint.Url.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase) &&
+            endpoint.Url.AbsolutePath.Equals("/v1/chat/completions", StringComparison.OrdinalIgnoreCase);
+        bool officialDeepSeek = endpoint.Url.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase);
+        bool codexResponses = backend == "codex" && (officialOpenAiChat || officialDeepSeek);
+        bool openCodeResponses = backend == "opencode" && officialOpenAiChat &&
+            ChatRequestParameters.DefaultOpenAiEffort(settings.Model.Trim()) is not null;
+        if (!endpoint.Responses && (codexResponses || openCodeResponses))
         {
             var builder = new UriBuilder(endpoint.Url);
             builder.Path = builder.Path[..^"/chat/completions".Length] + "/responses";

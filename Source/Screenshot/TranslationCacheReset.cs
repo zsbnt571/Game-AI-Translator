@@ -9,7 +9,7 @@ internal static class TranslationCacheReset
     internal sealed record Record(int Version,string Generation,DateTimeOffset At,string Build);
     private static string Marker(string exe)
     {
-        string root=AppDataPaths.ValidateExplicitRoot(RpgMakerDataAdapter.Storage(exe));
+        string root=AppDataPaths.ValidateExplicitRoot(TranslationGameLocation.Storage(exe));
         string path=Path.Combine(root,"machine-cache-reset.json");
         if(File.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
             throw new IOException("译文重置记录包含链接，未读取或覆盖。");

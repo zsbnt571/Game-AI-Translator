@@ -58,9 +58,15 @@ internal static class RpgMakerDataAdapter
         using var character=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.GameCharacterRuntimeBridge.js")??throw new InvalidOperationException("缺少 RPG 翻译组件。");
         using var characterReader=new StreamReader(character);
         using var gameFont=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.GameFontPolicy.js")??throw new InvalidOperationException("缺少游戏字体组件。");
+        using var model=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.RpgMakerDataModel.js")??throw new InvalidOperationException("缺少 RPG 数据组件。");
+        using var modelReader=new StreamReader(model);
+        using var movement=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.RpgMakerPlayerMovement.js")??throw new InvalidOperationException("缺少 RPG 移速组件。");
+        using var movementReader=new StreamReader(movement);
+        using var gallery=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.RpgMakerGallery.js")??throw new InvalidOperationException("缺少 RPG 画廊组件。");
+        using var galleryReader=new StreamReader(gallery);
         using var advanced=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.RpgMakerAdvancedBridge.js")??throw new InvalidOperationException("缺少 RPG 地图组件。");
         using var speed=Assembly.GetExecutingAssembly().GetManifestResourceStream("Fusion.RpgMakerGameSpeed.js")??throw new InvalidOperationException("缺少 RPG 逻辑变速组件。");
-        using var gameFontReader=new StreamReader(gameFont);using var speedReader=new StreamReader(speed);using var advancedReader=new StreamReader(advanced);using var translationReader=new StreamReader(translation);using var reader=new StreamReader(stream);return characterReader.ReadToEnd()+"\n"+gameFontReader.ReadToEnd()+"\n"+speedReader.ReadToEnd()+"\n"+advancedReader.ReadToEnd()+"\n"+translationReader.ReadToEnd()+"\n"+reader.ReadToEnd();
+        using var gameFontReader=new StreamReader(gameFont);using var speedReader=new StreamReader(speed);using var advancedReader=new StreamReader(advanced);using var translationReader=new StreamReader(translation);using var reader=new StreamReader(stream);return characterReader.ReadToEnd()+"\n"+gameFontReader.ReadToEnd()+"\n"+speedReader.ReadToEnd()+"\n"+galleryReader.ReadToEnd()+"\n"+movementReader.ReadToEnd()+"\n"+modelReader.ReadToEnd()+"\n"+advancedReader.ReadToEnd()+"\n"+translationReader.ReadToEnd()+"\n"+reader.ReadToEnd();
     }
     internal static string Hash(byte[] data)=>Convert.ToHexString(SHA256.HashData(data));
     private sealed record Journal(string Exe,string Manifest,string Before,string After,string ScriptHash);
@@ -255,6 +261,9 @@ internal sealed class RpgGameDataConnection : IEmbeddedTranslationConnection
         using var peer=Process.GetProcessById(reconnectPid.Value);RenpyReconnect.Publish(exe,PipeName,secret,peer);
     }
     private UnityMonoLaunchPath? monoLaunchPath;
+    private UnityLaunchBroker175? launchBroker;
+    internal bool AllowsLaunchHandoff=>launchBroker is not null;
+    internal bool HasLiveLaunchPeer(int originalPid)=>launchBroker is not null&&UnitySteamLaunch175.HasRuntime(exe,launchBroker.CreatedUtc,originalPid);
     private UnityLoaderStartupFailure? loaderFailure;
     internal string? StartupFailure()=>loaderFailure?.Read();
     public void Launched(int pid)
@@ -273,6 +282,15 @@ internal sealed class RpgGameDataConnection : IEmbeddedTranslationConnection
         exe=Path.GetFullPath(executable);
         pipe=new NamedPipeServerStream(PipeName,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
     }
+    private Dictionary<string,string>? speakerRoles;
+    internal void ConfigureSpeakerLabels(ApiSettings settings)
+    {
+        var store=TranslationWorkspaceStore.For(exe,settings);
+        speakerRoles=GameSpeakerLabels.Roles(store);
+        var doc=store.Snapshot();
+        foreach(string name in speakerRoles.Keys.ToArray())
+            if(doc.NameKinds.GetValueOrDefault(name)=="人物"||doc.Manual.ContainsKey(name))speakerRoles.Remove(name);
+    }
     public void PrimeStartup(IReadOnlyDictionary<string,string> entries)
     {
         if(environmentPrefix!="UNITY"&&RenpyGameAdapter.Detect(exe) is null)return;
@@ -284,7 +302,7 @@ internal sealed class RpgGameDataConnection : IEmbeddedTranslationConnection
         string folder=Path.GetFullPath(Path.Combine(AppDataPaths.Root,"embedded-sessions",Guid.NewGuid().ToString("N")));Directory.CreateDirectory(folder);
         startupDirectory=folder;
         startupFile=Path.Combine(folder,"startup.json");
-        PortableDataStorage.WriteJson(startupFile,new{secret,enabled=true,exactOnly=true,allowDisplayTemplates=environmentPrefix=="UNITY",entries=entries.Select(p=>new{source=p.Key,text=p.Value}).ToArray()});
+        PortableDataStorage.WriteJson(startupFile,new{secret,enabled=true,exactOnly=true,speakerRoles,allowDisplayTemplates=environmentPrefix=="UNITY",entries=entries.Select(p=>new{source=p.Key,text=p.Value}).ToArray()});
         if(new FileInfo(startupFile).Length>32*1024*1024)throw new IOException("启动译文缓存超过限制，未启动游戏。");
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true)
@@ -303,6 +321,7 @@ internal sealed class RpgGameDataConnection : IEmbeddedTranslationConnection
             monoLaunchPath=UnityMonoLaunchPath.Prepare(exe);
             if(monoLaunchPath is not null){info.FileName=monoLaunchPath.ExecutablePath;info.WorkingDirectory=monoLaunchPath.DirectoryPath;}
             loaderFailure=new(exe);
+            if(UnityEmbeddedAdapter.Detect(exe)?.Backend=="Mono")launchBroker=new(exe,info);
             return info;
         }
         if(RenpyGameAdapter.Detect(exe) is not null)
@@ -312,24 +331,51 @@ internal sealed class RpgGameDataConnection : IEmbeddedTranslationConnection
         GameTestCopyEnvironment.Apply(info);
         Directory.CreateDirectory(RpgMakerDataAdapter.Storage(exe));info.Environment["FUSION_RPG_LOG"]=Path.Combine(RpgMakerDataAdapter.Storage(exe),"bridge.log");return info;
     }
+    public async Task<Process> LaunchAsync(bool translationAtStartup=true,CancellationToken cancellation=default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var info=StartInfo(translationAtStartup);
+        if(launchBroker is not null&&monoLaunchPath is null&&NativeGameSessionFiles.SteamAppIdFor(exe) is {} appId)
+            return await UnitySteamLaunch175.LaunchAsync(exe,appId,cancellation).ConfigureAwait(false);
+        return Process.Start(info)??throw new IOException("未能启动游戏。");
+    }
     [DllImport("kernel32.dll",SetLastError=true)]private static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
     public async Task AcceptAsync(CancellationToken cancellation=default)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);timeout.CancelAfter(TimeSpan.FromSeconds(environmentPrefix=="UNITY"?180:45));
         try
         {
+          for(int attempt=0;;attempt++)
+          {
+            bool peerVerified=false;
+            try
+            {
             await pipe.WaitForConnectionAsync(timeout.Token).ConfigureAwait(false);
             connectionStage=EmbeddedConnectionStage.Authenticating;
             if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out var pid))throw new IOException("无法核对游戏连接。");
             using var process=Process.GetProcessById(checked((int)pid));
             if(reconnectPid is {} expected&&pid!=expected)throw new IOException("重新连接的游戏进程已改变。");
             if(!string.Equals(GameLaunchPathIdentity.Canonical(process.MainModule?.FileName??""),exe,StringComparison.OrdinalIgnoreCase)&&RenpyGameAdapter.Detect(exe)?.RuntimeExecutables.Contains(process.MainModule?.FileName??"",StringComparer.OrdinalIgnoreCase)!=true)throw new IOException("连接来自另一程序，已拒绝。");
+            if(launchBroker is not null&&process.StartTime.ToUniversalTime()<launchBroker.CreatedUtc)throw new IOException("连接来自另一程序，已拒绝。");
+            peerVerified=true;
             reader=new StreamReader(pipe,new UTF8Encoding(false,true),false,4096,true);writer=new StreamWriter(pipe,new UTF8Encoding(false),4096,true){AutoFlush=true};
             connectionStage=EmbeddedConnectionStage.WaitingForHello;
             using var hello=JsonDocument.Parse(await ReadLineAsync(timeout.Token).ConfigureAwait(false));
             if(hello.RootElement.GetProperty("hello").GetInt32()!=1||hello.RootElement.GetProperty("secret").GetString()!=secret||hello.RootElement.GetProperty("pid").GetUInt32()!=pid)throw new IOException("游戏连接验证失败。");
             if(hello.RootElement.TryGetProperty("reconnect",out var reconnect)&&reconnect.TryGetInt32(out var protocol)&&protocol==156&&RenpyGameAdapter.Detect(exe) is not null)RenpyReconnect.Publish(exe,PipeName,secret,process);
-            authenticated=true;connectionStage=EmbeddedConnectionStage.Ready;
+            authenticated=true;connectionStage=EmbeddedConnectionStage.Ready;launchBroker?.Dispose();return;
+            }
+            catch(IOException)when(launchBroker is not null&&peerVerified&&!authenticated&&attempt<3&&!timeout.IsCancellationRequested)
+            {
+                // A verified launch stub can close before hello when Steam
+                // replaces it. Keep the same scoped server for the new player.
+                try{reader?.Dispose();}catch(IOException){}
+                try{writer?.Dispose();}catch(IOException){}
+                reader=null;writer=null;_readPosition=_readCount=0;
+                if(pipe.IsConnected)pipe.Disconnect();
+                connectionStage=EmbeddedConnectionStage.WaitingForBridge;
+            }
+          }
         }
         catch{Dispose();throw;}
     }
@@ -353,11 +399,13 @@ internal sealed class RpgGameDataConnection : IEmbeddedTranslationConnection
         if(environmentPrefix!="UNITY")return await RequestOnceAsync(request,retry.Token).ConfigureAwait(false);
         return await UnityRequestRecovery.ExecuteAsync(token=>RequestOnceAsync(request,token),
             request["op"]?.GetValue<string>()=="translationDisable",request["deferIfPaused"]?.GetValue<bool>()==true,
-            retry.Token,unityPauseBudget).ConfigureAwait(false);
+            retry.Token,unityPauseBudget,waitForResume:TranslationFrameCommands.WaitForFrame(request)).ConfigureAwait(false);
     }
     private async Task<JsonElement> RequestOnceAsync(JsonObject request,CancellationToken cancellation)
     {
-        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        var frameCommand=TranslationFrameCommands.WaitForFrame(request);
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);
+        if(!frameCommand)timeout.CancelAfter(TimeSpan.FromSeconds(8));
         await requests.WaitAsync(timeout.Token).ConfigureAwait(false);
         bool requestSent=false;
         try
@@ -365,7 +413,8 @@ internal sealed class RpgGameDataConnection : IEmbeddedTranslationConnection
             cancellation.ThrowIfCancellationRequested();
             // Once sent, drain this response even when its caller cancels. The next
             // request (including Disable) must not consume a previous response.
-            using var transport=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);transport.CancelAfter(TimeSpan.FromSeconds(8));
+            using var transport=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            if(!frameCommand)transport.CancelAfter(TimeSpan.FromSeconds(8));
             if(!Connected)throw new IOException("此游戏尚未连接。");
             request=request.DeepClone().AsObject();request.Remove("deferIfPaused");request["id"]=++id;
             requestSent=true;
@@ -392,7 +441,7 @@ internal sealed class RpgGameDataConnection : IEmbeddedTranslationConnection
     }
     public void Dispose()
     {
-        if(disposed)return;disposed=true;lifetime.Cancel();pipe.Dispose();
+        if(disposed)return;disposed=true;lifetime.Cancel();pipe.Dispose();launchBroker?.Dispose();
         try
         {
             try{reader?.Dispose();}catch(Exception ex)when(ex is IOException or ObjectDisposedException||AsyncStreamDisposalBusy(ex)){}

@@ -13,7 +13,7 @@ namespace ScreenshotTranslationUiTester;
 /// </summary>
 internal sealed class BackgroundAccelerationException : InvalidOperationException
 {
-    internal BackgroundAccelerationException(Exception? inner=null) : base("GPU 背景加速不可用或执行失败。请在设置 → 译图 → 背景计算中选择 CPU 后重试。",inner) {}
+    internal BackgroundAccelerationException(Exception? inner=null) : base("GPU 背景加速不可用或执行失败。请在“设置”→“截图处理”→“精细背景计算”中选择 CPU 后重试。",inner) {}
 }
 
 internal static class GeneralBackgroundRecovery

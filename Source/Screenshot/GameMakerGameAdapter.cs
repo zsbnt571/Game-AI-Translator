@@ -6,11 +6,12 @@ using System.Text.Json.Nodes;
 
 namespace ScreenshotTranslationUiTester;
 
-internal sealed record GameMakerEngine(string Resource,string Version,bool Candidate);
+internal sealed record GameMakerEngine(string Resource, string Version, bool Candidate, byte Bytecode, bool HasVmCode);
 
 internal static class GameMakerGameAdapter
 {
     internal const string Patched=".fusion-gamemaker.win";
+    internal const string CatalogBoundary = "仅收录可追踪到文字绘制的原文。动态拼接、语言选择、自定义绘制和图片中的文字可能仍需在游戏中读取。";
     private static readonly string[] Owned=[Patched,".fusion-gamemaker/bridge-font.otf",".fusion-gamemaker/catalog.json"];
     private sealed record Ledger(string Exe,string SourceHash,string ExeHash,string BridgeHash,Dictionary<string,string> Files,string? SaveName=null);
     internal static string ToolRoot=>Path.Combine(AppContext.BaseDirectory,"adapters","gamemaker");
@@ -29,31 +30,58 @@ internal static class GameMakerGameAdapter
     }
     internal static GameMakerEngine? Detect(string exe)
     {
-        try
+        try { return ProbeResource(InGame(exe, "data.win")); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    internal static GameMakerEngine ProbeResource(string path)
+    {
+        using var stream = File.OpenRead(path);
+        using var reader = new BinaryReader(stream);
+        const string invalid = "data.win 不是完整的 GameMaker FORM 主资源。";
+        if (stream.Length < 80 || stream.Length > 2L * 1024 * 1024 * 1024 ||
+            reader.ReadUInt32() != 0x4D524F46 || reader.ReadUInt32() + 8L != stream.Length)
+            throw new InvalidDataException(invalid);
+
+        bool general = false, strings = false, code = false, sequence = false, curves = false;
+        byte bytecode = 0;
+        uint major = 0, minor = 0, release = 0, build = 0;
+        int chunks = 0;
+        while (stream.Position < stream.Length)
         {
-            string path=InGame(exe,"data.win");if(!File.Exists(path))return null;
-            using var stream=File.OpenRead(path);using var reader=new BinaryReader(stream);
-            if(stream.Length<80||stream.Length>2L*1024*1024*1024||reader.ReadUInt32()!=0x4D524F46||reader.ReadUInt32()+8L!=stream.Length)return null;
-            bool gen=false,str=false,code=false,sequence=false,curves=false;byte bytecode=0;uint major=0,minor=0,release=0,build=0;int chunks=0;
-            while(stream.Position<stream.Length&&++chunks<=128)
+            if (++chunks > 128 || stream.Length - stream.Position < 8)
+                throw new InvalidDataException(invalid);
+            uint tag = reader.ReadUInt32(), size = reader.ReadUInt32();
+            long start = stream.Position, end = start + size;
+            if (end > stream.Length)
+                throw new InvalidDataException(invalid);
+            switch (tag)
             {
-                if(stream.Length-stream.Position<8)return null;
-                uint tag=reader.ReadUInt32(),size=reader.ReadUInt32();long start=stream.Position,end=start+size;
-                if(end>stream.Length)return null;
-                if(tag==0x384E4547&&size>=64){gen=true;stream.Position=start+1;bytecode=reader.ReadByte();stream.Position=start+44;major=reader.ReadUInt32();minor=reader.ReadUInt32();release=reader.ReadUInt32();build=reader.ReadUInt32();}
-                if(tag==0x47525453&&size>=4)str=true;
-                if(tag==0x45444F43&&size>=4)code=reader.ReadUInt32()>0;
-                if(tag==0x4E514553)sequence=true;
-                if(tag==0x56524341)curves=true;
-                stream.Position=end;
+                case 0x384E4547 when size >= 64: // GEN8
+                    if (general) throw new InvalidDataException(invalid);
+                    general = true;
+                    stream.Position = start + 1;
+                    bytecode = reader.ReadByte();
+                    stream.Position = start + 44;
+                    major = reader.ReadUInt32();
+                    minor = reader.ReadUInt32();
+                    release = reader.ReadUInt32();
+                    build = reader.ReadUInt32();
+                    break;
+                case 0x47525453 when size >= 4: strings = true; break; // STRG
+                case 0x45444F43 when size >= 4: code = reader.ReadUInt32() > 0; break; // CODE
+                case 0x4E514553: sequence = true; break; // SEQN
+                case 0x56524341: curves = true; break; // ACRV
             }
-            if(!gen||!str||stream.Position!=stream.Length)return null;
-            // Modern packages commonly retain 2.0.0.0 in GEN8. The SEQN/ACRV
-            // chunks establish the modern format; the full reader validates it at install.
-            bool modern=major==2&&(minor>=3||sequence&&curves)||major is >=2022 and <=2026;
-            return new(path,major==2&&minor<3&&modern?"2.3+（资源结构）":$"{major}.{minor}.{release}.{build}",code&&bytecode==17&&modern);
+            stream.Position = end;
         }
-        catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException){return null;}
+        if (!general || !strings)
+            throw new InvalidDataException(invalid);
+        // Modern exports may retain 2.0.0.0 in GEN8. SEQN and ACRV identify
+        // the newer resource layout, which the full reader checks again.
+        bool modern = major == 2 && (minor >= 3 || sequence && curves) || major is >= 2022 and <= 2026;
+        string version = major == 2 && minor < 3 && modern ? "2.3+（资源结构）" : $"{major}.{minor}.{release}.{build}";
+        return new(path, version, code && bytecode == 17 && modern, bytecode, code);
     }
     private static void Stopped(string exe)
     {
@@ -79,20 +107,38 @@ internal static class GameMakerGameAdapter
         catch{return false;}
     }
     internal static string InspectionStamp(string exe)=>exe+"|"+string.Join("|",new[]{Record(exe),InGame(exe,"data.win"),InGame(exe,Patched),InGame(exe,".fusion-gamemaker/bridge-font.otf")}.Select(p=>{var f=new FileInfo(p);return f.Exists?f.Length+":"+f.LastWriteTimeUtc.Ticks:"missing";}));
+    private static ProcessStartInfo ToolStart(string resource)
+    {
+        string cli = Path.Combine(ToolRoot, "UndertaleModCli.exe");
+        if (!File.Exists(cli)) throw new FileNotFoundException("缺少 GameMaker 资源处理组件。", cli);
+        var start = new ProcessStartInfo(cli)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = ToolRoot,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (string arg in new[] { "load", resource, "-s", Path.Combine(ToolRoot, "GameMakerPatch.csx") })
+            start.ArgumentList.Add(arg);
+        return start;
+    }
+
     internal static void Install(string exe)
     {
         Stopped(exe);var engine=Detect(exe)??throw new IOException("未识别 GameMaker 资源。");
         if(!engine.Candidate)throw new EmbeddedCompatibilityException("此 GameMaker 编译格式尚未接入；当前候选支持 2.3+ 的 VM 脚本格式。");
-        string script=Path.Combine(ToolRoot,"GameMakerPatch.csx"),bridge=Path.Combine(ToolRoot,"GameMakerTranslationBridge.gml"),font=Path.Combine(ToolRoot,"bridge-font.otf");
+        string bridge=Path.Combine(ToolRoot,"GameMakerTranslationBridge.gml"),font=Path.Combine(ToolRoot,"bridge-font.otf");
         GameFontCoverage.RequireChinesePayload(font);
         string bridgeHash=PayloadHash.Value;
         if(HasRecord(exe)){if(IsInstalled(exe)&&ReadLedger(exe).BridgeHash==bridgeHash)return;Restore(exe);}
         foreach(string p in Owned)if(File.Exists(InGame(exe,p)))throw new IOException("游戏已有同名组件文件，已保留，未覆盖。");
         string stage=Path.Combine(Storage(exe),"build-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
         string sourceHash=Hash(engine.Resource),exeHash=Hash(exe),output=Path.Combine(stage,"patched.win");
-        var info=new ProcessStartInfo(Path.Combine(ToolRoot,"UndertaleModCli.exe")){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=ToolRoot,RedirectStandardOutput=true,RedirectStandardError=true};
-        foreach(string arg in new[]{"load",engine.Resource,"-s",script,"-o",output})info.ArgumentList.Add(arg);
+        var info=ToolStart(engine.Resource);
+        info.ArgumentList.Add("-o");info.ArgumentList.Add(output);
         info.Environment["FUSION_GM_BUILD"]=stage;info.Environment["FUSION_GM_BRIDGE"]=bridge;
+        info.Environment.Remove("FUSION_GM_CATALOG_ONLY");
         string marker=InGame(exe,GameTestCopyEnvironment.Marker);
         if(File.Exists(marker)){
             if(new FileInfo(marker).Length>128||File.ReadAllText(marker).Trim()!="FusionTranslationTestCopy/1")throw new IOException("测试副本标记无效。");
@@ -122,33 +168,154 @@ internal static class GameMakerGameAdapter
         foreach(string p in Owned){string f=InGame(exe,p);if(File.Exists(f))File.Delete(f);}
         File.Move(Record(exe),Path.Combine(Storage(exe),"restored-"+Guid.NewGuid().ToString("N")+".json"));
     }
-    internal static RpgTextCatalogResult ReadCatalog(string exe,CancellationToken token)
+    internal static RpgTextCatalogResult ReadCatalog(string exe, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();string path=InGame(exe,".fusion-gamemaker/catalog.json");
-        if(new FileInfo(path).Length>32*1024*1024)throw new IOException("文本目录过大。");
-        using var doc=JsonDocument.Parse(File.ReadAllText(path));
-        if(doc.RootElement.TryGetProperty("schema",out var schema)) {
-            if(schema.GetString()!="fusion-gamemaker-display/1")throw new IOException("不支持的 GameMaker 文本目录版本。");
-            var entries=doc.RootElement.GetProperty("entries");
-            if(entries.ValueKind!=JsonValueKind.Array||entries.GetArrayLength()>100000)throw new IOException("GameMaker 显示来源目录超出范围。");
-            var selected=new HashSet<string>(StringComparer.Ordinal);var origins=new CatalogOrigins();
-            string resource=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(exe))!,"data.win"),hash=Hash(resource);
-            foreach(var entry in entries.EnumerateArray()) {
-                token.ThrowIfCancellationRequested();
-                string text=entry.GetProperty("text").GetString()??"",code=entry.GetProperty("code").GetString()??"",sink=entry.GetProperty("sink").GetString()??"",rule=entry.GetProperty("rule").GetString()??"";
-                if(!RpgTextCatalog.IsText(text)||text.Contains('\0')||code.Length is <1 or >512||sink.Length is <1 or >512||rule is not ("display-flow/constant" or "display-flow/typewriter-source" or "display-flow/struct-member"))
-                    throw new IOException("GameMaker 显示来源记录无效。");
-                selected.Add(text);origins.Add(new(text,resource,code,hash,"gamemaker-display","gml-string",Context:rule+" → "+sink));
+        token.ThrowIfCancellationRequested();
+        string file = InGame(exe, ".fusion-gamemaker/catalog.json");
+        string resource = InGame(exe, "data.win");
+        using var doc = OpenCatalog(file);
+        if (doc.RootElement.TryGetProperty("schema", out _))
+            return ReadDisplayCatalog(doc.RootElement, resource, Hash(resource), token);
+
+        var texts = doc.RootElement.GetProperty("texts").EnumerateArray()
+            .Select(x => x.GetString() ?? "").Where(RpgTextCatalog.IsText)
+            .Take(100000).Distinct(StringComparer.Ordinal).ToArray();
+        return new(texts, 1, [])
+        {
+            ReadCompleted = false,
+            ScriptSourceLanguage = SingleLanguageScriptCatalog.Infer(texts),
+            Report = new(false, [new(CatalogIssueKind.Incomplete, "GameMaker", "已读取脚本文字常量；动态拼接和自定义绘制仍需运行时补译。")])
+        };
+    }
+
+    internal static RpgTextCatalogResult ReadOfflineCatalog(string exe, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var capability = OfflineTranslationCapabilities.InspectGameMaker(exe);
+        capability.RequireReadable();
+        string resource = capability.ResourcePath;
+        var scan = CatalogScan182.Current;
+        scan?.Report(resource, "追踪 data.win 中进入文字绘制调用的来源", true);
+        // Keep the original resource readable by the helper and deny concurrent
+        // writes/replacement until the data and its provenance have been read.
+        using var original = File.OpenRead(resource);
+        string hash = CatalogHash(original, token);
+        string stage = Path.Combine(Storage(exe), "read-" + Guid.NewGuid().ToString("N"));
+        string catalog = Path.Combine(stage, "catalog.json");
+        Directory.CreateDirectory(stage);
+        try
+        {
+            var start = ToolStart(resource);
+            start.Environment["FUSION_GM_BUILD"] = stage;
+            start.Environment["FUSION_GM_CATALOG_ONLY"] = "1";
+            using var process = Process.Start(start) ?? throw new IOException("无法启动 GameMaker 离线读取组件。");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(2));
+            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+            string[] logs;
+            try
+            {
+                process.WaitForExitAsync(timeout.Token).GetAwaiter().GetResult();
+                logs = Task.WhenAll(stdout, stderr).GetAwaiter().GetResult();
             }
-            // Only the extractor's exact display-flow rows carry this authority.
-            // Legacy literal catalogues below must never acquire it on upgrade.
-            var issues=new List<CatalogReadIssue>{new(CatalogIssueKind.Incomplete,"GameMaker","已读取可追踪到绘制调用的文字；动态拼接、语言选择分支和未知自定义绘制仍需运行时补译。")};
-            if(doc.RootElement.TryGetProperty("limited",out var limited)&&limited.GetBoolean())issues.Add(new(CatalogIssueKind.Limited,"GameMaker","显示来源分析达到本次上限，保留已确认条目。"));
-            if(doc.RootElement.TryGetProperty("failures",out var failures)&&failures.GetArrayLength()>0)issues.Add(new(CatalogIssueKind.Failed,"GameMaker",$"{failures.GetArrayLength()} 个脚本未能分析，未把其中的原始字面量加入目录。"));
-            return new(selected.ToArray(),1,[]){ReadCompleted=false,UnlocalizedSourceTexts=selected,Origins=origins.Items,OriginsTruncated=origins.Truncated,Report=new(false,issues.ToArray())};
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                        process.WaitForExit(5000);
+                    }
+                }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                token.ThrowIfCancellationRequested();
+                throw new IOException("GameMaker 离线读取超时。");
+            }
+            if (process.ExitCode != 0 || !File.Exists(catalog))
+            {
+                string log = string.Concat(logs).Trim();
+                throw new IOException("无法解析 GameMaker 主资源：" + resource + "\n" +
+                    SafeDiagnosticOutput.Summary(log.Length > 1000 ? log[^1000..] : log));
+            }
+            using var doc = OpenCatalog(catalog);
+            var result = ReadDisplayCatalog(doc.RootElement, resource, hash, token);
+            if (scan is not null)
+            {
+                scan.Completed++;
+                scan.Report(resource, "已读取有绘制来源的原文", true);
+            }
+            return result;
         }
-        var texts=doc.RootElement.GetProperty("texts").EnumerateArray().Select(x=>x.GetString()??"").Where(RpgTextCatalog.IsText).Take(100000).Distinct(StringComparer.Ordinal).ToArray();
-        return new(texts,1,[]){ReadCompleted=false,ScriptSourceLanguage=SingleLanguageScriptCatalog.Infer(texts),Report=new(false,[new(CatalogIssueKind.Incomplete,"GameMaker","已读取脚本文字常量；动态拼接和自定义绘制仍需运行时补译。")])};
+        finally
+        {
+            File.Delete(catalog);
+            Directory.Delete(stage);
+        }
+    }
+
+    internal static void RequireCurrentCatalog(string exe, ExperimentalRpgCatalog.Result catalog, CancellationToken token)
+    {
+        if (catalog.Engine != "GameMaker" ||
+            catalog.SourceCatalog?.Origins?.FirstOrDefault(o => o.Kind == "gamemaker-display") is not { } origin)
+            return;
+        using var resource = File.OpenRead(InGame(exe, "data.win"));
+        if (!string.Equals(CatalogHash(resource, token), origin.ContentHash, StringComparison.Ordinal))
+            throw new IOException("GameMaker 主资源已更新，请重新读取原文。");
+    }
+
+    private static string CatalogHash(Stream resource, CancellationToken token) =>
+        Convert.ToHexString(SHA256.HashDataAsync(resource, token).AsTask().GetAwaiter().GetResult());
+
+    private static JsonDocument OpenCatalog(string path)
+    {
+        using var input = File.OpenRead(path);
+        if (input.Length > 32 * 1024 * 1024) throw new IOException("GameMaker 文本目录过大。");
+        return JsonDocument.Parse(input);
+    }
+
+    private static RpgTextCatalogResult ReadDisplayCatalog(JsonElement root, string resource, string hash, CancellationToken token)
+    {
+        if (!root.TryGetProperty("schema", out var schema) || schema.GetString() != "fusion-gamemaker-display/1")
+            throw new IOException("不支持的 GameMaker 显示来源目录版本。");
+        var entries = root.GetProperty("entries");
+        if (entries.ValueKind != JsonValueKind.Array || entries.GetArrayLength() > 100000)
+            throw new IOException("GameMaker 显示来源目录超出范围。");
+
+        var selected = new HashSet<string>(StringComparer.Ordinal);
+        var origins = new CatalogOrigins();
+        foreach (var entry in entries.EnumerateArray())
+        {
+            token.ThrowIfCancellationRequested();
+            string text = entry.GetProperty("text").GetString() ?? "";
+            string code = entry.GetProperty("code").GetString() ?? "";
+            string sink = entry.GetProperty("sink").GetString() ?? "";
+            string rule = entry.GetProperty("rule").GetString() ?? "";
+            if (!RpgTextCatalog.IsText(text) || text.Contains('\0') || code.Length is <1 or >512 || sink.Length is <1 or >512 ||
+                rule is not ("display-flow/constant" or "display-flow/typewriter-source" or "display-flow/struct-member"))
+                throw new IOException("GameMaker 显示来源记录无效。");
+            selected.Add(text);
+            origins.Add(new(text, resource, code, hash, "gamemaker-display", "gml-string", Context: rule + " → " + sink));
+        }
+
+        var issues = new List<CatalogReadIssue> { new(CatalogIssueKind.Incomplete, resource, CatalogBoundary) };
+        if (root.TryGetProperty("engineVersion", out var version) &&
+            root.TryGetProperty("unresolvedSinks", out var sinks) && root.TryGetProperty("excludedLocaleEntries", out var locale))
+            issues.Add(new(CatalogIssueKind.Incomplete, resource,
+                $"GameMaker {version.GetString()}；{sinks.GetInt32():N0} 个文字参数未能追到原文，跳过 {locale.GetInt32():N0} 个涉及语言选择的脚本入口。"));
+        if (root.TryGetProperty("limited", out var limited) && limited.GetBoolean())
+            issues.Add(new(CatalogIssueKind.Limited, resource, "显示来源分析达到本次上限，保留已确认条目。"));
+        if (root.TryGetProperty("failures", out var failures) && failures.GetArrayLength() > 0)
+            issues.Add(new(CatalogIssueKind.Failed, resource, $"{failures.GetArrayLength()} 个脚本未能分析，未把其中的原始字面量加入目录。"));
+        return new(selected.ToArray(), 1, [])
+        {
+            ReadCompleted = false,
+            UnlocalizedSourceTexts = selected,
+            Origins = origins.Items,
+            OriginsTruncated = origins.Truncated,
+            Report = new(false, issues.ToArray())
+        };
     }
 }
 
@@ -218,7 +385,10 @@ internal sealed class GameMakerTranslationConnection : IEmbeddedTranslationConne
         }
     }
     public async Task<JsonElement> RequestAsync(JsonObject request,CancellationToken cancellation=default){
-        using var ct=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);ct.CancelAfter(15000);await gate.WaitAsync(ct.Token);
+        if(request["op"]?.GetValue<string>()=="translationDisable"&&Connected)
+            await TranslationFrameCommands.PublishRestoreIntentAsync(io,secret,cancellation);
+
+        using var ct=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);if(!TranslationFrameCommands.WaitForFrame(request))ct.CancelAfter(15000);await gate.WaitAsync(ct.Token);
         bool fontRequest=request["op"]?.GetValue<string>()=="fontPreferences";
         try{if(!Connected)throw new IOException("游戏连接已关闭。");
             if(fontRequest)request=GameMakerFontPolicy.Stage(exe,io,request);

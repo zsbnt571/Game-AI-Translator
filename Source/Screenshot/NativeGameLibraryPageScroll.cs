@@ -15,6 +15,7 @@ internal sealed partial class NativeGameLibraryGrid
         {
             if (tiles.Length == 0)
                 return pageScrollEnabled ? Math.Max(S(160), ViewportSize.Height - pageLeadingHeight - pageTrailingHeight) : 0;
+            if (ListMode) { EnsureListRows(); return listExtent; }
             int rows = (int)Math.Ceiling((double)tiles.Length / Columns);
             return S(6) + rows * Cell.Height + Math.Max(0, rows - 1) * S(12);
         }
@@ -46,7 +47,7 @@ internal sealed partial class NativeGameLibraryGrid
             int desired = previous >= oldLeading && previous > 0 ? previous + leading - oldLeading : previous;
             scrollOffset = new(0, Math.Clamp(desired, 0, scrollMaximum));
         }
-        if (changed) Invalidate();
+        if (changed) { Invalidate(); RefreshPointerPosition(); }
         NotifyPageScroll();
     }
     internal void ScrollPageTo(int physicalOffset) => SetScrollValue(physicalOffset);

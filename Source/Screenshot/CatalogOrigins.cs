@@ -15,12 +15,14 @@ internal sealed class CatalogOrigins
     private readonly HashSet<string> keys=new(StringComparer.Ordinal);
     internal bool Truncated {get;private set;}
     internal CatalogTextOrigin[] Items=>items.ToArray();
+    internal Action<CatalogTextOrigin>? ObserveAdd {get;set;}
     internal static string Hash(ReadOnlySpan<byte> bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     internal static string TextHash(string text)=>Hash(Encoding.UTF8.GetBytes(text));
     internal static string Identity(CatalogTextOrigin value)=>TextHash(string.Join("\0",value.File,value.Container,value.Location,value.Kind,value.Language,TextHash(value.Text))
         +(value.SchemaFile.Length>0?"\0schema="+value.SchemaFile:""));
     internal void Add(CatalogTextOrigin value)
     {
+        ObserveAdd?.Invoke(value);
         if(string.IsNullOrWhiteSpace(value.Text)||value.Text.Length>6000||value.Text.Contains('\0'))return;
         string key=Identity(value);if(keys.Contains(key))return;
         if(items.Count>=100000){Truncated=true;return;}

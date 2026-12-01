@@ -41,8 +41,7 @@ internal sealed class GameSpeedNativeChannel : IGameSpeedChannel
                 ulong fresh=total>=baseline?total-baseline:0;
                 string used=string.Join(",",names.Where((_,i)=>(mask&(1ul<<i))!=0));
                 string receipt=!acknowledged?"等待回执":error!=0?"已拒绝（错误 "+error+"）":"已确认命令";
-                lastDiagnostics=receipt+"；新计时读取="+fresh+"；本次接口="+(used.Length==0?"-":used)+
-                    "；范围模块="+Math.Clamp(modules,0,128)+"；累计调用="+(calls.Count==0?"-":string.Join(",",calls));
+                lastDiagnostics=UiLanguage.Format($"{UiLanguage.Text(receipt)}；新计时读取={fresh}；本次接口={(used.Length==0?"-":used)}；范围模块={Math.Clamp(modules,0,128)}；累计调用={(calls.Count==0?"-":string.Join(",",calls))}");
                 return lastDiagnostics;
             }
         }

@@ -33,6 +33,7 @@ internal sealed partial class FusionConfiguration
             if(JsonSerializer.Serialize(reload)!=JsonSerializer.Serialize(next))throw new IOException("保存内容复核失败。");
             File.Move(tmp,_path,true);
             State=FusionSecrets.Deserialize<FusionState>(File.ReadAllText(_path), _path);
+            TranslationModelFallback.Configure(State);
         }
         finally{UnavailableCredentials.Forget(tmp);if(File.Exists(tmp))File.Delete(tmp);}
     }
@@ -89,7 +90,7 @@ internal sealed partial class FusionConfiguration
     }
     internal static string EditIdentity(ApiSettings p)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(TranslationIdentity(p)+"|"+p.AllowEmptyApiKey+"|"+p.FirstByteTimeoutSeconds+"|"+p.RequestTimeoutSeconds)));
     internal static string ConnectionIdentity(ApiSettings p)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
-    {p.ApiUrl,p.ApiKey,p.Model,p.AdvancedApiParameters,p.AllowEmptyApiKey,p.ProviderDisplayName,p.TranslationProviderKind,p.FirstByteTimeoutSeconds,p.RequestTimeoutSeconds}))));
+    {p.ApiUrl,p.ApiKey,p.Model,p.RefusalModel,p.RefusalProfileId,p.AdvancedApiParameters,p.AllowEmptyApiKey,p.ProviderDisplayName,p.TranslationProviderKind,p.FirstByteTimeoutSeconds,p.RequestTimeoutSeconds}))));
     internal string[] References(string id)
     {
         var refs=new List<string>();
@@ -101,6 +102,7 @@ internal sealed partial class FusionConfiguration
             else if(choice is null&&State.CommonProfile==id)refs.Add(label+"跟随公共方案");
         }
         foreach(var pair in State.GameProfiles) if(pair.Value==id) refs.Add("游戏："+Path.GetFileNameWithoutExtension(pair.Key));
+        foreach(var pair in State.Profiles.Where(pair=>pair.Value.RefusalProfileId==id))refs.Add(Name(pair.Key));
         return refs.ToArray();
     }
     internal void SaveProfile(string id,string name,ApiSettings p,string origin="用户创建")
@@ -141,6 +143,8 @@ internal sealed partial class FusionConfiguration
                 if(next.EmbeddedProfile==id)next.EmbeddedProfile=replacementId;
                 foreach(var path in next.GameProfiles.Where(pair=>pair.Value==id).Select(pair=>pair.Key).ToArray())next.GameProfiles[path]=replacementId;
             }
+            foreach(var profile in next.Profiles.Where(pair=>pair.Value.RefusalProfileId==id))
+                profile.Value.RefusalProfileId=profile.Key==replacementId?"":replacementId??"";
             next.Profiles.Remove(id);next.ProfileInfo.Remove(id);
         });
     }

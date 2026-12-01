@@ -81,7 +81,7 @@ internal sealed class WpfAiSettingsPage : C.StackPanel, IDisposable
     {
         if(sender is not C.ComboBox {IsDropDownOpen:false} box)return;e.Handled=true;
         for(W.DependencyObject? parent=System.Windows.Media.VisualTreeHelper.GetParent(box);parent is not null;parent=System.Windows.Media.VisualTreeHelper.GetParent(parent))
-            if(parent is C.ScrollViewer scroll){for(int n=0;n<3;n++){if(e.Delta<0)scroll.LineDown();else scroll.LineUp();}break;}
+            if(parent is C.ScrollViewer scroll){WpfScrollRouting.Scroll(scroll,e.Delta);break;}
     }
     private static void Id(W.DependencyObject e,string id)=>W.Automation.AutomationProperties.SetAutomationId(e,id);
     internal void Refresh()

@@ -943,7 +943,7 @@ public sealed class MainWindow : Window
 		settingsStore.SaveProfile(text, endpointBox.Text, apiKeyBox.Password, modelBox.Text, languageBox.SelectedItem?.ToString() ?? "Simplified Chinese");
 		if (showStatus)
 		{
-			statusText.Text = "“" + text + "”方案已保存。以后切换到它会自动恢复地址、模型和密钥。";
+			statusText.Text = $"“{text}”方案已保存。以后切换到它会自动恢复地址、模型和密钥。";
 		}
 	}
 

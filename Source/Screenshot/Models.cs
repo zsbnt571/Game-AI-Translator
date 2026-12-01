@@ -53,6 +53,8 @@ public sealed class ApiSettings
     public string ApiKey { get; set; } = "";
     public bool AllowEmptyApiKey { get; set; }
     public string Model { get; set; } = "deepseek-v4-flash";
+    public string RefusalModel { get; set; } = "";
+    public string RefusalProfileId { get; set; } = "";
     public string AdvancedApiParameters { get; set; } = "";
     public string TargetLanguage { get; set; } = "Simplified Chinese";
     public bool CharacterGenderEnhancementEnabled { get; set; }
@@ -100,6 +102,9 @@ public sealed class ApiSettings
     internal string CatalogLanguageHint { get; set; } = "";
     // Immutable per-request evidence, never another persisted copy of user terms.
     [JsonIgnore] internal IReadOnlyDictionary<string,string>? RequestTerms { get; set; }
+    [JsonIgnore] internal IReadOnlySet<string>? NameTitleSources { get; set; }
+    [JsonIgnore] internal WrongPersonReview? PersonReview { get; set; }
+    [JsonIgnore] internal IReadOnlySet<string>? RequestNames { get; set; }
     [JsonIgnore] internal string RequestTermsGuidance { get; set; } = "";
     public bool PreserveIdentifiers { get; set; } = true;
     public bool PreserveNumbers { get; set; } = true;
@@ -108,6 +113,11 @@ public sealed class ApiSettings
     public string TranslationPromptProfile { get; set; } = "NaturalGameTranslation";
     public string TranslationPromptVersion { get; set; } = "1";
     public string GlossaryVersion { get; set; } = "none";
+    // Empty retains the cache and glossary paths of existing game profiles.
+    [System.Text.Json.Serialization.JsonIgnore] internal string TranslationStorageKey { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore] internal string TextProfileName {get;set;} = "";
+    [System.Text.Json.Serialization.JsonIgnore] internal string TextProfileId {get;set;} = "";
+    public string TranslationEditionId { get; set; } = "";
     public PreviewDefaultImage PreviewDefaultImage { get; set; } = PreviewDefaultImage.Original;
     public PreviewDefaultText PreviewDefaultText { get; set; } = PreviewDefaultText.Organized;
     public bool PreviewTextPanelVisible { get; set; } = true;
@@ -115,6 +125,7 @@ public sealed class ApiSettings
     public bool RememberLastPreviewSelection { get; set; }
     public PreviewChromeMode PreviewChromeMode { get; set; } = PreviewChromeMode.GameCompact;
     public bool PreviewAlwaysOnTop { get; set; }
+    public bool SmoothScrolling { get; set; } = true;
     public bool HideMainWindowDuringCapture { get; set; } = true;
     public bool HidePreviewWindowsDuringCapture { get; set; } = true;
     public CaptureToolbarPlacement CaptureToolbarPlacement { get; set; } = CaptureToolbarPlacement.NearPointer;
@@ -138,6 +149,9 @@ public sealed class ApiSettings
     [JsonConverter(typeof(ApplicationLanguagePreferenceConverter))]
     public ApplicationLanguage InterfaceLanguage { get; set; } = ApplicationLanguage.FollowSystem;
     public ApplicationThemeMode ThemeMode { get; set; } = ApplicationThemeMode.Night;
+    public ThemeColorProfile? DayThemeProfile { get; set; }
+    public ThemeColorProfile? NightThemeProfile { get; set; }
+    public ThemeColorProfile? CustomThemeProfile { get; set; }
     public UiIconColorMode IconColorMode { get; set; } = UiIconColorMode.Monochrome;
     public int IconSize { get; set; } = 17;
     public string CustomThemeMainBackground { get; set; } = "#121722";

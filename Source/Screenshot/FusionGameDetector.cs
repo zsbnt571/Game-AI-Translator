@@ -67,6 +67,12 @@ public static class GameDetector
             }
             return packed;
         }
+        if(OfflineResourceCatalog181.Detect(exePath) is {} resourceEngine)return new(exePath,stem,resourceEngine,architecture,OfflineResourceCatalog181.Boundary,SupportLevel.Planned,directoryName);
+        if(AdditionalEngineDetection179.Detect(exePath) is {} additional)
+        {
+            if(additional=="Visionaire Studio"&&VisionaireGameAdapter184.Candidate(exePath))return new(exePath,stem,additional,architecture,VisionaireGameAdapter184.Boundary,SupportLevel.Candidate,directoryName,"visionaire");
+            return new(exePath,stem,additional,architecture,additional=="Visionaire Studio"?OfflineTranslationCapabilities.InspectVisionaire(exePath).Summary:additional=="raylib"&&BenxStoryCatalog180.CanRead(exePath)?BenxStoryCatalog180.Boundary:AdditionalEngineDetection179.Details,SupportLevel.Planned,directoryName);
+        }
 		return new GameInfo(exePath, stem, "未知引擎", architecture, "暂时无法内嵌；后续可使用 OCR 兼容模式", SupportLevel.Unknown, null);
 	}
 

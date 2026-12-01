@@ -29,7 +29,7 @@ public sealed partial class MainForm
         if (WpfWorkspace.Enabled) ProfileNameFocusRequested?.Invoke();
         else { _schemeName.Focus(); _schemeName.SelectAll(); }
     }
-    internal void NativeRenameProfile() { FocusProfileName(); ProfileSaveMessage = "修改名称后点击“保存方案”，所有引用保持不变。"; }
+    internal void NativeRenameProfile() { FocusProfileName(); ProfileSaveMessage = "修改名称后点击“保存 API 方案”，所有引用保持不变。"; }
     internal void NativeNewProfile() => NewProfile();
     internal void NativeCopyProfile() => CopyProfile();
     internal void NativeDeleteProfile() => DeleteProfile();

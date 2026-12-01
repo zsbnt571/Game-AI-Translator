@@ -32,7 +32,7 @@ internal class NativeDialogWindow : W.Window, IWin32Window, IDisposable
         UiLanguage.LanguageChanged+=LanguageChanged;
         Loaded+=(_,_)=>WpfUiLanguage.Dialog(this);
         Closed += (_, _) => { IsDisposed = true; UiLanguage.LanguageChanged-=LanguageChanged; };
-        PreviewKeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) { Finish(System.Windows.Forms.DialogResult.Cancel); e.Handled = true; } };
+        KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) { Finish(System.Windows.Forms.DialogResult.Cancel); e.Handled = true; } };
     }
     public IntPtr Handle => new System.Windows.Interop.WindowInteropHelper(this).Handle;
     internal static W.Window? OwnerWindow(IWin32Window? owner) => owner switch
@@ -80,10 +80,15 @@ internal static class NativeDialogControls
         // Keep the value/order stable. Only the item template is localized, so
         // changing interface language cannot trigger a different selection.
         var combo = new WC.ComboBox { ItemsSource = items.ToArray(), SelectedIndex = selected, MinHeight = 36, Margin = new(0, 0, 0, 12) };
-        var label=new W.FrameworkElementFactory(typeof(NativeLocalizedTextBlock));label.SetBinding(WC.TextBlock.TextProperty,new System.Windows.Data.Binding());
-        combo.ItemTemplate=new W.DataTemplate{VisualTree=label};
+        combo.ItemTemplate=LocalizedChoiceTemplate();
         combo.PreviewMouseWheel += (_, e) => { if (!combo.IsDropDownOpen) { WpfScrollRouting.RouteToParent(combo, e); e.Handled = true; } };
         return combo;
+    }
+    internal static W.DataTemplate LocalizedChoiceTemplate()
+    {
+        var label = new W.FrameworkElementFactory(typeof(NativeLocalizedTextBlock));
+        label.SetBinding(WC.TextBlock.TextProperty, new System.Windows.Data.Binding());
+        return new W.DataTemplate { VisualTree = label };
     }
     internal static WC.Button Button(string text, Action action, bool primary = false)
     {

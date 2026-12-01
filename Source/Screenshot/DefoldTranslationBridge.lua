@@ -192,7 +192,7 @@ if not F then
   local retained='The running engine could not load the selected font. The previous preference was retained.'
   local function reject(reason) return {accepted=false,independent=true,fontError=reason or retained} end
   if q.mode~='custom' and q.mode~='default' then return reject('Invalid font preference mode.') end
-  if type(q.expires)~='number' or os.time()>q.expires then return reject(retained) end
+  if q.expires and os.time()>q.expires then return reject(retained) end
   local modern=os.getenv('FUSION_DEFOLD_FONT_RESTART')=='1'
   if type(q.entries)=='table' then for _,e in ipairs(q.entries) do if type(e)=='table' and (e.kind=='bank' or e.bank~=nil) then modern=true end end end
   if modern then local state=font_state();state.accepted=false;state.restartRequired=true;state.customFontSupported=false;return state end
@@ -227,7 +227,7 @@ if not F then
     prepared[#prepared+1]={path=e.resource,previous=old,next=next_data,file=e.file,kind=kind,bank=e.bank}
    end
   end)
-  if not valid or os.time()>q.expires then return reject(retained) end
+  if not valid or (q.expires and os.time()>q.expires) then return reject(retained) end
   local changed={}
   for _,p in ipairs(prepared) do
    local ok,reason=pcall(resource.set,p.path,p.next)
@@ -250,19 +250,24 @@ if not F then
  end
  function F.poll()
   if not F.ready then return end;local now=socket.gettime();if now<F.nextPoll then return end;F.nextPoll=now+0.05
+  local intent=read('restore-intent.json',2048)
+  if intent and intent.secret==F.secret and type(intent.token)=='string' and intent.token~=F.lastRestore then
+   F.lastRestore=intent.token;F.waitingForDisable=true;F.roleReset();F.characterRuntime=false;F.enabled=false;F.epoch=F.epoch+1;F.revision=F.revision+1
+  end
   local stopped=read('stop.json',1024);if stopped and stopped.secret==F.secret then F.enabled=false;F.ready=false;F.revision=F.revision+1;return end
   if not F.hello then F.hello=write('hello.json',{secret=F.secret,protocol=133,engine='defold'});return end
   if F.reply then if write('response-'..F.reply.id..'.json',F.reply) then F.lastId=F.reply.id;F.reply=nil end;return end
   local q=read('request.json',262144);if not q or q.secret~=F.secret or type(q.id)~='number' or q.id<=F.lastId then return end
   local result={epoch=F.epoch};local ok=true
-  if q.op=='fontState' then result=font_state()
+  if F.waitingForDisable and (q.op=='translationPrepare' or q.op=='translationEnable' or q.op=='translationApply') then result={epoch=F.epoch,enabled=false,stale=true}
+  elseif q.op=='fontState' then result=font_state()
   elseif q.op=='fontPreferences' then result=font_preferences(q)
   elseif q.op=='translationPrepare' then
    F.roleReset();F.characterRuntime=q.characterRuntimeContract=='fusion-character-runtime-1'
    F.epoch=F.epoch+1;if not q.preserveStartup then F.cache={};F.count=0;F.cacheBytes=0;F.enabled=false end;F.seen={};F.seenCount=0;F.seenBytes=0;F.pending={};F.revision=F.revision+1;result={epoch=F.epoch}
    if F.characterRuntime then result.characterRuntimeContract='fusion-character-runtime-1' end
   elseif q.op=='translationEnable' then F.enabled=true;F.revision=F.revision+1
-  elseif q.op=='translationDisable' then F.roleReset();F.characterRuntime=false;F.enabled=false;F.epoch=F.epoch+1;F.revision=F.revision+1;result={epoch=F.epoch}
+  elseif q.op=='translationDisable' then F.waitingForDisable=false;F.roleReset();F.characterRuntime=false;F.enabled=false;F.epoch=F.epoch+1;F.revision=F.revision+1;result={epoch=F.epoch}
   elseif q.op=='translationApply' then
    local n=0;if q.epoch~=F.epoch then result={epoch=F.epoch,stale=true,stored=0}
    else if type(q.entries)=='table' then for i=1,math.min(128,#q.entries) do local e=q.entries[i];if type(e)=='table' and type(e.source)=='string' and type(e.text)=='string' and #e.source>0 and #e.source<=24000 and #e.text>0 and #e.text<=48000 and (F.cache[e.source] or F.count<100000) then local old=F.cache[e.source];local cost=#e.text+(old and -#old or #e.source);if F.cacheBytes+cost<=67108864 then if not old then F.count=F.count+1 end;F.cacheBytes=F.cacheBytes+cost;F.cache[e.source]=e.text;n=n+1 end end end end;F.revision=F.revision+1;result={epoch=F.epoch,stored=n} end

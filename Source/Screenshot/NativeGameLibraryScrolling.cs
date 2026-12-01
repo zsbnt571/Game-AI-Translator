@@ -44,7 +44,7 @@ internal sealed partial class NativeGameLibraryGrid
         resizeAnchor=null;pageHeaderResizeAnchor=null;pendingPageRestore=null;
         if (!animated) wpfCanvas?.StopWheelMotion();
         value=Math.Clamp(value,0,scrollMaximum);var next=ShelfMode?new Point(value,0):new Point(0,value);
-        if(next==scrollOffset)return;scrollOffset=next;hover=-1;Invalidate();NotifyPageScroll();
+        if(next==scrollOffset)return;scrollOffset=next;Invalidate();NotifyPageScroll();RefreshPointerPosition();
     }
     private void CaptureResizeAnchor()
     {
@@ -53,6 +53,7 @@ internal sealed partial class NativeGameLibraryGrid
         if(tiles.Length==0)return;
         int stride=Math.Max(1,(ShelfMode?Cell.Width:Cell.Height)+S(12));
         int relative=Math.Max(0,ScrollValue-(pageScrollEnabled?pageLeadingHeight:0));
+        if(ListMode){int at=ListIndexAt(relative);resizeAnchor=(at,(relative-listStarts[at])/(double)Math.Max(1,listHeights[at]+S(12)));return;}
         int row=relative/stride;
         int index=ShelfMode?row:row*Columns;
         resizeAnchor=(Math.Min(tiles.Length-1,index),(relative-row*stride)/(double)stride);
@@ -62,6 +63,7 @@ internal sealed partial class NativeGameLibraryGrid
         if(pageHeaderResizeAnchor is { } headerAnchor)
         {scrollOffset=new(0,Math.Clamp((int)Math.Round(headerAnchor*DeviceDpi/96d),0,scrollMaximum));NotifyPageScroll();return;}
         if(resizeAnchor is not { } anchor||tiles.Length==0)return;
+        if(ListMode){EnsureListRows();int at=Math.Min(tiles.Length-1,anchor.Index);int target=listStarts[at]+(int)Math.Round(anchor.Fraction*(listHeights[at]+S(12)))+(pageScrollEnabled?pageLeadingHeight:0);scrollOffset=new(0,Math.Clamp(target,0,scrollMaximum));NotifyPageScroll();return;}
         int row=ShelfMode?anchor.Index:anchor.Index/Columns;
         int stride=Math.Max(1,(ShelfMode?Cell.Width:Cell.Height)+S(12));
         int value=Math.Clamp((int)Math.Round((row+anchor.Fraction)*stride)+(pageScrollEnabled?pageLeadingHeight:0),0,scrollMaximum);
@@ -73,6 +75,7 @@ internal sealed partial class NativeGameLibraryGrid
     private bool BeginScroll(MouseEventArgs e)
     {
         if(!ScrollTrack.Contains(e.Location))return false;
+        PointerHover(-1,e.Location);
         if(e.Button!=MouseButtons.Left)return true;
         var thumb=ScrollThumb;int position=ShelfMode?e.X:e.Y;
         if(thumb.Contains(e.Location))scrollGrab=position-(ShelfMode?thumb.X:thumb.Y);
@@ -92,12 +95,12 @@ internal sealed partial class NativeGameLibraryGrid
     private bool MoveScroll(Point point)
     {
         bool hot=ScrollTrack.Contains(point);if(scrollHover!=hot){scrollHover=hot;Invalidate();}
-        if(scrollDragging){SetScrollFromPointer(ShelfMode?point.X:point.Y);return true;}
-        if(hot){hover=-1;Cursor=Cursors.Default;return true;}return false;
+        if(scrollDragging){WpfFluencyRecorder.Mark(FluencyAction.Scrollbar);SetScrollFromPointer(ShelfMode?point.X:point.Y);return true;}
+        if(hot){PointerHover(-1,point);Cursor=Cursors.Default;return true;}return false;
     }
     private bool EndScroll()
     {
-        if(!scrollDragging)return false;scrollDragging=false;Capture=false;Invalidate();return true;
+        if(!scrollDragging)return false;scrollDragging=false;Capture=false;Invalidate();RefreshPointerPosition();return true;
     }
     private void EnsureTileVisible(int index)
     {
@@ -115,15 +118,15 @@ internal sealed partial class NativeGameLibraryGrid
     private void OnMouseWheel(MouseEventArgs e)
     {
         if(e is HandledMouseEventArgs h)h.Handled=true;if(!HasScrollBar)return;
-        SetScrollValue(WheelTarget(e.Delta, ScrollValue));
+        if (wpfCanvas is not null) wpfCanvas.ScrollWheel(e.Delta);
+        else SetScrollValue(ScrollValue - (int)Math.Round(e.Delta / 120d * WheelNotch()));
         if(e is HandledMouseEventArgs handled)handled.Handled=true;
     }
-    private int WheelTarget(int delta, int current)
+    private double WheelNotch()
     {
-        int lines=SystemInformation.MouseWheelScrollLines;
-        if(lines==0)return current;
-        int step=lines<0?(ShelfMode?ContentViewport.Width:ContentViewport.Height):Math.Max(S(24),fontPixelHeight)*lines;
-        return Math.Clamp(current-(int)Math.Round((double)delta/120*step),0,scrollMaximum);
+        int lines = SystemInformation.MouseWheelScrollLines;
+        return lines < 0 ? (ShelfMode ? ContentViewport.Width : ContentViewport.Height)
+            : Math.Max(S(24), fontPixelHeight) * lines;
     }
 
 }

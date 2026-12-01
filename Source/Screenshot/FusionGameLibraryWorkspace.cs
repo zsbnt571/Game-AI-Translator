@@ -100,7 +100,7 @@ public sealed partial class MainForm
             foreach(Control child in control.Controls)DropTarget(child);
         }
         DropTarget(body);InitializeRecentUi();RenderGameState();Shown+=(_,_)=>ScheduleLibraryRefresh();
-        FormClosed+=(_,_)=>{_libraryContextMenu.Dispose();_gameLaunchMenu.Dispose();_libraryRefreshTimer.Stop();_libraryRefreshTimer.Dispose();if(_librarySubscribedStore is not null)_librarySubscribedStore.Changed-=LibraryStoreChanged;GameCoverImage?.Dispose();GameCoverImage=null;};
+        FormClosed+=(_,_)=>{_libraryContextMenu.Dispose();_libraryRefreshTimer.Stop();_libraryRefreshTimer.Dispose();if(_librarySubscribedStore is not null)_librarySubscribedStore.Changed-=LibraryStoreChanged;GameCoverImage?.Dispose();GameCoverImage=null;};
     }
     private async void ChooseLibraryGame()
     {
@@ -114,6 +114,32 @@ public sealed partial class MainForm
     }
     private void ScheduleLibraryRefresh(){if(IsDisposed||Disposing||!IsHandleCreated)return;_libraryViewRevision++;_libraryRefreshTimer.Stop();_libraryRefreshTimer.Start();}
     private void RefreshLibraryImmediately(){if(IsDisposed||Disposing||!IsHandleCreated)return;_libraryViewRevision++;_libraryRefreshTimer.Stop();_=RefreshLibraryAsync();}
+    private async Task RefreshTranslationFiles(RecentGameStore store)
+    {
+        if(_fusion is null)return;
+        var token=_desktopLifetime.Token;
+        foreach(var game in store.SnapshotAll())
+        {
+            if(IsDisposed||token.IsCancellationRequested)return;
+            try
+            {
+                var settings=_fusion.GameSettings(UiSettings,game.ExePath);
+                string label=_fusion.Name(_fusion.GameProfileId(game.ExePath));
+                await Task.Run(()=>{
+                    string folder=TranslationRoute.DataRoot(game.ExePath);
+                    if(Directory.Exists(Path.Combine(folder,"translations"))||
+                        Directory.Exists(Path.Combine(folder,"translation-workspace"))||File.Exists(Path.Combine(folder,"mixed-translation.json")))
+                    {
+                        MixedGameTranslation.ForGame(game.ExePath,settings,_fusion.GameProfileId(game.ExePath),label);
+                        GameTranslationFiles.SaveGame(game.ExePath,game.Name,settings,label);
+                    }
+                },token);
+            }
+            catch(OperationCanceledException)when(token.IsCancellationRequested){return;}
+            catch(Exception ex){AppLog.Write("translation-files",SafeDiagnosticOutput.ExceptionSummary(ex));}
+        }
+    }
+
     private async Task RefreshLibraryAsync()
     {
         if(IsDisposed||Disposing)return;if(_libraryLoading){_libraryRefreshPending=true;return;}
@@ -124,7 +150,11 @@ public sealed partial class MainForm
         {
             var store=await RecentStore();_libraryMetadata=await (_libraryMetadataTask??=Task.Run(()=>new LibraryMetadata()));if(IsDisposed)return;
             _libraryMetadata.Reload();if(Stale())return;
-            if(_librarySubscribedStore is null){_librarySubscribedStore=store;store.Changed+=LibraryStoreChanged;}
+            if(_librarySubscribedStore is null)
+            {
+                _librarySubscribedStore=store;store.Changed+=LibraryStoreChanged;
+                _=RefreshTranslationFiles(store);
+            }
             LibraryRetentionText=$"保留 {store.RecentLimit} 项";if(!WpfWorkspace.Enabled)_libraryRetention.Visible=LibraryFilterIndex==2;
             var all=await Task.Run(store.SnapshotAll);if(Stale())return;
             foreach(var entry in all){var engine=_libraryMetadata.Get(entry.Id).Engine;_libraryEngines.TryAdd(entry.ExePath,string.IsNullOrWhiteSpace(engine)?"待识别":engine);}
@@ -159,7 +189,8 @@ public sealed partial class MainForm
                 filtered=filtered.Where(x=>noteMatches.Contains(x.Id)||LibraryTagStore.Search(LibraryTags.Snapshot,x.Id,query)||(x.Name+" "+_libraryMetadata.Get(x.Id).DisplayName+" "+_libraryMetadata.Get(x.Id).Note+" "+_libraryMetadata.Get(x.Id).Tags).Contains(query,StringComparison.OrdinalIgnoreCase));
             }
             var found=filtered.ToArray();
-            tiles=found.Select(x=>new LibraryTile(x,_libraryMetadata.Get(x.Id),_libraryEngines.GetValueOrDefault(x.ExePath)??"待识别",null,null)).ToArray();
+            LibraryTile Tile(RecentGame game,LibraryAnnotation note,string engine)=>new(game,note,engine,null,null){DisplayTags=LibraryTagPresentation.ForGame(LibraryTags.Snapshot,game,note,engine,_libraryPreferences)};
+            tiles=found.Select(x=>Tile(x,_libraryMetadata.Get(x.Id),_libraryEngines.GetValueOrDefault(x.ExePath)??"待识别")).ToArray();
             if(Stale())return;
             bool showShelf=all.Length>0&&homeSections;
             string navigationKey=_libraryCollection.Length>0?"collection:"+_libraryCollection:_libraryTag.Length>0?"tag:"+_libraryTag:LibraryEngineIndex>0?"engine:"+LibraryEngineChoice:LibraryFolderIndex>0?"folder:"+LibraryFolderChoice:_libraryScope;
@@ -174,7 +205,7 @@ public sealed partial class MainForm
             if(showShelf)
             {
                 if(_recentShelf is NativeGameLibraryGrid nativeShelf)
-                {recentTiles=recentRecords.Select(x=>new LibraryTile(x.Game,x.Note,x.Engine,null,null)).ToArray();await nativeShelf.PrepareVisibleImagesAsync(recentTiles,imageLoader,nativeShelf.ScrollOffset);}
+                {recentTiles=recentRecords.Select(x=>Tile(x.Game,x.Note,x.Engine)).ToArray();await nativeShelf.PrepareVisibleImagesAsync(recentTiles,imageLoader,nativeShelf.ScrollOffset);}
                 else recentTiles=await Task.Run(()=>recentRecords.Select(x=>new LibraryTile(x.Game,x.Note,x.Engine,store.ReadImage(x.Game,true,640),store.ReadImage(x.Game,false))).ToArray());
             }
             if(Stale())return;
@@ -243,6 +274,7 @@ public sealed partial class MainForm
     }
     private void ApplyLibraryDetail(RecentGame record,System.Windows.Media.Imaging.BitmapSource? source,Bitmap? cover)
     {
+        _tagDetailRecord=record;
         var note=_libraryMetadata?.Get(record.Id)??new();
         if(_libraryMetadata is not null&&_libraryMetadata.Notice.Length==0&&_selectedGame is { } active&&!LibraryGameAvailability.Missing(active)&&note.Engine!=active.Engine){_libraryMetadata.Save(record.Id,note with{Engine=active.Engine});note=_libraryMetadata.Get(record.Id);}
         GameChineseNameText=note.DisplayName;GameNoteText=note.Note;if(!WpfWorkspace.Enabled){_libraryChineseName.Visible=note.DisplayName.Length>0;_libraryNote.Visible=note.Note.Length>0;}
@@ -306,7 +338,13 @@ public sealed partial class MainForm
             {
                 if(IsDisposed||_desktopLifetime.IsCancellationRequested)return;
                 if(store.Find(path) is not null){duplicates++;continue;}
-                try{var game=await Task.Run(()=>GameDetector.Detect(path));await Task.Run(()=>{var record=store.Select(game.Name,game.ExePath,usage:false);store.SetSaved(record.Id,true);using var icon=store.IconFor(record,_desktopLifetime.Token);});_libraryEngines[game.ExePath]=game.Engine;added++;}
+                try{var game=await Task.Run(()=>GameDetector.Detect(path));await Task.Run(()=>{var record=store.Select(game.Name,game.ExePath,usage:false);store.SetSaved(record.Id,true);using var icon=store.IconFor(record,_desktopLifetime.Token);});_libraryEngines[game.ExePath]=game.Engine;added++;
+                    var source=await Task.Run(()=>TranslationVersionSuggestions.Copy(game,store.SnapshotAll(),_desktopLifetime.Token));
+                    if(source!=null&&!IsDisposed&&AppDialog.Show(this,UiLanguage.Text("可能是同一款游戏，要使用原来的译文吗？"),source.Name+"\n"+source.ExePath+"\n"+game.ExePath,AppDialogKind.Confirmation)==DialogResult.Yes){
+                        store.UseTranslationLocation(store.Find(game.ExePath)!.Id,source);
+                        if(_fusion is {} config)config.SelectGameProfile(game.ExePath,config.GameProfileId(source.ExePath));
+                    }
+                }
                 catch(Exception ex){errors.Add(Path.GetFileName(path)+"："+SafeDiagnosticOutput.ExceptionSummary(ex));}
             }
             if(chosen.Length>0)RegisterLibraryRoots(paths.Where(Directory.Exists));

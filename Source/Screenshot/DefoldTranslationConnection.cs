@@ -40,13 +40,16 @@ internal sealed class DefoldTranslationConnection : IEmbeddedTranslationConnecti
     }
     public async Task<JsonElement> RequestAsync(JsonObject request,CancellationToken cancellation=default)
     {
+        if(request["op"]?.GetValue<string>()=="translationDisable"&&Connected)
+            await TranslationFrameCommands.PublishRestoreIntentAsync(folder,secret,cancellation);
+
         if(request["op"]?.GetValue<string>()=="fontPreferences")
         {
             using var preparation=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);
             request=await fonts.PrepareAsync((JsonObject)request.DeepClone(),preparation.Token);
         }
-        using var ct=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);await gate.WaitAsync(ct.Token);ct.CancelAfter(15000);
-        try{if(!Connected)throw new IOException("游戏连接已关闭。");int current=++id;var q=(JsonObject)request.DeepClone();q["id"]=current;q["secret"]=secret;if(q["op"]?.GetValue<string>()=="fontPreferences")q["expires"]=DateTimeOffset.UtcNow.ToUnixTimeSeconds()+10;string text=q.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
+        using var ct=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);await gate.WaitAsync(ct.Token);if(!TranslationFrameCommands.WaitForFrame(request))ct.CancelAfter(15000);
+        try{if(!Connected)throw new IOException("游戏连接已关闭。");int current=++id;var q=(JsonObject)request.DeepClone();q["id"]=current;q["secret"]=secret;string text=q.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
             await GodotFileTransport.PublishAsync(Path.Combine(folder,"request.json"),text,ct.Token);string response=Path.Combine(folder,"response-"+current+".json");
             while(true){ct.Token.ThrowIfCancellationRequested();if(!Connected)throw new IOException("游戏连接已关闭。");if(await GodotFileTransport.ReadJsonAsync(response,ct.Token) is {} r){if(r.GetProperty("id").GetInt32()!=current||r.GetProperty("secret").GetString()!=secret||!r.GetProperty("ok").GetBoolean())throw new IOException("游戏未接受翻译请求。");File.Delete(response);var result=r.GetProperty("result");if(result.TryGetProperty("fontError",out var fontError))throw new GameDataOperationException(fontError.GetString()??"Game font restoration could not be confirmed. Normal translation remains available.");return result.Clone();}await Task.Delay(20,ct.Token);}
         }finally{gate.Release();}

@@ -44,7 +44,7 @@ internal sealed class LibraryMetadata
     {
         if(!File.Exists(file))return new(StringComparer.Ordinal);
         if(new FileInfo(file).Length>4_000_000)throw new InvalidDataException();
-        var result=JsonSerializer.Deserialize<Dictionary<string,LibraryAnnotation>>(File.ReadAllText(file))??throw new InvalidDataException();
+        var result=JsonSerializer.Deserialize<Dictionary<string,LibraryAnnotation>>(AtomicDataRead.SnapshotText(file))??throw new InvalidDataException();
         if(result.Any(p=>!Guid.TryParseExact(p.Key,"N",out _)||p.Value is null||p.Value.ChineseName is null||p.Value.Note is null||p.Value.Tags is null||p.Value.LocalizedNames?.Any(n=>!InterfaceDisplayLanguage.KnownLocalizedCode(n.Key)||n.Value is null||n.Value.Text is null||n.Value.Text.Length>120)==true))throw new InvalidDataException();
         return result;
     }
@@ -157,6 +157,7 @@ internal sealed class LibraryMetadata
         try
         {
             using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(stream,next,new JsonSerializerOptions{WriteIndented=true});stream.Flush(true);}
+            AtomicDataRead.VerifyWritable(file);
             if(File.Exists(file))File.Replace(temp,file,file+".previous");else File.Move(temp,file);
             values=next;
         }

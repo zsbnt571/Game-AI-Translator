@@ -82,7 +82,7 @@ internal static class TranslationMemory
     }
     internal static RpgTranslationCache.Loaded Reuse(string exe,ApiSettings settings,TranslationCacheScope scope,bool display,RpgTranslationCache.Loaded local)
     {
-        if(TranslationCacheReset.Read(exe) is not null)return local;
+        if(settings.TranslationEditionId.Length>0||TranslationCacheReset.Read(exe) is not null)return local;
         try
         {
             string? shared=FileFor(exe,settings,scope,display);
@@ -143,7 +143,7 @@ internal static class TranslationMemory
     private static long Cost(string source,string value)=>12L+Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(source))+Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(value));
     internal static void Publish(string exe,ApiSettings settings,TranslationCacheScope scope,bool display,IReadOnlyDictionary<string,string> entries,IReadOnlyDictionary<string,TranslationGlossaryCache.Receipt>? receipts=null)
     {
-        if(entries.Count==0)return;
+        if(entries.Count==0||settings.TranslationEditionId.Length>0)return;
         if(TranslationCacheReset.Read(exe) is not null)return;
         try
         {

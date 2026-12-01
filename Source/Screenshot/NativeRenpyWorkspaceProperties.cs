@@ -44,8 +44,10 @@ public sealed partial class MainForm
         NativeRenpy.Backup.Visible=SelectedScriptTranslationSession()?.Connection is {} current&&_renpyDataBackups.ContainsKey(current);
         if(!connected){_renpyDataSnapshotConnection=null;if(_renpyDataGeneration is not null||_renpyNumericFinder.Active){_renpyDataGeneration=null;_renpyChangedNames.Clear();ClearRenpyNumericSession("游戏已断开连接，请重新连接后开始查找。");}_renpyDataRows.Clear();ClearNativeRenpyRows();RenpyStatus=_selectedGame is {} pendingGame&&_gameSessions.Get(pendingGame).LaunchPending?"正在等待游戏启动…":stopped?"点击“修改并启动”，进入游戏或读档后刷新。无需开启翻译。":"当前游戏未连接。保存并退出游戏后，使用“修改并启动”连接。";}
         else if(!enabled){RenpyStatus="已连接 · 修改关闭";}
-        else if(RenpyStatus.Length==0&&!_renpyDataBusy)RenpyStatus="已连接。进入游戏或读档后点击“刷新数据”。";
+        else if(RenpyStatus.Length==0&&!_renpyDataBusy)RenpyStatus="已连接。进入游戏或读档后点击“刷新”。";
 
+        NativeRenpy.GalleryRecords=connected&&enabled?_renpyDataRows.Count(RegisteredRenpyGalleryRow):0;
+        NativeRenpy.GalleryLocked=connected&&enabled?_renpyDataRows.Count(r=>RegisteredRenpyGalleryRow(r) && r.GetProperty("kind").GetString()=="bool" && r.GetProperty("value").ValueKind!=JsonValueKind.True):0;
         NativeRenpy.ValueEnabled=enabled&&!_renpyDataBusy&&SelectedRenpyRow() is not null;
         NativeRenpy.Apply.Enabled=enabled&&ReferenceEquals(_renpyDataSnapshotConnection,selectedConnection)&&!_renpyDataBusy&&SelectedRenpyRow() is not null;
         RenderNativeRenpyFinder();NativeRenpyChanged?.Invoke();

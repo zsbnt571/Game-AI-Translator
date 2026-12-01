@@ -1,6 +1,6 @@
-﻿namespace ScreenshotTranslationUiTester;
+namespace ScreenshotTranslationUiTester;
 
-internal enum EmbeddedTextSyntax { Rpg, Renpy, Generic, Yukar, Wolf }
+internal enum EmbeddedTextSyntax { Rpg, Renpy, Generic, Yukar, Wolf, Resource }
 internal enum TranslationCacheScope { Native, Screen }
 
 // The scheduler owns translation, priority and cache. Engine adapters only supply
@@ -15,8 +15,10 @@ internal sealed record EmbeddedTranslationOptions(
     bool StartupCache = false)
 {
     internal TranslationCacheScope CacheScope { get; init; } = TranslationCacheScope.Native;
+    internal bool SupportsDormantHost { get; init; } = true;
     internal bool DisplayBoundaryWhitespace { get; init; }
     internal bool RemoteActiveSources { get; init; }
+    internal EditionPlayback? EditionPlayback { get; init; }
     internal Func<CancellationToken,Task<RpgTextCatalogResult>>? SupplementalDesktopCatalog { get; init; }
     internal static EmbeddedTranslationOptions ForLegacy(string exe)
         => RenpyGameAdapter.Detect(exe) is not null

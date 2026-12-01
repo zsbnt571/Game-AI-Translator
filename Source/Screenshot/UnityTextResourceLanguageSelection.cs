@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace ScreenshotTranslationUiTester;
@@ -26,6 +26,15 @@ internal sealed class UnityTextResourceLanguageSelection
         internal readonly Dictionary<string,HashSet<UInt128>> OmittedLocalized=new(StringComparer.OrdinalIgnoreCase);
     }
     private readonly Dictionary<string,Family> families=new(StringComparer.OrdinalIgnoreCase);
+    internal Action<UnityScanCheckpoint182.Event>? Journal {get;set;}
+    internal void ResourceMetadata(string family,string? locale,string? possible)
+    {
+        Journal?.Invoke(new("metadata",[family,locale??"",possible??""]));
+        if(locale is null&&possible is null)return;
+        if(!families.TryGetValue(family,out var value))families[family]=value=new();
+        if(locale is not null)value.HasLocaleEvidence=true;
+        if(possible is not null)value.PossibleLocaleFamily=possible;
+    }
     // Four bounded pools prevent a foreign pack read first from consuming the
     // English/Japanese/original-source reservation. Manual mode drops other
     // declared languages before retaining their strings.
@@ -34,6 +43,9 @@ internal sealed class UnityTextResourceLanguageSelection
     private readonly HashSet<UInt128> candidateIdentities=new();
     private bool countLimit;
     internal bool LimitReached {get;private set;}
+    private readonly HashSet<string> declaredLanguages=new(StringComparer.OrdinalIgnoreCase);
+    internal IEnumerable<string> AvailableLanguages=>declaredLanguages.Concat(families.Values.Where(f=>f.Original.Count!=0).SelectMany(f=>f.OriginalLanguages))
+        .Where(code=>code is not ("" or "und" or "han" or "und-declared"));
     internal string SelectedLanguage {get;private set;}="";
     internal int SkippedByLanguage {get;private set;}
     internal HashSet<string> TrustedSourceTexts {get;}=new(StringComparer.Ordinal);
@@ -52,7 +64,8 @@ internal sealed class UnityTextResourceLanguageSelection
         name=name.TrimStart('_');
         return DisplayField.IsMatch(name)||Regex.IsMatch(name,@"^(?:storyText|narrativeText|randomLines|dialogueLines|textLines|barks|choiceSummary|choiceText|optionText|buttonText|choices|options|responses|replies|lines|paragraphs|textLines|barks)$",RegexOptions.IgnoreCase);
     }
-    internal static bool IsIdentifier(string name)=>IdentifierField.IsMatch(name.TrimStart('_'))||Regex.IsMatch(name,@"^_?(?:Tool|Editor)_",RegexOptions.IgnoreCase);
+    internal static bool IsIdentifier(string name)=>IdentifierField.IsMatch(name.TrimStart('_'))||Regex.IsMatch(name,@"^_?(?:Tool|Editor)_",RegexOptions.IgnoreCase)||
+        DisplayField.IsMatch(name)&&Regex.IsMatch(name,@"(?:ID|IDs|Id|Ids|TID|TIDs|Guid|GUID|Key|Keys|Path|Ref|Reference|[_-](?i:ids?|tids?|keys?|path|guid|ref|reference))$");
     // A display-bearing option may also contain executable event arguments.
     // The option's display permission must not turn those parameters into
     // dialogue. Keep this contextual: ordinary fields called arguments are
@@ -71,10 +84,10 @@ internal sealed class UnityTextResourceLanguageSelection
             return TranslationLanguagePolicy.ChineseTargetScript(value)=="Hant"?"zh-Hant":"zh";
         return value switch
         {
-            "en" or "en-us" or "en-gb" or "english"=>"en",
+            "en" or "eng" or "en-us" or "en-gb" or "english"=>"en",
             "ja" or "ja-jp" or "jp" or "japanese"=>"ja",
-            "zh" or "zh-cn" or "zh-hans" or "chinese"=>"zh",
-            "zh-tw" or "zh-hant"=>"zh-Hant",
+            "zh" or "zhs" or "schinese" or "zh-cn" or "zh-hans" or "chinese"=>"zh",
+            "zh-tw" or "zht" or "tchinese" or "zh-hant"=>"zh-Hant",
             "ko" or "ko-kr" or "korean"=>"ko",
             "es" or "es-es" or "spanish"=>"es",
             "ru" or "ru-ru" or "russian"=>"ru",
@@ -86,14 +99,24 @@ internal sealed class UnityTextResourceLanguageSelection
     }
     // Only explicit metadata values enter this path. Arbitrary field names such
     // as id/no are never promoted to locale identifiers by this parser.
+    private static readonly Dictionary<string,string> languageNames=System.Globalization.CultureInfo.GetCultures(System.Globalization.CultureTypes.NeutralCultures)
+        .Where(c=>c.TwoLetterISOLanguageName.Length==2).GroupBy(c=>c.EnglishName,StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(g=>g.Key,g=>g.First().TwoLetterISOLanguageName,StringComparer.OrdinalIgnoreCase);
     internal static string DeclaredLocale(string? name)
     {
         if(string.IsNullOrWhiteSpace(name))return "und-declared";
         string value=name.Trim().Replace('_','-');
         string? known=Locale(value);if(known is not null)return known;
+        switch(value.ToLowerInvariant())
+        {
+            case "simplified-chinese": case "chinese-simplified": return "zh";
+            case "traditional-chinese": case "chinese-traditional": return "zh-Hant";
+            case "brazilian-portuguese": return "pt";
+        }
+        if(languageNames.TryGetValue(value,out var namedLanguage))return namedLanguage;
         if(!Regex.IsMatch(value,@"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"))return "und-declared";
         string primary=value.Split('-')[0].ToLowerInvariant();
-        primary=primary switch {"eng"=>"en","jpn"=>"ja","kor"=>"ko","zho" or "chi"=>"zh",_=>primary};
+        primary=primary switch {"eng"=>"en","jpn"=>"ja","kor"=>"ko","zho" or "chi"=>"zh","nor"=>"no","fre"=>"fr","ger"=>"de","dut"=>"nl","gre"=>"el","cze"=>"cs","rum"=>"ro","slo"=>"sk","wel"=>"cy","ice"=>"is",_=>CultureIsoCodes.GetValueOrDefault(primary,primary)};
         if(primary=="zh")return TranslationLanguagePolicy.ChineseTargetScript(value)=="Hant"?"zh-Hant":"zh";
         return Locale(primary)??primary;
     }
@@ -113,26 +136,61 @@ internal sealed class UnityTextResourceLanguageSelection
     // Resource filenames are a separate authority from JSON field names. Keep
     // additional ISO language packs (it, vi, ar, ...) out of SharedOriginal,
     // without treating an arbitrary field named "id" or "no" as a locale.
+    private static readonly Dictionary<string,string> CultureIsoCodes=System.Globalization.CultureInfo
+        .GetCultures(System.Globalization.CultureTypes.NeutralCultures|System.Globalization.CultureTypes.SpecificCultures)
+        .Where(c=>c.Name.Length>0).SelectMany(c=>new[]{c.ThreeLetterISOLanguageName,c.ThreeLetterWindowsLanguageName}.Select(code=>(Code:code,Language:c.TwoLetterISOLanguageName)))
+        .GroupBy(p=>p.Code,StringComparer.OrdinalIgnoreCase).Where(g=>g.Select(p=>p.Language).Distinct().Count()==1)
+        .ToDictionary(g=>g.Key,g=>g.First().Language,StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> ResourceLanguageCodes = System.Globalization.CultureInfo
         .GetCultures(System.Globalization.CultureTypes.NeutralCultures)
         .Select(c=>c.TwoLetterISOLanguageName).Where(c=>c.Length is 2 or 3 && c!="iv")
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string,string> ResourceLanguageNames=System.Globalization.CultureInfo
+        .GetCultures(System.Globalization.CultureTypes.NeutralCultures).Where(c=>c.Name.Length>0)
+        .GroupBy(c=>c.EnglishName,StringComparer.OrdinalIgnoreCase).ToDictionary(g=>g.Key,g=>DeclaredLocale(g.First().Name),StringComparer.OrdinalIgnoreCase);
+    private static (string? Locale,int Position) NamedResourceLocale(string path)
+    {
+        if(!LocaleResourceContext(path))return (null,-1);
+        string? found=null;int at=0,position=-1;
+        foreach(string part in path.Split('/'))
+        {
+            string name=Path.GetFileNameWithoutExtension(part);
+            if(ResourceLanguageNames.TryGetValue(name,out var locale)){found=locale;position=at;}
+            at+=part.Length+1;
+        }
+        return(found,position);
+    }
     private static readonly Regex ResourceLocaleSuffix = new(@"(?:^|[/_.-])(?<code>[a-z]{2,3}(?:[-_](?:[a-z]{4}|[a-z]{2}|[0-9]{3})){0,2})(?=/|\.[a-z0-9]+$|$)",RegexOptions.IgnoreCase|RegexOptions.Compiled);
     private static string? AdditionalResourceLocale(string code)
     {
         string primary=code.Replace('_','-').Split('-')[0];
-        return ResourceLanguageCodes.Contains(primary)||primary.Equals("zho",StringComparison.OrdinalIgnoreCase)||primary.Equals("chi",StringComparison.OrdinalIgnoreCase)?DeclaredLocale(code):null;
+        return Locale(code)??(ResourceLanguageCodes.Contains(primary)||CultureIsoCodes.ContainsKey(primary)||new[]{"nor","chi","fre","ger","dut","gre","cze","rum","slo","wel","ice"}.Contains(primary,StringComparer.OrdinalIgnoreCase)?DeclaredLocale(code):null);
     }
     private static bool LocaleResourceContext(string path)=>ResourceContext.IsMatch(path)||
         Regex.IsMatch(path,@"(?:^|[/_.-])(?:menus?|strings|messages|texts?)(?:[/_.-]|$)",RegexOptions.IgnoreCase);
     internal static string? ResourceLocale(string name)
     {
         string path=name.Replace('\\','/');
+        // A whole locale directory is stronger evidence than an incidental
+        // filename prefix that also happens to be a three-letter ISO code.
+        // For example run_mods.json under eng/ is still an English dictionary.
+        if(LocaleResourceContext(path))
+        {
+            var parts=path.Split('/');
+            for(int i=parts.Length-2;i>=0;i--)
+            {
+                string? directory=ResourceLanguageNames.GetValueOrDefault(parts[i])??Locale(parts[i])??
+                    (Regex.IsMatch(parts[i],@"^[a-z]{2,3}(?:[-_](?:[a-z]{4}|[a-z]{2}|[0-9]{3})){0,2}$",RegexOptions.IgnoreCase)?AdditionalResourceLocale(parts[i]):null);
+                if(directory is not null)return directory;
+            }
+        }
         var known=LocaleToken.Matches(path);
         // Limit broader code recognition to dialogue/localization resources;
         // names elsewhere may use two-letter suffixes for unrelated purposes.
         var additional=LocaleResourceContext(path)?ResourceLocaleSuffix.Matches(path)
             .Cast<Match>().Where(m=>AdditionalResourceLocale(m.Groups["code"].Value) is not null).LastOrDefault():null;
+        var named=NamedResourceLocale(path);
+        if(named.Locale is not null&&named.Position>=(known.Count==0?-1:known[^1].Index)&&named.Position>=(additional?.Groups["code"].Index??-1))return named.Locale;
         if(additional is not null&&(known.Count==0||additional.Groups["code"].Index>=known[^1].Index))
             return AdditionalResourceLocale(additional.Groups["code"].Value);
         return known.Count==0?null:Locale(known[^1].Value);
@@ -140,6 +198,7 @@ internal sealed class UnityTextResourceLanguageSelection
     private static string ResourceFamily(string name)
     {
         string path=name.Replace('\\','/');
+        if(LocaleResourceContext(path))path=string.Join('/',path.Split('/').Select(p=>ResourceLanguageNames.ContainsKey(Path.GetFileNameWithoutExtension(p))?"{locale}"+Path.GetExtension(p):p));
         if(LocaleResourceContext(path))path=ResourceLocaleSuffix.Replace(path,m=>
             AdditionalResourceLocale(m.Groups["code"].Value) is null?m.Value:
             m.Value[..(m.Groups["code"].Index-m.Index)]+"{locale}");
@@ -173,6 +232,7 @@ internal sealed class UnityTextResourceLanguageSelection
     }
     internal void AddValue(string familyKey,string? locale,string value,bool original=false,string location="")
     {
+        Journal?.Invoke(new("value",[familyKey,locale??"",value,location],original));
         if(countLimit||!UnityEmbeddedCatalog.IsDisplayText(value))return;
         UInt128 identity=UnityLocalizedTableSelection.Identity(value);
         if(candidateIdentities.Count<2_000_000)candidateIdentities.Add(identity);
@@ -182,6 +242,7 @@ internal sealed class UnityTextResourceLanguageSelection
         // this row. Otherwise an inactive sibling could authorize an unknown pack.
         if(locale is not null)family.HasLocaleEvidence=true;
         string? declared=original||locale is null?family.OriginalLanguages.Count==1?family.OriginalLanguages.Single():null:locale;
+        if(declared is not null)declaredLanguages.Add(declared);
         string? requested=Requested;
         if(requested is not null&&declared is not null&&declared!=requested)return;
         ObserveOrigin?.Invoke(familyKey,location,value,locale);
@@ -204,6 +265,7 @@ internal sealed class UnityTextResourceLanguageSelection
     private string Pool(string? locale)=>locale is null?"original":locale is "en" or "ja"?locale:locale==Requested?"requested":"other";
     internal void SetOriginalLanguage(string familyKey,string language)
     {
+        Journal?.Invoke(new("language",[familyKey,language]));
         if(countLimit)return;
         string locale=DeclaredLocale(language);
         if(!families.TryGetValue(familyKey,out var family))families[familyKey]=family=new();
@@ -312,9 +374,16 @@ internal sealed class UnityTextResourceLanguageSelection
     private void ReadCore(string name,string body,CancellationToken cancellation,Action<CatalogIssueKind,string>? reportIssue,int embeddedDepth,string? inheritedLocale,string originPrefix="")
     {
         cancellation.ThrowIfCancellationRequested();
-        if(body.Length>16*1024*1024){reportIssue?.Invoke(CatalogIssueKind.Limited,"文本资源超过本次大小上限");return;}
-        if(body.IndexOf('\0')>=0){reportIssue?.Invoke(CatalogIssueKind.Unsupported,"资源包含二进制内容，未作为普通文字读取");return;}
+        if(body.Length>StructuredResource181.MaxTextBytes){reportIssue?.Invoke(CatalogIssueKind.Limited,"文本资源超过本次大小上限");return;}
+        if(body.IndexOf('\0')>=0)
+        {
+            bool skeleton=name.EndsWith(".skel",StringComparison.OrdinalIgnoreCase)||name.EndsWith(".skel.bytes",StringComparison.OrdinalIgnoreCase);
+            reportIssue?.Invoke(skeleton?CatalogIssueKind.Skipped:CatalogIssueKind.Unsupported,
+                skeleton?"骨骼动画资源，已跳过。":"二进制资源，当前读取器无法解码为文字。");
+            return;
+        }
         string family=ResourceFamily(name);string? resourceLocale=ResourceLocale(name)??inheritedLocale;
+        ResourceMetadata(family,resourceLocale,resourceLocale is null?PossibleLocaleFamily(name):null);
         if(resourceLocale is not null)
         {
             if(!families.TryGetValue(family,out var declaredFamily))families[family]=declaredFamily=new();
@@ -325,6 +394,8 @@ internal sealed class UnityTextResourceLanguageSelection
             if(!families.TryGetValue(family,out var resourceFamily))families[family]=resourceFamily=new();
             resourceFamily.PossibleLocaleFamily=possible;
         }
+        if(StructuredResource181.ReadSections(body,resourceLocale is not null,(text,path)=>AddValue(family,resourceLocale,text,location:originPrefix+path),cancellation))return;
+        if(embeddedDepth<2&&StructuredResource181.ReadCompound(body,(table,json,index)=>ReadCore(name+".table.json",json,cancellation,reportIssue,embeddedDepth+1,resourceLocale,originPrefix+"/table:"+index+":"+StructuredResource181.Pointer(table)),cancellation))return;
         if(UnityFrameworkText.ReadNaninovel(name,body,(text,path)=>AddValue(family,resourceLocale,text,location:path),cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason)))
         {ObserveNaninovelSource?.Invoke(body);return;}
         if(UnityFrameworkText.ReadTaggedLines(name,body,(text,path)=>AddValue(family,resourceLocale,text,location:originPrefix+path),cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason)))return;
@@ -342,8 +413,11 @@ internal sealed class UnityTextResourceLanguageSelection
             try
             {
                 using var document=JsonDocument.Parse(trimmed,new JsonDocumentOptions{MaxDepth=64,CommentHandling=JsonCommentHandling.Skip,AllowTrailingCommas=true});
+                if(StructuredResource181.ReadDialogueGraph(document.RootElement,(text,path)=>AddValue(family,resourceLocale,text,location:originPrefix+path),cancellation))return;
                 if(UnityFrameworkText.Read(document.RootElement,(text,locale,path)=>AddValue(family,locale??resourceLocale,text,location:originPrefix+path),cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason),source=>ObserveCharacter?.Invoke(name+"\0"+originPrefix,source)))return;
                 if(StructuredStoryText.ReadCompiledInk(document.RootElement,text=>AddValue(family,resourceLocale,text),cancellation,reportIssue))return;
+                var references=resourceLocale is null?StructuredResource181.ReferenceColumns(document.RootElement,cancellation):[];
+                if(references.Count>0)reportIssue?.Invoke(CatalogIssueKind.Unsupported,"数据表含尚未解析的本地化键引用，未将引用编号当作对白");
                 void Visit(JsonElement element,bool context,string parent,string? locale,int depth,string path="",bool actionContext=false)
                 {
                     cancellation.ThrowIfCancellationRequested();if(depth>64)return;
@@ -358,15 +432,20 @@ internal sealed class UnityTextResourceLanguageSelection
                     if(element.ValueKind!=JsonValueKind.Object)return;
                     var properties=element.EnumerateObject().ToArray();
                     foreach(var property in properties.Where(p=>p.Value.ValueKind==JsonValueKind.String&&(p.Name.Equals("sourceLanguage",StringComparison.OrdinalIgnoreCase)||p.Name.Equals("originalLanguage",StringComparison.OrdinalIgnoreCase)||p.Name.Equals("baseLanguage",StringComparison.OrdinalIgnoreCase))))
-                        SetOriginalLanguage(family,property.Value.GetString()!);
-                    string? declaredLocale=properties.Where(p=>p.Name.Equals("locale",StringComparison.OrdinalIgnoreCase)||p.Name.Equals("language",StringComparison.OrdinalIgnoreCase)||p.Name.Equals("languageCode",StringComparison.OrdinalIgnoreCase)||p.Name.Equals("culture",StringComparison.OrdinalIgnoreCase)).Where(p=>p.Value.ValueKind==JsonValueKind.String).Select(p=>DeclaredLocale(p.Value.GetString())).FirstOrDefault();
+                        {string declared=DeclaredLocale(property.Value.GetString());if(declared!="und-declared")SetOriginalLanguage(family,declared);}
+                    string? declaredLocale=properties.Where(p=>p.Name.Equals("locale",StringComparison.OrdinalIgnoreCase)||p.Name.Equals("language",StringComparison.OrdinalIgnoreCase)||p.Name.Equals("languageCode",StringComparison.OrdinalIgnoreCase)||p.Name.Equals("culture",StringComparison.OrdinalIgnoreCase)).Where(p=>p.Value.ValueKind==JsonValueKind.String).Select(p=>DeclaredLocale(p.Value.GetString())).FirstOrDefault(l=>l!="und-declared");
                     locale=declaredLocale??locale;
                     context=context||declaredLocale is not null;
+                    bool localeColumns=StructuredResource181.LocaleColumns(properties.Select(p=>p.Name))&&
+                        (locale is null||properties.Any(p=>Locale(p.Name) is not null&&p.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)||Regex.IsMatch(parent,@"^(?:translations|languages|locales)$",RegexOptions.IgnoreCase));
+                    bool dictionary=context&&declaredLocale is null&&!localeColumns&&properties.All(p=>p.Value.ValueKind is JsonValueKind.String or JsonValueKind.Object or JsonValueKind.Array)&&
+                        (locale is not null||Regex.IsMatch(name,@"locali[sz]|language|strings|translations",RegexOptions.IgnoreCase));
                     var paired=PairedStringFields(properties.Where(p=>p.Value.ValueKind==JsonValueKind.String).Select(p=>p.Name));
                     foreach(var property in properties)
                     {
                         string field=property.Name;
-                        if(IsIdentifier(field)||actionContext&&IsActionArguments(field))continue;
+                        if(depth==1&&references.Contains(field))continue;
+                        if(!dictionary&&IsIdentifier(field)||actionContext&&(IsActionArguments(field)||field.Equals("Value",StringComparison.OrdinalIgnoreCase)||field.Equals("Key",StringComparison.OrdinalIgnoreCase)))continue;
                         if(paired.TryGetValue(field,out bool original))
                         {
                             // Unknown target columns are not an alternate source language.
@@ -374,10 +453,11 @@ internal sealed class UnityTextResourceLanguageSelection
                             else if(locale is not null)AddValue(family,locale,property.Value.GetString()!,location:path+"/"+property.Name.Replace("~","~0").Replace("/","~1"));
                             continue;
                         }
-                        if(field.Equals("m_Name",StringComparison.OrdinalIgnoreCase)||field.Equals("name",StringComparison.OrdinalIgnoreCase)&&!UserFacingNameContext(parent))continue;
-                        string? fieldLocale=Locale(field);
+                        if(!dictionary&&(field.Equals("m_Name",StringComparison.OrdinalIgnoreCase)||field.Equals("name",StringComparison.OrdinalIgnoreCase)&&!UserFacingNameContext(parent)))continue;
+                        string? fieldLocale=localeColumns?Locale(field):null;
                         bool listField=Regex.IsMatch(field,@"^(?:choices|options|responses|replies|lines|paragraphs)$",RegexOptions.IgnoreCase);
-                        Visit(property.Value,!IsIdentifier(field)&&(context||IsTextField(field)&&(!listField||property.Value.ValueKind==JsonValueKind.Array)||UserFacingNameContext(parent)&&field.Equals("name",StringComparison.OrdinalIgnoreCase)||fieldLocale is not null),field,fieldLocale??locale,depth+1,path+"/"+field.Replace("~","~0").Replace("/","~1"),actionContext||IsActionContainer(field));
+                        bool container=property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
+                        Visit(property.Value,dictionary||!IsIdentifier(field)&&(container&&context||IsTextField(field)&&(!listField||property.Value.ValueKind==JsonValueKind.Array)||UserFacingNameContext(parent)&&field.Equals("name",StringComparison.OrdinalIgnoreCase)||fieldLocale is not null),field,fieldLocale??locale,depth+1,path+"/"+field.Replace("~","~0").Replace("/","~1"),actionContext||IsActionContainer(field));
                     }
                 }
                 Visit(document.RootElement,resourceContext,"",resourceLocale,0,originPrefix);return;

@@ -207,7 +207,7 @@ internal sealed partial class WpfSettingsFields : IDisposable
         view.AddHandler(WC.Primitives.TextBoxBase.TextChangedEvent, new WC.TextChangedEventHandler((_, _) => { if (!updating && view.IsEditable) model.Text = view.Text; }));
         view.DropDownOpened += (_, _) => { WpfSettingsModel.Raise(model, "OnDropDown"); Sync(); };
         view.DropDownClosed += (_, _) => { WpfSettingsModel.Raise(model, "OnDropDownClosed"); Refresh(); };
-        view.PreviewMouseWheel += (_, e) => { if (!view.IsDropDownOpen) { e.Handled = true; if (FindScroll(view) is { } scroll) scroll.ScrollToVerticalOffset(scroll.VerticalOffset - e.Delta); } };
+        view.PreviewMouseWheel += (_, e) => { if (!view.IsDropDownOpen) { e.Handled = true; if (FindScroll(view) is { } scroll) WpfScrollRouting.Scroll(scroll,e.Delta); } };
         EventHandler handler = (_, _) => Sync(); model.SelectedIndexChanged += handler; unsubscribe.Add(() => model.SelectedIndexChanged -= handler); Watch(model, Sync);
         return view;
     }
@@ -217,14 +217,10 @@ internal sealed partial class WpfSettingsFields : IDisposable
     {
         if (editing)
         {
-            double distance = W.SystemParameters.WheelScrollLines < 0 ? view.ViewportHeight : W.SystemParameters.WheelScrollLines * view.FontSize * 1.35;
-            view.ScrollToVerticalOffset(view.VerticalOffset - delta / 120d * distance);
+            if (view.Template?.FindName("PART_ContentHost", view) is WC.ScrollViewer editor)
+                WpfScrollRouting.Scroll(editor, delta, view.FontSize * 1.35);
         }
-        else if (FindScroll(view) is { } page)
-        {
-            double distance = W.SystemParameters.WheelScrollLines < 0 ? page.ViewportHeight : W.SystemParameters.WheelScrollLines * 16d;
-            page.ScrollToVerticalOffset(page.VerticalOffset - delta / 120d * distance);
-        }
+        else if (FindScroll(view) is { } page) WpfScrollRouting.Scroll(page, delta);
     }
     private W.FrameworkElement Text(TextBox model)
     {

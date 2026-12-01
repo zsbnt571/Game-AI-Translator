@@ -60,7 +60,7 @@ public sealed partial class MainForm
         if(changed){_novelPath=game?.ExePath;_novelRows=[];_novelDataGrid.Rows.Clear();NovelDataFeedback="";}
         var session=NovelSession();bool connected=session?.Connection.Connected==true,active=connected&&session!.Enabled;
         _novelDataStatus.Text=NovelConnectionStatus(game,connected,active);
-        _novelStart.Text=connected?active?"关闭修改":"开启修改":"修改并启动";
+        _novelStart.Text=connected?active?"关闭修改":"开启修改":"开启修改并启动";
         _novelStart.Enabled=CanStartNovelModification(game,connected);
         _novelRefresh!.Enabled=active&&!_novelBusy;_novelUndo!.Enabled=active&&!_novelBusy;
         bool selected=active&&!_novelBusy&&_novelDataGrid.CurrentRow?.Tag is JsonElement;

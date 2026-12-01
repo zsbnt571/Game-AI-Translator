@@ -9,15 +9,28 @@ internal sealed class NativeOcrLinesDialog : NativeDialogWindow
     {
         internal OcrRegion Source=>source;
         public bool Enabled{get;set;}=true;public int Order{get;set;}=source.ReadingOrder;public string Text{get;set;}=source.Text;
-        public string Confidence=>source.Confidence.ToString("0.000");public string Bounds=>$"{source.Bounds.X:0},{source.Bounds.Y:0} {source.Bounds.Width:0}×{source.Bounds.Height:0}";
+        public string Confidence=>source.Confidence.ToString("0.000",UiLanguage.DisplayCulture);public string Bounds=>$"{source.Bounds.X:0},{source.Bounds.Y:0} {source.Bounds.Width:0}×{source.Bounds.Height:0}";
     }
     internal Row[] Rows{get;}
     internal WC.DataGrid Grid{get;}
     internal NativeOcrLinesDialog(IEnumerable<OcrRegion> regions):base("编辑 OCR 区域",920,560)
     {
         Rows=regions.OrderBy(x=>x.ReadingOrder).Select(x=>new Row(x)).ToArray();Grid=new(){ItemsSource=Rows,AutoGenerateColumns=false,CanUserAddRows=false,CanUserDeleteRows=false,HeadersVisibility=WC.DataGridHeadersVisibility.Column,SelectionUnit=WC.DataGridSelectionUnit.FullRow};
-        Grid.Columns.Add(new WC.DataGridCheckBoxColumn{Header=UiLanguage.Text("启用"),Binding=new WD.Binding(nameof(Row.Enabled)),Width=64});
-        foreach(var column in new[]{("顺序",nameof(Row.Order),70d,false),("文字",nameof(Row.Text),1d,false),("置信度",nameof(Row.Confidence),85d,true),("坐标",nameof(Row.Bounds),190d,true)})Grid.Columns.Add(new WC.DataGridTextColumn{Header=UiLanguage.Text(column.Item1),Binding=new WD.Binding(column.Item2),Width=column.Item3==1?new(1,WC.DataGridLengthUnitType.Star):new(column.Item3),IsReadOnly=column.Item4});
+        void AddColumn(WC.DataGridColumn column, string caption)
+        {
+            WpfUiLanguage.Property(column, WC.DataGridColumn.HeaderProperty, caption);
+            NativeRecordGrid.SetHeaderMinimum(Grid, column);
+            Grid.Columns.Add(column);
+        }
+        AddColumn(new WC.DataGridCheckBoxColumn { Binding=new WD.Binding(nameof(Row.Enabled)), Width=64 }, "启用");
+        foreach(var (caption, field, width, readOnly) in new[]{("顺序",nameof(Row.Order),70d,false),("文字",nameof(Row.Text),1d,false),("置信度",nameof(Row.Confidence),85d,true),("坐标",nameof(Row.Bounds),190d,true)})
+            AddColumn(new WC.DataGridTextColumn { Binding=new WD.Binding(field), Width=width==1?new(1,WC.DataGridLengthUnitType.Star):new(width), IsReadOnly=readOnly },caption);
+        void RefreshHeaderWidths(object? sender, EventArgs e)
+        {
+            foreach(var column in Grid.Columns) NativeRecordGrid.SetHeaderMinimum(Grid,column);
+        }
+        UiLanguage.LanguageChanged+=RefreshHeaderWidths;
+        Closed+=(_,_)=>UiLanguage.LanguageChanged-=RefreshHeaderWidths;
         Content=NativeDialogControls.Layout(Grid,NativeDialogControls.Row(ResultButton("取消",System.Windows.Forms.DialogResult.Cancel),NativeDialogControls.Button("应用",()=>{if(Grid.CommitEdit(WC.DataGridEditingUnit.Cell,true)&&Grid.CommitEdit(WC.DataGridEditingUnit.Row,true))Finish(System.Windows.Forms.DialogResult.OK);},true)),false);
     }
     internal List<OcrRegion> Edited()=>Rows.Where(r=>r.Enabled&&!string.IsNullOrWhiteSpace(r.Text)).Select(r=>new OcrRegion{Id=r.Source.Id,Text=r.Text.Trim(),RawText=r.Text.Trim(),Bounds=r.Source.Bounds,Confidence=r.Source.Confidence,Language=r.Source.Language,ReadingOrder=r.Order,RawLines=[]}).ToList();

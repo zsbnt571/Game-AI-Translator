@@ -61,9 +61,7 @@ internal sealed partial class GameLibraryGrid
     {
         private readonly GameLibraryGrid grid;
         private readonly ConditionalWeakTable<LibraryTile, TileDrawing> drawings = new();
-        private bool wheelAnimating;
-        private int wheelStart, wheelTarget;
-        private long wheelStarted;
+        private readonly WpfWheelMotion wheelMotion;
         private string? fontFamilyName;
         private WM.Typeface regularTypeface = null!, boldTypeface = null!;
         private sealed class TileDrawing { internal int Key; internal WM.DrawingGroup? Drawing; }
@@ -74,6 +72,8 @@ internal sealed partial class GameLibraryGrid
         internal WpfLibraryCanvas(GameLibraryGrid grid)
         {
             this.grid = grid;
+            wheelMotion = new(() => grid.ScrollValue, () => grid.ScrollMaximum,
+                offset => grid.SetScrollValue((int)Math.Round(offset), animated: true));
             WpfControlCoordinates.Register(grid, this);
             Focusable = true; ClipToBounds = true; SnapsToDevicePixels = true; UseLayoutRounding = true;
             // The hidden WinForms TableLayoutPanel still owns its child's
@@ -122,37 +122,8 @@ internal sealed partial class GameLibraryGrid
                 var args = new KeyEventArgs(key | ModifierKeys); grid.OnKeyDown(args); e.Handled = args.Handled;
             };
         }
-        private void ScrollWheel(int delta)
-        {
-            int target = grid.WheelTarget(delta, wheelAnimating ? wheelTarget : grid.ScrollValue);
-            if (!W.SystemParameters.ClientAreaAnimation)
-            { grid.SetScrollValue(target); return; }
-            StartWheelMotion(target);
-        }
-        private void StartWheelMotion(int target)
-        {
-            wheelStart = grid.ScrollValue; wheelTarget = target;
-            if (wheelStart == wheelTarget) { StopWheelMotion(); return; }
-            wheelStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (wheelAnimating) return;
-            wheelAnimating = true;
-            WM.CompositionTarget.Rendering += AdvanceWheel;
-        }
-        private void AdvanceWheel(object? sender, EventArgs args)
-        {
-            if (!IsVisible || grid.IsDisposed) { StopWheelMotion(); return; }
-            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(wheelStarted).TotalMilliseconds;
-            double t = Math.Clamp(elapsed / 120, 0, 1);
-            double eased = 1 - Math.Pow(1 - t, 3);
-            grid.SetScrollValue((int)Math.Round(wheelStart + (wheelTarget - wheelStart) * eased), animated: true);
-            if (t >= 1) StopWheelMotion();
-        }
-        internal void StopWheelMotion()
-        {
-            if (!wheelAnimating) return;
-            wheelAnimating = false;
-            WM.CompositionTarget.Rendering -= AdvanceWheel;
-        }
+        internal void ScrollWheel(int delta) => wheelMotion.Wheel(delta, grid.WheelNotch());
+        internal void StopWheelMotion() => wheelMotion.Stop();
         private Point Point(W.Point point) => new((int)Math.Round(point.X * Scale), (int)Math.Round(point.Y * Scale));
         protected override W.Size MeasureOverride(W.Size availableSize)
         {

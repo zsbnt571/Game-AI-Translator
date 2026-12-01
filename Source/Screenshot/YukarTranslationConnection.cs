@@ -49,7 +49,9 @@ internal sealed class YukarTranslationConnection : IEmbeddedTranslationConnectio
     }
     public async Task<JsonElement> RequestAsync(JsonObject request,CancellationToken cancellation=default)
     {
-        using var ct=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,cancellation);ct.CancelAfter(15000);await gate.WaitAsync(ct.Token);
+        if(request["op"]?.GetValue<string>()=="translationDisable"&&Connected)
+            await TranslationFrameCommands.PublishRestoreIntentAsync(folder,secret,cancellation);
+        using var ct=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,cancellation);if(!TranslationFrameCommands.WaitForFrame(request))ct.CancelAfter(15000);await gate.WaitAsync(ct.Token);
         try{if(!Connected)throw new IOException("游戏连接已断开。");int current=++id;var q=(JsonObject)request.DeepClone();q["id"]=current;q["secret"]=secret;string raw=q.ToJsonString();if(Encoding.UTF8.GetByteCount(raw)>262144)throw new IOException("请求超过限制。");await GodotFileTransport.PublishAsync(Path.Combine(folder,"request.json"),raw,ct.Token);string response=Path.Combine(folder,"response-"+current+".json");
             while(true){ct.Token.ThrowIfCancellationRequested();if(!Connected)throw new IOException("游戏已经退出。");if(await GodotFileTransport.ReadJsonAsync(response,ct.Token) is {} r){if(r.GetProperty("id").GetInt32()!=current||r.GetProperty("secret").GetString()!=secret)throw new IOException("响应校验失败。");try{File.Delete(response);}catch(IOException){}if(!r.GetProperty("ok").GetBoolean()){string message=r.TryGetProperty("error",out var error)&&error.ValueKind==JsonValueKind.String?error.GetString()??"":"";throw new IOException(message.Length is >0 and <=256?message:"游戏未接受请求。");}return r.GetProperty("result").Clone();}await Task.Delay(20,ct.Token);}
         }finally{gate.Release();}

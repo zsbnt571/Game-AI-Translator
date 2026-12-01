@@ -73,11 +73,19 @@ internal static partial class Program
         Reply reply;
         try
         {
-            var ocrFrame=IsOcrFrameRequest(args);
+            bool review=args.Length==5&&args[4]=="--review-frame";
+            bool media=args.Length==5&&args[4]=="--media-frame";
+            var ocrFrame=review||media||IsOcrFrameRequest(args);
             if(Console.ReadLine()!="GO"||(args.Length!=4&&!ocrFrame))return 2;
             var target=new CoverTarget(new IntPtr(long.Parse(args[0])),int.Parse(args[1]),Path.GetFullPath(args[2]),long.Parse(args[3]));
-            Marshal.ThrowExceptionForHR(RoInitialize(1));
-            try{reply=Capture(target,ocrFrame);}finally{RoUninitialize();}
+            try
+            {
+                Marshal.ThrowExceptionForHR(RoInitialize(1));
+                try{reply=Capture(target,ocrFrame,review);}finally{RoUninitialize();}
+            }
+            catch(Exception ex) when(review||media) { reply=new("backend-error","窗口捕获调用失败",Error:ex.HResult); }
+            if((review||media) && reply.Image is null && CoverWindowIdentity.Matches(target))
+                reply=WindowReviewFrame.Paint(target);
         }
         catch(Exception ex){reply=new("backend-error","窗口捕获调用失败",Error:ex.HResult);}
         Console.WriteLine(JsonSerializer.Serialize(reply with{ElapsedMs=elapsed.ElapsedMilliseconds}));
@@ -98,7 +106,7 @@ internal static partial class Program
         }
         finally{if(item!=IntPtr.Zero)Marshal.Release(item);if(interop is not null)Marshal.ReleaseComObject(interop);if(factory!=IntPtr.Zero)Marshal.Release(factory);WindowsDeleteString(hstring);}
     }
-    private static Reply Capture(CoverTarget target,bool ocrFrame=false)
+    private static Reply Capture(CoverTarget target,bool ocrFrame=false,bool review=false)
     {
         if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,18362)||!GraphicsCaptureSession.IsSupported())
             return new("unsupported","系统或图形设备不支持窗口捕获");
@@ -160,6 +168,7 @@ internal static partial class Program
                     }
                     finally{context.Unmap(staging,0);}
                     if(!CoverWindowIdentity.Matches(target))return new("window-changed","游戏窗口已退出或改变");
+                    if(review) return WindowReviewFrame.EncodeClient(target,bitmap,capturedUtc,"WGC-client");
                     if(ocrFrame)
                     {
                         // OCR needs real pixel dimensions, including sparse menus.

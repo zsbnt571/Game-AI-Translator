@@ -16,14 +16,14 @@ internal static class GameCharacterWorkspaceRows
         foreach(var profile in profiles)
         {
             string primary=string.IsNullOrWhiteSpace(profile.DisplayName)?profile.CharacterId:profile.DisplayName;
-            var labels=(profile.DisplayNames??[]).Where(n=>translated.TryGetValue(n,out var term)&&term.Kind is "人物" or "自定义").Append(primary).Distinct(StringComparer.Ordinal);
+            var labels=(profile.DisplayNames??[]).Where(n=>translated.TryGetValue(n,out var term)&&term.Kind=="人物").Append(primary).Distinct(StringComparer.Ordinal);
             foreach(string name in labels)
             {
             translated.TryGetValue(name,out var term);
             // A display-name collision with a location/item is not evidence
             // that the existing category belongs to this character.
-            term=term is {Kind:"人物" or "自定义"}?term with{Kind="人物"}:new(name,term?.Translation??"","人物",[],term?.Conflicts??[],term?.KeepOriginal??false,false);
-            if(translated.TryGetValue(name,out var existing)&&existing.Kind is "人物" or "自定义")attached.Add(name);
+            term=term is {Kind:"人物"}?term with{Kind="人物"}:new(name,term?.Translation??"","人物",[],term?.Conflicts??[],term?.KeepOriginal??false,false);
+            if(translated.TryGetValue(name,out var existing)&&existing.Kind=="人物")attached.Add(name);
             result.Add(new(term,profile));
             }
         }

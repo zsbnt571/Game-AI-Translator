@@ -4,9 +4,12 @@ namespace ScreenshotTranslationUiTester;
 
 internal static class RemoteSourceCatalog
 {
-    internal sealed record ResourceSource(string Text,string Locale);
+    internal sealed record ResourceSource(string Text,string Locale,string Resource);
     internal static string[] ActiveSources(JsonElement page, JsonElement rows, int epoch)
         => Sources(page,rows,epoch,"activeSourceTexts");
+
+    internal static string[] CacheableSources(JsonElement page,JsonElement rows,int epoch)
+        =>Sources(page,rows,epoch,"cacheableResourceTexts");
 
     // This opt-in protocol is separate from historical origin metadata. It proves
     // a concrete locale resource, not that this resource is currently displayed.
@@ -18,7 +21,7 @@ internal static class RemoteSourceCatalog
         if(!page.TryGetProperty("metadata",out var metadata)||metadata.ValueKind!=JsonValueKind.Array||
             metadata.GetArrayLength()!=rows.GetArrayLength()||metadata.GetArrayLength()>2048)
             throw new IOException("游戏语言资源的来源标记不完整。");
-        var proofs=new Dictionary<string,string>(StringComparer.Ordinal);
+        var proofs=new Dictionary<string,ResourceSource>(StringComparer.Ordinal);
         int index=0;
         foreach(var row in metadata.EnumerateArray())
         {
@@ -32,10 +35,10 @@ internal static class RemoteSourceCatalog
             string actual=GameSourceLanguageTracker.CanonicalLocale(locale.GetString());
             // Text inference and unknown tags cannot substitute for a resource locale.
             if(actual.Length==0||actual is "und" or "han" or "latin" or "und-declared")continue;
-            proofs.TryAdd(text.GetString()!,actual);
+            proofs.TryAdd(text.GetString()!,new(text.GetString()!,actual,path.GetString()!));
         }
         if(selected.Any(text=>!proofs.ContainsKey(text)))throw new IOException("游戏语言资源的来源标记与本页不一致。");
-        return selected.Select(text=>new ResourceSource(text,proofs[text])).ToArray();
+        return selected.Select(text=>proofs[text]).ToArray();
     }
     private static bool ResourcePath(string path)
         =>path.StartsWith("res://",StringComparison.Ordinal)&&path.Length>6&&path.Length<=2048&&!path.Any(char.IsControl)&&

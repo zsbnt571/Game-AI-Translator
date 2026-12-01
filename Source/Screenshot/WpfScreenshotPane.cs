@@ -73,7 +73,7 @@ internal sealed class WpfScreenshotPane : WC.Grid, IDisposable
     private void BuildContextMenu()
     {
         var menu = new WC.ContextMenu();
-        void Add(string label, Action action, bool enabled) { var item = new WC.MenuItem { Header = UiLanguage.Text(label), IsEnabled = enabled }; item.Click += (_, _) => action(); menu.Items.Add(item); }
+        void Add(string label, Action action, bool enabled) { var item = WpfUiLanguage.MenuItem(label, enabled); item.Click += (_, _) => action(); menu.Items.Add(item); }
         Add("复制", model.NativeCopy, model.IsImageView ? current is not null : model.CurrentText.Length > 0);
         Add("导出", model.NativeExport, model.IsImageView ? current is not null : model.CurrentText.Length > 0); Add("详细编辑", model.NativeEdit, model.HasContent); viewport.ContextMenu = menu;
     }

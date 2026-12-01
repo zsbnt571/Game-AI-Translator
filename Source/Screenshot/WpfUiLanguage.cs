@@ -43,7 +43,13 @@ internal static class WpfUiLanguage
         {properties=new();Sources.Add(target,properties);Properties.Add(new(target));}
         if(!properties.TryGetValue(property,out var source))properties[property]=source=new(canonicalSource);
         source.Raw=canonicalSource;source.Display=UiLanguage.Text(canonicalSource);
-        if(!Equals(target.GetValue(property),source.Display))target.SetCurrentValue(property,source.Display);
+        if (!Equals(target.ReadLocalValue(property), source.Display)) target.SetValue(property, source.Display);
+    }
+    internal static WC.MenuItem MenuItem(string source, bool enabled = true)
+    {
+        var item = new WC.MenuItem { IsEnabled = enabled };
+        Property(item, WC.HeaderedItemsControl.HeaderProperty, source);
+        return item;
     }
     internal static void Dialog(W.DependencyObject root)
     {

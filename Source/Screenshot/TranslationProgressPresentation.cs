@@ -11,34 +11,37 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
         int total=Math.Max(0,s.DirectoryTexts)+Math.Max(0,s.RuntimeOutsideDirectory);
         int done=Math.Clamp(s.DirectoryCachedTexts,0,Math.Max(0,s.DirectoryTexts))+Math.Clamp(s.RuntimeOutsideDirectoryCached,0,Math.Max(0,s.RuntimeOutsideDirectory));
         int remaining=Math.Max(0,total-done),active=Math.Max(0,s.ActiveRequests);
+        if (s.Coverage is {} measured) remaining=measured.InPlay;
         int countedActive=Math.Min(remaining,active);
         int retry=Math.Min(remaining-countedActive,Math.Max(0,s.RetryScheduledTexts)+Math.Max(0,s.RetryStoppedTexts));
-        string result=UiLanguage.Format($"运行中已收到文字 {s.RuntimeCapturedTexts:N0} 条");
-        // Ahead-of-screen work and retries can be outside the progress denominator.
-        // A cache count is not a successful validation or a rendering receipt.
-        string progress=total==0?UiLanguage.Text("翻译进度　等待可译文字")
-            :done==total&&(s.RetryScheduledTexts>0||s.RetryStoppedTexts>0)?UiLanguage.Text("翻译进度　仍有文字需要重试")
-            :done==total&&active>0?UiLanguage.Text("翻译进度　仍在处理文字")
-            :done==total&&(s.PendingBridgeEntries>0||s.NativeWritebackPending is >0||s.ActiveCachedWaitingBindings is >0)
-                ?UiLanguage.Text("翻译进度　等待游戏应用译文")
-            :UiLanguage.Format($"已发现文字的翻译进度　{Math.Floor(100d*done/total):0}%");
-        result+="\n"+progress;
-        if(total>0&&s.CatalogReading)result+=UiLanguage.Text("（已读部分）");
-        result+=UiLanguage.Format($"\n已有译文 {done:N0} / {total:N0} 条");
-        result+=UiLanguage.Format($"\n当前翻译 {active:N0} 条 · 排队 {Math.Max(0,remaining-countedActive-retry):N0} 条");
-        if(s.CatalogDiscoveredTexts>0)result+=UiLanguage.Format($"\n已读取资源文字 {s.CatalogDiscoveredTexts:N0} 条");
-        if(s.CatalogDeferredTexts>0)result+=UiLanguage.Format($"\n其中 {s.CatalogDeferredTexts:N0} 条尚未确认启用");
+        var coverage=s.Coverage??new TranslationCoverage(total,done,0,remaining,0,0,0);
+        string result=coverage.Summary;
+        if(s.CurrentGameLocale.Length>0)
+        {
+            string gameLanguage=UiLanguage.Text(EmbeddedSourceLanguagePolicy.LanguageLabel(s.CurrentGameLocale));
+            result+="\n"+UiLanguage.FormatTemplate(s.ConfiguredSourceExcluded?
+                "正在翻译游戏当前语言（{0}）。原文语言设置未勾选它，屏幕上出现的文字仍会翻译。":"正在翻译游戏当前语言（{0}）。",gameLanguage);
+        }
+        if(coverage.Reasons.Length>0)result+="\n"+coverage.Reasons;
+        if(s.EstimatedPreparationUsd is decimal price && s.ResourcePreparationPending>0)
+            result+="\n"+UiLanguage.FormatTemplate("预计费用 {0} 美元",price.ToString("N2"));
+        if(s.PendingBridgeEntries>0||s.NativeWritebackPending is >0||s.ActiveCachedWaitingBindings is >0)
+            result+=UiLanguage.Text(" · 等待游戏应用译文");
+        if(active>0||remaining>0)
+            result+="\n"+UiLanguage.FormatTemplate("正在翻 {0} 句，还有 {1} 句排队。",countedActive.ToString("N0"),Math.Max(0,remaining-countedActive-retry).ToString("N0"));
         if(s.CatalogReading)result+=UiLanguage.Text("\n正在读取更多文字，数量和进度会继续变化");
         if(s.TerminologyPendingNames>0)result+=UiLanguage.Format($"\n统一名称待准备 {s.TerminologyPendingNames:N0} 项（人物、地点等）");
         var limits=new List<string>();
         if(s.RetryStoppedTexts>0)limits.Add(UiLanguage.Format($"暂未译成 {s.RetryStoppedTexts:N0} 条（可查看原因并重试）"));
         if(s.RetryScheduledTexts>0)limits.Add(UiLanguage.Format($"等待重试 {s.RetryScheduledTexts:N0} 条"));
         if(s.ReadOnlyTexts>0)limits.Add(UiLanguage.Format($"暂不能原位显示 {s.ReadOnlyTexts:N0} 条（只能读取）"));
+        if(s.BlueprintWithoutTranslation>0)limits.Add(UiLanguage.FormatTemplate("另有 {0} 条蓝图文字尚无可用译文。",s.BlueprintWithoutTranslation.ToString("N0")));
+        if(s.BlueprintWaitingForWidget>0)limits.Add(UiLanguage.FormatTemplate("有 {0} 条蓝图文字尚未在可替换的界面控件中确认。",s.BlueprintWaitingForWidget.ToString("N0")));
+        if(s.FontBlockedBindings is >0 && GameFontRuntimeMessages.Coverage(s.FontStatus) is {} fontReason)limits.Add(fontReason);
         if(s.FontBlockedBindings is >0)limits.Add(UiLanguage.Format($"字体受限 {s.FontBlockedBindings:N0} 处"));
-        if(s.CatalogIncomplete)limits.Add(UiLanguage.Format($"未完整读取 {s.CatalogIssueCount:N0} 处来源"));
+        if(s.CatalogIncomplete)limits.Add(s.CatalogIssueCount>0?UiLanguage.Format($"未完整读取 {s.CatalogIssueCount:N0} 处来源"):UiLanguage.Text("游玩时发现了扫描遗漏的原文。"));
         if(limits.Count>0)result+="\n"+string.Join(" · ",limits);
         if(s.FontDeferredComponents is >0)result+="\n"+UiLanguage.Format($"所选字体暂不能用于 {s.FontDeferredComponents} 处文字；继续使用当前翻译字体。");
-        result+=UiLanguage.Text("\n图片内文字、尚未识别的文字：数量未知");
         if(s.BridgePaused)result+=UiLanguage.Text("\n游戏文字更新暂缓，恢复后继续应用译文");
         return result;
     }
@@ -47,9 +50,9 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
         string[] reasons=(s.FailureCodes??[]).Select(TranslationAttemptStatus.Reason).Select(UiLanguage.Text).Distinct().ToArray();
         string summary,step;
         if(s.RetryStoppedTexts>0)
-        {summary=UiLanguage.Format($"{s.RetryStoppedTexts} 条未得到可用译文，自动重试已停止。");step=UiLanguage.Text("查看“翻译状态”中的原因；处理后点击“重试失败”，或到“译文与术语”更正单条文字。");}
+        {summary=UiLanguage.Format($"{s.RetryStoppedTexts} 条未得到可用译文，自动重试已停止。");step=UiLanguage.Text("查看“翻译诊断”中的原因；处理后点击“重试失败”，或到“译文与术语”更正单条文字。");}
         else if(s.RetryScheduledTexts>0)
-        {summary=UiLanguage.Format($"{s.RetryScheduledTexts} 条暂未翻译成功，正在等待自动重试。");step=reasons.Length>0?string.Join("；",reasons)+UiLanguage.Text("。已有译文继续保留。"):UiLanguage.Text("已有译文继续保留，可在“翻译状态”查看详情。");}
+        {summary=UiLanguage.Format($"{s.RetryScheduledTexts} 条暂未翻译成功，正在等待自动重试。");step=reasons.Length>0?string.Join("；",reasons)+UiLanguage.Text("。已有译文继续保留。"):UiLanguage.Text("已有译文继续保留，可在“翻译诊断”查看详情。");}
         else if(s.FontBlockedBindings is >0)
         {summary=UiLanguage.Format($"{s.FontBlockedBindings} 处文字的字体暂不能显示译文。");step=UiLanguage.Text("重新翻译通常不能解决缺字。请保留当前画面并导出翻译状态报告。");}
         else if(s.BridgePaused)
@@ -69,7 +72,7 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
         else if(s.CatalogReading)
         {summary=UiLanguage.Text("已接收游戏文字，正在继续读取文本目录。");step=UiLanguage.Text("当前文字继续翻译；目录读取完成不代表整个游戏都已覆盖。");}
         else if(s.RuntimeEligibleTexts>s.RuntimeCachedTexts||s.DirectoryTexts>s.DirectoryCachedTexts)
-        {summary=UiLanguage.Text("已收到文字，正在排队准备译文。");step=UiLanguage.Text("当前文字优先处理，可在“翻译状态”查看各阶段数量。");}
+        {summary=UiLanguage.Text("已收到文字，正在排队准备译文。");step=UiLanguage.Text("当前文字优先处理，可在“翻译诊断”查看各阶段数量。");}
         else
         {summary=UiLanguage.Text("已为当前接入收到的可译文字准备译文。");step=UiLanguage.Text("实际显示以游戏画面为准。若同页仍有原文，请保留画面并导出翻译状态报告。");}
         if((s.RetryScheduledTexts>0||s.RetryStoppedTexts>0)&&(s.FailureCodes??[]).Contains("provider-authentication"))
@@ -87,6 +90,7 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
             UiLanguage.Format($"游戏报告待更新控件：{Number(s.NativeWritebackPending)}；字体受阻控件：{Number(s.FontBlockedBindings)}。"),
             UiLanguage.Format($"累计文字更新：{Number(s.WritebacksConfirmed)}；累计写回失败：{Number(s.WritebacksFailed)}。（含重复刷新，不是接口请求次数。）")
         };
+        if(s.ResourcePreparationPending>0)details.Add(UiLanguage.Format($"当前语言的游戏资源中还有 {s.ResourcePreparationPending:N0} 条可提前准备。点“离线预译”可查看原文，确认后才会调用所选接口。"));
         if(s.CatalogReading)details.Add(UiLanguage.Text("文本目录仍在读取，当前数量可能继续增加。"));
         if(s.TerminologyPendingNames>0)details.Add(UiLanguage.Format($"另有 {s.TerminologyPendingNames} 个已识别名称尚无统一译名；可到“词语与名称”查看。"));
         if(s.CatalogDeferredTexts>0)
@@ -94,7 +98,7 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
                 ?UiLanguage.Format($"另有 {s.CatalogDeferredTexts} 条资源文字已读取，但游戏尚未确认当前使用的语言；为避免翻译备用语言包，暂不整批预译。实际出现的文字会继续翻译。")
                 :UiLanguage.Format($"另有 {s.CatalogDeferredTexts} 条资源文字尚未确认属于当前启用内容，暂不整批预译；实际出现的文字会继续翻译。"));
         if(s.CatalogRetryPending)details.Add(UiLanguage.Text("游戏文本目录读取暂未完成，将自动重试；当前文字继续处理。"));
-        if(s.CatalogIncomplete)details.Add(UiLanguage.Format($"部分来源尚未完整读取（已记录 {s.CatalogIssueCount} 处限制或错误），运行时继续补译。"));
+        if(s.CatalogIncomplete)details.Add(s.CatalogIssueCount>0?UiLanguage.Format($"部分来源尚未完整读取（已记录 {s.CatalogIssueCount} 处限制或错误），运行时继续补译。"):UiLanguage.Text("游玩时发现了扫描遗漏的原文。"));
         if(s.ReadOnlyTexts>0)details.Add(UiLanguage.Format($"另有 {s.ReadOnlyTexts} 条只能读取、不能内嵌替换的文字。"));
         if(s.FontDeferredComponents is >0)details.Add(UiLanguage.Format($"所选字体暂不能用于 {s.FontDeferredComponents} 处文字；继续使用当前翻译字体。"));
         if(reasons.Length>0)details.Add(UiLanguage.Text("本次失败原因：")+string.Join("；",reasons)+"。");

@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 namespace ScreenshotTranslationUiTester;
 
@@ -7,7 +7,9 @@ internal sealed record RpgTextCatalogResult(string[] Texts,int Files,string[] Un
     // Explicit evidence that the bounded scan exhausted its intended inputs.
     // An empty result or a completed Task alone must never enable screen capture.
     internal bool ReadCompleted {get;init;}
+    internal string[] AvailableLanguages {get;init;}=[];
     internal string SelectedLanguage {get;init;}="";
+    internal string ConfiguredSourceLocale {get;init;}="";
     // Conservative opt-in for a flat script-literal catalogue. Unlike
     // SelectedLanguage, this never claims an active locale from the game.
     internal string ScriptSourceLanguage {get;init;}="";
@@ -23,6 +25,8 @@ internal sealed record RpgTextCatalogResult(string[] Texts,int Files,string[] Un
     // Explicit parallel resource branches. These are not language guesses from
     // the text, and must not authorize translating an inactive alternative.
     internal IReadOnlyList<CatalogLanguageBranch> LanguageBranches {get;init;}=[];
+    internal NativeTableEntry[] NativeTableEntries {get;init;}=[];
+    internal string SoleCatalogLocale {get;init;}="";
     // Optional static extraction provenance. This never grants runtime writeback
     // or full-buffer authority on its own; older adapters may leave it empty.
     internal IReadOnlyList<EmbeddedCatalogSource> Sources {get;init;}=[];
@@ -42,7 +46,7 @@ internal static class RpgTextCatalog
 {
     internal sealed record Limits(int Texts=100000,int Files=10000,int JsonBytes=32*1024*1024,int PluginBytes=8*1024*1024,int Milliseconds=30000,int Nodes=4000000);
     private sealed class ScanLimit : Exception {}
-    private static readonly HashSet<string> Fields=new(StringComparer.OrdinalIgnoreCase){"name","nickname","profile","description","displayName","message1","message2","message3","message4","gameTitle","currencyUnit","terms","messages","basic","params","commands","elements","skillTypes","weaponTypes","armorTypes","equipTypes"};
+    private static readonly HashSet<string> Fields=new(StringComparer.OrdinalIgnoreCase){"name","nickname","profile","description","displayName","message1","message2","message3","message4","gameTitle","currencyUnit","terms","messages","basic","params","commands","elements","skillTypes","weaponTypes","armorTypes","equipTypes","caption","label","subtitle","dialogue","dialog","prompt","choices","helpText","bodyText"};
     internal static bool IsText(string value)=>value.Length is >=2 and <=6000&&Regex.IsMatch(value,@"\p{L}")&&!Regex.IsMatch(value,@"^(?:[a-z]+://|[\w.-]+\.(?:png|jpg|ogg|m4a|js|json)$)",RegexOptions.IgnoreCase);
     private static string Locale(string key)
     {
@@ -62,7 +66,16 @@ internal static class RpgTextCatalog
         if(mode==SourceLanguageMode.Mixed)mode=SourceLanguageMode.Auto; // A combination does not select every language pack.
         limits??=new();var watch=System.Diagnostics.Stopwatch.StartNew();token.ThrowIfCancellationRequested();
         var texts=new HashSet<string>(StringComparer.Ordinal);var excluded=new HashSet<string>(StringComparer.Ordinal);var trusted=new HashSet<string>(StringComparer.Ordinal);var unlocalized=new HashSet<string>(StringComparer.Ordinal);var selectedLanguages=new HashSet<string>(StringComparer.Ordinal);var issues=new HashSet<CatalogReadIssue>();int files=0,nodes=0;string current="游戏目录";bool trustedSource=false,unlocalizedSource=false;
-        void Issue(CatalogIssueKind kind,string reason){if(issues.Count<256)issues.Add(new(kind,current,reason));}
+        UnityScanCheckpoint182? checkpoint=null;
+        void Issue(CatalogIssueKind kind,string reason){checkpoint?.Record(new("issue",[current,reason,kind.ToString()]));if(issues.Count<256)issues.Add(new(kind,current,reason));}
+        var availableLanguages=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var fileLanguages=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Available(string language)
+        {
+            availableLanguages.Add(language);
+            if(fileLanguages.Add(language))checkpoint?.Record(new("rpg-available-language",[language]));
+        }
+        void SelectLanguage(string language){checkpoint?.Record(new("rpg-language",[language]));selectedLanguages.Add(language);}
         if(archive?.UnreadableEntries>0)Issue(CatalogIssueKind.Unsupported,"资源包中部分索引超出文件范围，已跳过这些条目");
         void Check(bool countNode=true)
         {
@@ -72,6 +85,7 @@ internal static class RpgTextCatalog
         void Add(string? value)
         {
             if(value is null||!IsText(value))return;
+            checkpoint?.Record(new("rpg-add",[value,unlocalizedSource?"1":"0"],trustedSource));
             if(trustedSource)trusted.Add(value);
             if(unlocalizedSource&&!trustedSource)unlocalized.Add(value);
             if(texts.Contains(value))return;
@@ -81,21 +95,49 @@ internal static class RpgTextCatalog
         var origins=new CatalogOrigins();var dialogue=new StaticDialogueContexts();bool mz=false;
         IReadOnlyDictionary<string,string> characterRoster=new Dictionary<string,string>();
         var scriptText=new RpgScriptCatalog(()=>Check(false),()=>{Issue(CatalogIssueKind.Limited,"脚本文字关系达到本次读取上限，动态文字由实时接入继续补充");throw new ScanLimit();});
-        RpgTextCatalogResult Finish()=>new(texts.ToArray(),files,issues.Select(i=>i.Source+"："+i.Reason).ToArray()){
+        RpgLocalizedText localization=new();
+        RpgTextCatalogResult Finish()=>localization.Apply(new(texts.ToArray(),files,issues.Select(i=>i.Source+"："+i.Reason).ToArray()){
+            AvailableLanguages=[..availableLanguages.Order(StringComparer.OrdinalIgnoreCase)],
             SelectedLanguage=preferredLanguage.Length>0?preferredLanguage:selectedLanguages.Count==1?selectedLanguages.Single():"",
             TrustedSourceTexts=trusted,UnlocalizedSourceTexts=unlocalized,SkippedByLanguage=excluded.Except(texts).Count(),
             Origins=origins.Items.Where(o=>texts.Contains(o.Text)).ToArray(),OriginsTruncated=origins.Truncated,Report=new(issues.Count==0,issues.ToArray()),
             DialogueContexts=dialogue.Finish(origins.Items,origins.Truncated||issues.Count>0,texts),
-            CharacterBindings=dialogue.FinishCharacters(origins.Items,origins.Truncated||issues.Count>0,texts),CharacterRoster=characterRoster};
+            CharacterBindings=dialogue.FinishCharacters(origins.Items,origins.Truncated||issues.Count>0,texts),CharacterRoster=characterRoster},limits.Texts);
         RpgMakerInstallation? install;
         try{install=archive is null?RpgMakerDataAdapter.Detect(exe):new("","",prefix,"packaged");}
         catch(Exception ex)when(ex is IOException or JsonException or UnauthorizedAccessException){Issue(CatalogIssueKind.Failed,"游戏入口资料未能读取");return Finish();}
         if(install is null){Issue(CatalogIssueKind.Unsupported,"未识别到可读取的 RPG Maker MV/MZ 数据结构");return Finish();}
         mz=archive is null?install.Engine=="MZ":archive.Contains(prefix+"js/rmmz_core.js");
+        if(archive is null)
+        {
+            string dependencies=CatalogPersistence182.Stamp(new[]{"Actors.json","System.json"}.Select(f=>Path.Combine(install.DataRoot,"data",f)).Where(File.Exists).Select(f=>{var info=new FileInfo(f);return new CatalogPersistence182.Input(f,info.Length,info.LastWriteTimeUtc.Ticks);}));
+            checkpoint=new("rpg182.1|"+mode+"|"+preferredLanguage+"|"+mz+"|"+dependencies,()=>new(current,"","","",""),(at,e)=>
+            {
+                current=at.File;var a=e.Values;
+                switch(e.Kind)
+                {
+                    case "rpg-add":bool t=trustedSource,u=unlocalizedSource;trustedSource=e.Flag;unlocalizedSource=a[1]=="1";try{Add(a[0]);}finally{trustedSource=t;unlocalizedSource=u;}break;
+                    case "rpg-language":SelectLanguage(a[0]);break;
+                    case "rpg-available-language":Available(a[0]);break;
+                    case "rpg-exclude":excluded.Add(a[0]);break;
+                    case "rpg-origin":origins.Add(JsonSerializer.Deserialize<CatalogTextOrigin>(a[0])!);break;
+                    case "rpg-roster":characterRoster=JsonSerializer.Deserialize<Dictionary<string,string>>(a[0])!;break;
+                    case "rpg-variable":scriptText.Variable(int.Parse(a[0],System.Globalization.CultureInfo.InvariantCulture),a[1]);break;
+                    case "rpg-display":scriptText.Display(a[0]);break;
+                    case "rpg-script":scriptText.Script(a[0]);break;
+                    case "dialogue-boundary":dialogue.Boundary();break;
+                    case "dialogue-actor":dialogue.ActorName182(a[0],a[1]);break;
+                    case "dialogue-line":dialogue.Line(a[0],a[1],a[2],a[3],e.Flag);break;
+                    case "issue":Issue(Enum.Parse<CatalogIssueKind>(a[2]),a[1]);break;
+                }
+            });
+            scriptText.Journal=checkpoint.Record;dialogue.Journal=checkpoint.Record;
+            origins.ObserveAdd=o=>checkpoint.Record(new("rpg-origin",[JsonSerializer.Serialize(o)]));
+        }
         void Exclude(JsonElement node,int depth=0)
         {
             Check();if(depth>32){Issue(CatalogIssueKind.Limited,"语言字段层级超过本次读取上限");return;}
-            if(node.ValueKind==JsonValueKind.String){var value=node.GetString()!;if(IsText(value))excluded.Add(value);}
+            if(node.ValueKind==JsonValueKind.String){var value=node.GetString()!;if(IsText(value)){checkpoint?.Record(new("rpg-exclude",[value]));excluded.Add(value);}}
             else if(node.ValueKind==JsonValueKind.Array)foreach(var child in node.EnumerateArray())Exclude(child,depth+1);
             else if(node.ValueKind==JsonValueKind.Object)foreach(var field in node.EnumerateObject())Exclude(field.Value,depth+1);
         }
@@ -107,11 +149,12 @@ internal static class RpgTextCatalog
             var fields=node.EnumerateObject().ToArray();
             var entries=fields.Select(p=>(Language:Locale(p.Name),p.Value)).Where(p=>p.Language.Length>0&&p.Value.ValueKind is JsonValueKind.String or JsonValueKind.Array or JsonValueKind.Object).ToArray();
             if(entries.Select(p=>p.Language).Distinct(StringComparer.Ordinal).Count()<2||!entries.Any(p=>p.Language is not ("id" or "no")))return false;
+            foreach(var entry in entries)Available(entry.Language);
             string selected=preferredLanguage.Length>0?preferredLanguage:mode switch {SourceLanguageMode.Mixed=>"*",SourceLanguageMode.English=>"en",SourceLanguageMode.Japanese=>"ja",SourceLanguageMode.SimplifiedChinese=>"zh",SourceLanguageMode.Korean=>"ko",_=>entries.Any(p=>p.Language=="en")?"en":entries.Any(p=>p.Language=="ja")?"ja":entries.Select(p=>p.Language).OrderBy(p=>p,StringComparer.Ordinal).First()};
             foreach(var entry in entries)if(selected!="*"&&entry.Language!=selected)Exclude(entry.Value);
             foreach(var entry in entries.Where(p=>selected=="*"||p.Language==selected))
             {
-                selectedLanguages.Add(entry.Language);
+                SelectLanguage(entry.Language);
                 bool previous=trustedSource;trustedSource=true;
                 try{visit(entry.Value);}finally{trustedSource=previous;}
             }
@@ -167,28 +210,62 @@ internal static class RpgTextCatalog
             foreach(var field in node.EnumerateObject())
             {if(Fields.Contains(field.Name))Strings(field.Value);else if(field.Name!="parameters"&&field.Name!="note")Walk(field.Value,depth+1);}
         }
-        void Plugin(JsonElement node,int depth=0,bool textContext=false)
+        void ExternalStrings(JsonElement node,string field,int depth)
+        {
+            Check();if(depth>48)return;
+            if(node.ValueKind==JsonValueKind.Object)
+            {
+                if(LanguageValues(node,x=>ExternalStrings(x,field,depth+1),x=>ExternalStrings(x,field,depth+1)))return;
+                foreach(var p in node.EnumerateObject())
+                    if(!Regex.IsMatch(p.Name,@"^(?:id|note|script|formula|path|filename|image|icon|type|kind|class|color|sound|audio)$",RegexOptions.IgnoreCase))
+                        ExternalStrings(p.Value,p.Name,depth+1);
+            }
+            else if(node.ValueKind==JsonValueKind.Array)foreach(var item in node.EnumerateArray())ExternalStrings(item,field,depth+1);
+            else if(node.ValueKind==JsonValueKind.String&&node.GetString() is {} text&&IsText(text)&&
+                !Regex.IsMatch(text,@"^(?:[a-zA-Z_][a-zA-Z0-9_]*_[a-zA-Z0-9_]+|[a-z]+[A-Z][a-zA-Z0-9_]*|[#@$][a-zA-Z0-9_]+)$"))
+                Add(text);
+        }
+        var extraParameters=new Dictionary<string,bool>(StringComparer.Ordinal);
+        void Plugin(JsonElement node,int depth=0,bool textContext=false,string key="")
         {
             Check();if(depth>12){Issue(CatalogIssueKind.Limited,"插件参数层级超过本次读取上限");return;}
-            if(LanguageValues(node,value=>Plugin(value,depth+1,textContext),value=>Plugin(value,depth+1,true)))return;
-            if(node.ValueKind==JsonValueKind.Object)foreach(var field in node.EnumerateObject())Plugin(field.Value,depth+1,Regex.IsMatch(field.Name,@"text|message|caption|description|label|dialog|choice|title|help|^name$",RegexOptions.IgnoreCase)&&!Regex.IsMatch(field.Name,@"script|code|eval|function|filename|path|font",RegexOptions.IgnoreCase));
-            else if(node.ValueKind==JsonValueKind.Array)foreach(var child in node.EnumerateArray())Plugin(child,depth+1,textContext);
+            if(LanguageValues(node,value=>Plugin(value,depth+1,textContext,key),value=>Plugin(value,depth+1,true,key)))return;
+            if(node.ValueKind==JsonValueKind.Object)foreach(var field in node.EnumerateObject())Plugin(field.Value,depth+1,Regex.IsMatch(field.Name,@"text|message|caption|description|label|dialog|choice|title|help|^name$",RegexOptions.IgnoreCase)&&!Regex.IsMatch(field.Name,@"script|code|eval|function|filename|path|font",RegexOptions.IgnoreCase),field.Name);
+            else if(node.ValueKind==JsonValueKind.Array)foreach(var child in node.EnumerateArray())Plugin(child,depth+1,textContext,key);
             else if(node.ValueKind==JsonValueKind.String)
             {
-                var value=node.GetString()!;var trimmed=value.TrimStart();if(trimmed.StartsWith('{')||trimmed.StartsWith('[')||trimmed.StartsWith('"')){try{using var json=JsonDocument.Parse(value);Plugin(json.RootElement,depth+1,textContext);}catch(JsonException){if(textContext){if(trimmed.StartsWith('"'))Add(value);else Issue(CatalogIssueKind.Unsupported,"部分插件文字参数不是可识别的 JSON 结构");}}}
+                var value=node.GetString()!;var trimmed=value.TrimStart();if(trimmed.StartsWith('{')||trimmed.StartsWith('[')||trimmed.StartsWith('"')){try{using var json=JsonDocument.Parse(value);Plugin(json.RootElement,depth+1,textContext,key);}catch(JsonException){if(textContext){if(trimmed.StartsWith('"'))Add(value);else Issue(CatalogIssueKind.Unsupported,"部分插件文字参数不是可识别的 JSON 结构");}}}
                 else if(textContext)Add(value);
+                else if(extraParameters.Count<limits.Texts && RpgPluginLiterals.ParameterValue(key,value))
+                    extraParameters[value]=trustedSource||extraParameters.GetValueOrDefault(value);
             }
         }
         try
         {
             var paths=new List<string>();
+            var enabledScripts=new List<string>();
             foreach(var path in archive is null?Directory.EnumerateFiles(Path.Combine(install.DataRoot,"data"),"*.json",SearchOption.TopDirectoryOnly):archive.Names.Where(n=>n.StartsWith(prefix+"data/",archive.PathComparison)&&n.EndsWith(".json",StringComparison.OrdinalIgnoreCase)&&!n[(prefix.Length+5)..].Contains('/')))
             {
                 Check();if(paths.Count>=limits.Files){Issue(CatalogIssueKind.Limited,"数据文件数量达到本次上限");break;}paths.Add(path);
             }
+            string registry=archive is null?Path.Combine(install.DataRoot,"js","plugins.js"):prefix+"js/plugins.js";
+            if((archive?.Contains(registry)??File.Exists(registry))&&(archive?.Size(registry)??new FileInfo(registry).Length)<=limits.PluginBytes)
+            {
+                string registryText=archive?.Text(registry,limits.PluginBytes)??File.ReadAllText(registry);
+                try
+                {
+                    var tablePaths=paths.Where(p=>(archive?.Size(p)??new FileInfo(p).Length)<=limits.JsonBytes);
+                    localization=RpgLocalizedText.Open(registryText,tablePaths,p=>archive?.Text(p,limits.JsonBytes)??File.ReadAllText(p),archive is null?install.DataRoot:null,preferredLanguage,token);
+                }
+                catch(Exception ex)when(ex is IOException or JsonException or UnauthorizedAccessException){Issue(CatalogIssueKind.Failed,"语言表未能完整读取");}
+            }
             foreach(var file in paths.OrderBy(Path.GetFileName,StringComparer.OrdinalIgnoreCase))
             {
                 current=Path.GetFileName(file);Check();
+                if(localization.TableFiles.Contains(current)){files++;continue;}
+                fileLanguages.Clear();
+                bool registered=localization.Registered.Contains(Path.GetFileNameWithoutExtension(current));
+                if(checkpoint?.Begin(file,registered?"rpg-plugin-data-v2":"rpg-json",out int reused,token)==true){files+=reused;continue;}
                 try
                 {
                     if((archive?.Size(file)??new FileInfo(file).Length)>limits.JsonBytes){Issue(CatalogIssueKind.Limited,"文件超过本次大小上限");continue;}
@@ -196,19 +273,22 @@ internal static class RpgTextCatalog
                     using var reader=new StreamReader(new MemoryStream(image,false),System.Text.Encoding.UTF8,true);
                     using var json=JsonDocument.Parse(reader.ReadToEnd());files++;
                     string? fileLocale=UnityTextResourceLanguageSelection.ResourceLocale(current);
+                    if(fileLocale is not null)Available(fileLocale);
                     if(fileLocale is not null&&preferredLanguage.Length>0&&fileLocale!=preferredLanguage){Exclude(json.RootElement);continue;}
                     trustedSource=fileLocale is not null;
                     // Only the engine's standard database/event files establish
                     // base-content provenance; arbitrary plugin/locale files do not.
                     unlocalizedSource=fileLocale is null&&Regex.IsMatch(current,@"^(?:Actors|Classes|Skills|Items|Weapons|Armors|Enemies|Troops|States|System|CommonEvents|Map\d+)\.json$",RegexOptions.IgnoreCase);
-                    if(fileLocale is not null)selectedLanguages.Add(fileLocale);
+                    if(fileLocale is not null)SelectLanguage(fileLocale);
                     try
                     {
                         Walk(json.RootElement);
+                        if(!unlocalizedSource && registered && fileLocale is null)ExternalStrings(json.RootElement,"",0);
                         if(unlocalizedSource&&current.Equals("Actors.json",StringComparison.OrdinalIgnoreCase))
-                            characterRoster=RpgCharacterRoster.Read(json.RootElement,mz,()=>Check(false));
+                        {characterRoster=RpgCharacterRoster.Read(json.RootElement,mz,()=>Check(false));checkpoint?.Record(new("rpg-roster",[JsonSerializer.Serialize(characterRoster)]));}
                         if(mz&&unlocalizedSource)dialogue.RpgMakerFile(json.RootElement,current,()=>Check(false));
                         origins.Json(json.RootElement,current,CatalogOrigins.Hash(image),archive is null?"":"web-package");
+                        checkpoint?.Commit(file,1,token);
                     }
                     finally{trustedSource=false;unlocalizedSource=false;}
                 }
@@ -235,13 +315,88 @@ internal static class RpgTextCatalog
                         foreach(var plugin in json.RootElement.EnumerateArray())
                         {
                             Check();if(plugin.ValueKind!=JsonValueKind.Object){Issue(CatalogIssueKind.Unsupported,"插件列表包含非对象条目，已跳过该条目");continue;}
-                            if(plugin.TryGetProperty("status",out var status)&&status.ValueKind==JsonValueKind.True&&plugin.TryGetProperty("parameters",out var parameters))
+                            if(!plugin.TryGetProperty("status",out var status)||status.ValueKind!=JsonValueKind.True)continue;
+                            if(plugin.TryGetProperty("parameters",out var parameters))
                             {unlocalizedSource=true;try{Plugin(parameters);}finally{unlocalizedSource=false;}}
+                            if(plugin.TryGetProperty("name",out var name)&&name.ValueKind==JsonValueKind.String&&name.GetString() is {} script&&
+                                script.Length is >0 and <=240 && !script.Contains('\\') && !script.Contains(':') &&
+                                script.Split('/').All(part=>part is not ("" or "." or "..") && part.IndexOfAny(Path.GetInvalidFileNameChars())<0))
+                                enabledScripts.Add(script);
                         }
                     }
                 }
             }catch(Exception ex)when(ex is IOException or JsonException or ArgumentOutOfRangeException or UnauthorizedAccessException){Issue(CatalogIssueKind.Failed,ex is JsonException or ArgumentOutOfRangeException?"插件列表解析失败":"插件列表未能读取");}
             current="事件脚本文字";scriptText.Emit(Add);
+            // Reserve already supported native-table rows before optional plugin
+            // literals can consume the scan budget.
+            if(localization.Enabled)
+                foreach(var value in localization.SelectedTableTexts())Add(value);
+            foreach(var (value,localized) in extraParameters)
+            {
+                trustedSource=localized;unlocalizedSource=!localized;Add(value);
+            }
+            trustedSource=false;unlocalizedSource=false;
+            string active=localization.Current;
+            if(active.Length==0)active=preferredLanguage.Length>0?preferredLanguage:mode switch{
+                SourceLanguageMode.English=>"en",SourceLanguageMode.Japanese=>"ja",SourceLanguageMode.SimplifiedChinese=>"zh",SourceLanguageMode.Korean=>"ko",
+                _=>selectedLanguages.Count==1?selectedLanguages.Single():""};
+            var fileLocales=RpgPluginLiterals.FileLocales(enabledScripts,Locale);
+            var pendingScripts=new Queue<string>(enabledScripts);
+            var scannedScripts=new HashSet<string>(archive is null?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal);
+            while(pendingScripts.TryDequeue(out string? name))
+            {
+                if(!scannedScripts.Add(name))continue;
+                current="js/plugins/"+name+".js";Check(false);
+                string file=archive is null?Path.Combine(install.DataRoot,current):prefix+current;
+                if(!(archive?.Contains(file)??File.Exists(file))){Issue(CatalogIssueKind.Failed,"已启用的插件文件未能读取");continue;}
+                if(files>=limits.Files){Issue(CatalogIssueKind.Limited,"插件文件数量达到本次上限");break;}
+                if((archive?.Size(file)??new FileInfo(file).Length)>limits.PluginBytes){Issue(CatalogIssueKind.Limited,"插件脚本超过本次大小上限");continue;}
+                try
+                {
+                    if(archive is null)AppDataPaths.RejectReparsePoints(file);
+                    var script=archive?.Text(file,limits.PluginBytes)??File.ReadAllText(file);
+                    files++;
+                    string hash=CatalogOrigins.TextHash(script);
+                    fileLocales.TryGetValue(name,out string? fileLocale);
+                    void Follow(string reference,bool relativeToRoot)
+                    {
+                        if(fileLocale!=null && fileLocale!=active || reference.Length is 0 or >240 || reference.Contains('\\') || reference.Contains(':') || reference.StartsWith('/'))return;
+                        var parts=relativeToRoot?new List<string>():name.Split('/').SkipLast(1).ToList();
+                        foreach(string part in reference.Split('/'))
+                        {
+                            if(part==".")continue;
+                            if(part==".."){if(parts.Count==0)return;parts.RemoveAt(parts.Count-1);continue;}
+                            if(part.Length==0 || part.EndsWith('.')||part.EndsWith(' ')||part.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return;
+                            parts.Add(part);
+                        }
+                        string dep=string.Join('/',parts);
+                        if(dep.EndsWith(".js",StringComparison.OrdinalIgnoreCase))dep=dep[..^3];
+                        else if(Path.HasExtension(dep))return;
+                        if(dep.Length==0||scannedScripts.Contains(dep))return;
+                        string depFile="js/plugins/"+dep+".js";
+                        if(archive?.Contains(prefix+depFile)??File.Exists(Path.Combine(install.DataRoot,depFile)))pendingScripts.Enqueue(dep);
+                    }
+                    foreach(var row in RpgPluginLiterals.Read(script,Locale,()=>Check(false),localization.Languages,Follow,active))
+                    {
+                        if(row.LanguageCondition.Length>0 && (active.Length==0 || row.LanguageCondition.Split(',').Any(c=>c.StartsWith('!')?c[1..]==active:c!=active)))
+                        {excluded.Add(row.Text);continue;}
+                        if(fileLocale!=null && fileLocale!=active){Available(fileLocale);excluded.Add(row.Text);continue;}
+                        string language=row.Locale.Length>0?row.Locale:fileLocale??"";
+                        if(language.Length>0)
+                        {
+                            Available(language);
+                            if(language!=active){excluded.Add(row.Text);continue;}
+                        }
+                        trustedSource=language.Length>0;
+                        unlocalizedSource=!trustedSource;
+                        Add(row.Text);
+                        origins.Add(new(row.Text,current,row.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture),hash,"rpg-plugin-script",
+                            "utf-8",archive is null?"":"web-package",language));
+                    }
+                }
+                catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){Issue(CatalogIssueKind.Failed,"插件脚本未能读取");}
+                finally{trustedSource=false;unlocalizedSource=false;}
+            }
         }
         catch(ScanLimit){}
         catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){Issue(CatalogIssueKind.Failed,"数据目录未能完整读取");}

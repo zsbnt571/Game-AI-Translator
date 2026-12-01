@@ -8,7 +8,11 @@ internal static class NumericFidelityV2
 {
     // Keep spelling, leading zeroes, signs, decimals, percentages and compact
     // UI expressions (dates, times, ranges, fractions). Words remain translatable.
-    private const string Scalar = @"[+\-−±]?\s*(?:[0-9]+(?:[.,][0-9]+)*|\.[0-9]+)(?:\s*[%％])?";
+    private const string SignedNumber = @"[+\-−±]?\s*(?:[0-9]+(?:[.,][0-9]+)*|";
+    private const string FractionAndUnit = @"\.[0-9]+)(?:\s*[%％])?";
+    private const string WholeScalar = SignedNumber + FractionAndUnit;
+    // The terminal dot in an initialism such as A.A. is punctuation before a year.
+    private const string Scalar = SignedNumber + @"(?<![A-Za-z]\.[A-Za-z])" + FractionAndUnit;
     private static readonly Regex Arabic = new(
         @"(?:(?<![A-Za-z0-9_])[xX×]\s*)?" + Scalar +
         @"(?:\s*[/：:]\s*" + Scalar + @")*" +
@@ -24,8 +28,8 @@ internal static class NumericFidelityV2
     // A whole quantity marker has no natural-language body to translate. The
     // anchors are essential: Apple x1 / 20% damage must remain translatable.
     internal static bool IsPureQuantity(string text) => Regex.IsMatch(text,
-        @"^\s*(?:[xX×]\s*)?\p{Sc}?" + Scalar +
-        @"(?:\s*[/：:\-–—~～]\s*" + Scalar + @")*\s*$",
+        @"^\s*(?:[xX×]\s*)?\p{Sc}?" + WholeScalar +
+        @"(?:\s*[/：:\-–—~～]\s*" + WholeScalar + @")*\s*$",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     internal static bool Matches(string source,string translated)

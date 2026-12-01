@@ -35,7 +35,7 @@ def inspect_models():
 def require_valid_models():
     bad = [row for row in inspect_models() if row["state"] != "VALID"]
     if bad:
-        raise RuntimeError("OCR 模型缺失或损坏，请打开运行环境管理检查并修复：" + ", ".join(row["name"] for row in bad))
+        raise RuntimeError("OCR 模型缺失或损坏，请打开“模型与运行环境管理”检查并修复：" + ", ".join(row["name"] for row in bad))
 
 @contextlib.contextmanager
 def no_network():
@@ -70,7 +70,7 @@ def check(recognize):
             bad = [row for row in rows if row["state"] != "VALID"]
             if bad:
                 result["code"] = "MODEL_MISSING" if any(row["state"] == "MISSING" for row in bad) else "MODEL_INVALID"
-                result["errorMessage"] = "模型缺失或校验失败：" + ", ".join(row["name"] for row in bad) + "。检查未下载或修改模型。"
+                result["errorMessage"] = "模型缺失或校验失败：{0}。检查未下载或修改模型。".format(", ".join(row["name"] for row in bad))
                 return result
             result["modelsValid"] = True
             result["code"] = "RECOGNITION_FAILED"
@@ -130,7 +130,7 @@ def repair(allow_network):
             finally:
                 temporary.unlink(missing_ok=True)
         result.update(engineStatus="REPAIR_COMPLETE", code="REPAIRED",
-                      detail=f"本地恢复 {len(result['restored'])} 个，联网下载 {len(result['downloaded'])} 个；待重新检查实际识别。")
+                      detail="本地恢复 {0} 个，联网下载 {1} 个；待重新检查实际识别。".format(len(result["restored"]), len(result["downloaded"])))
     except Exception as exc:
-        result["errorMessage"] = "修复未完成：离线、连接失败、超时或恢复材料无效（" + type(exc).__name__ + "）。未无限重试；请联网后重试或重新解压完整程序包。"
+        result["errorMessage"] = "修复未完成：离线、连接失败、超时或恢复材料无效（{0}）。未无限重试；请联网后重试或重新解压完整程序包。".format(type(exc).__name__)
     return result

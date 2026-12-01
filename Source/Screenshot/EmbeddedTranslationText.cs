@@ -5,7 +5,7 @@ namespace ScreenshotTranslationUiTester;
 
 internal static class EmbeddedTranslationText
 {
-    private static readonly Regex Markup = new(@"\G(?:<<[^<>\r\n]{1,256}>>|:[A-Za-z_][A-Za-z_0-9]*:|</?[A-Za-z][^>\r\n]{0,256}>|<#[0-9a-f]{6}(?:[0-9a-f]{2})?>|\[/?(?:b|i|u|s|color|font|font_size|size|scale|scalex|scaley|tag|offsetx|offsety|spacing|opacity|url|img|center|right|left|fill|table|cell|wave|shake|tornado|rainbow|pulse|fade|outline_size|outline_color|bgcolor|fgcolor|dropcap|p|br|lb|rb)(?:[ =][^\]\r\n]{0,256})?\]|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[-+#0 ]*\d*(?:\.\d+)?[sdifouxXeEgGc%]|\\[nrt\[\]])",RegexOptions.Compiled|RegexOptions.IgnoreCase);
+    private static readonly Regex Markup = new(@"\G(?:\[img(?:[ =][^\]\r\n]{0,256})?\][^\[\]\r\n]{1,1024}\[/img\]|<<[^<>\r\n]{1,256}>>|:[A-Za-z_][A-Za-z_0-9]*:|</?[A-Za-z][^>\r\n]{0,256}>|<#[0-9a-f]{6}(?:[0-9a-f]{2})?>|\[/?(?:b|i|u|s|color|font|font_size|size|scale|scalex|scaley|tag|offsetx|offsety|spacing|opacity|url|img|center|right|left|fill|table|cell|ol|ul|li|wave|shake|tornado|rainbow|pulse|fade|outline_size|outline_color|bgcolor|fgcolor|dropcap|p|br|lb|rb)(?:[ =][^\]\r\n]{0,256})?\]|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[-+#0 ]*\d*(?:\.\d+)?[sdifouxXeEgGc%]|\\[nrt\[\]])",RegexOptions.Compiled|RegexOptions.IgnoreCase);
 
     private static readonly Regex PercentFormat = new(@"\G%(?:\([A-Za-z_][A-Za-z0-9_]*\)|[1-9]\d*\$)?[-+#0 ]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[sdifouxXeEgGc%]",RegexOptions.Compiled|RegexOptions.IgnoreCase);
 
@@ -23,7 +23,8 @@ internal static class EmbeddedTranslationText
         return match.Length;
     }
 
-    internal static (string Text,string[] Codes) Protect(string value,bool lineBreaks=false,bool yukar=false)
+    private static readonly Regex ResourceCode=new(@"\G(?:![A-Z][A-Z_0-9:]{0,63}!|(?<![\p{L}\p{N}_])NL(?![\p{L}\p{N}_])|%[a-zA-Z][0-9]+)",RegexOptions.Compiled);
+    internal static (string Text,string[] Codes) Protect(string value,bool lineBreaks=false,bool yukar=false,bool resource=false)
     {
         var codes=new List<string>();var text=new StringBuilder();
         // The display cache and provider protection must recognize the same
@@ -35,6 +36,11 @@ internal static class EmbeddedTranslationText
         string Token(string source){var token="⟦RPG"+codes.Count+"⟧";codes.Add(source);return token;}
         for(int i=0;i<value.Length;)
         {
+            if(resource)
+            {
+                var code=ResourceCode.Match(value,i);
+                if(code.Success&&code.Index==i){text.Append(Token(code.Value));i+=code.Length;continue;}
+            }
             if(yukar&&value[i]=='\\')
             {
                 var control=FusionYukar.TextCodes.At.Match(value,i);

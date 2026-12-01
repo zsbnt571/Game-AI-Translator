@@ -16,7 +16,10 @@ function M.new(options)
  local function instance(b)
   if not b or not b:IsValid() or not b:IsA('/Script/UMG.TextBlock') then return end
   local path=b:GetFullName():match('%s(.+)$')
-  if not path or not path:match('^/Engine/Transient%.') or path:find('Default__',1,true) then return end
+  if not path or path:find('Default__',1,true) then return end
+  local transient=path:match('^/Engine/Transient%.')
+  local worldInstance=path:find(':PersistentLevel.',1,true) and path:find('WidgetTree',1,true)
+  if not transient and not worldInstance then return end
   local address=b:GetAddress();if type(address)~='number' or address<=0 then return end
   return path,address
  end
@@ -39,6 +42,7 @@ function M.new(options)
    local b,path,address=boundWidget(binding);if not b then return end
    local source=value:get():ToString()
    if type(source)~='string' or #source==0 or #source>24000 or source:find('\0',1,true) or options.protected(source) then return end
+   if options.displayable and not options.displayable(source,b) then return end
    local key=binding:GetFullName():match('%s(.+)$');if not key then return end
    local r=bindings[key]
    if not r then
@@ -69,7 +73,7 @@ function M.new(options)
    value:set(makeText(translated))
    if value:get():ToString()~=translated then error('Binding return update not confirmed') end
    stats.bindingHits=stats.bindingHits+1
-   if r.applied~=translated then options.applied(translated,b) end
+   if r.applied~=translated then options.applied(translated,b,source) end
    r.applied=translated
   end)
   bindingActive=false
@@ -127,12 +131,7 @@ function M.new(options)
   return r
  end
  local function descriptor(b)
-  if not b or not b:IsValid() or not b:IsA('/Script/UMG.TextBlock') then return end
-  local path=b:GetFullName():match('%s(.+)$')
-  -- Asset widget trees and class defaults are not live controls. This route
-  -- deliberately supports transient UMG instances only, without guessing flags.
-  if not path or not path:match('^/Engine/Transient%.') or path:find('Default__',1,true) then return end
-  local address=b:GetAddress();if type(address)~='number' or address<=0 then return end
+  local path,address=instance(b);if not path then return end
   local d=b.TextDelegate
   if type(d)~='table' or not d.FunctionName or not d.Object then stats.unknownSkipped=stats.unknownSkipped+1;return end
   if d.FunctionName:ToString()~='None' or d.Object:IsValid() or d.Object:GetAddress()~=0 then
@@ -155,7 +154,7 @@ function M.new(options)
   r.previousApplied=nil
   -- Text readback and font preparation are separate. A transient failure in
   -- the latter must remain retryable even though the translated Text is set.
-  if r.fontPending then options.applied(r.applied,b);r.fontPending=nil end
+  if r.fontPending then options.applied(r.applied,b,r.source);r.fontPending=nil end
  end
  function self.visit(b,apply)
   if writing then return false end
@@ -174,7 +173,7 @@ function M.new(options)
    local previous=r and r.source
    local growing=previous and #source>#previous and source:sub(1,#previous)==previous
    if r and source~=r.source then forget(key);stats.released=stats.released+1;r=nil end
-   if options.protected(source) then return false end
+   if options.protected(source) or options.displayable and not options.displayable(source,b) then return false end
    if not r then
     r=observe(key,address,source)
     r.streaming=growing or false;r.changedAt=clock()

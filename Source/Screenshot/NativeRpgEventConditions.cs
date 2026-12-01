@@ -139,6 +139,7 @@ public sealed partial class MainForm
             number.ValueChanged+=(_,_)=>{if(!updating)dirty=true;};
             async Task Apply()
             {
+                if(!number.CommitInput())return;
                 decimal submitted=number.Value;
                 await ExecuteGameDataAsync(new(){["op"]="set",["key"]=key,["value"]=submitted});
                 if(!number.IsDisposed&&number.Value==submitted&&actualNumber==submitted){dirty=false;status.Visible=false;}
@@ -172,7 +173,7 @@ public sealed partial class MainForm
             try
             {
                 if(toggle is not null){toggle.Checked=row.GetProperty("value").GetBoolean();toggle.Text=UiLanguage.SwitchText(toggle.Checked);}
-                if(number is not null){actualNumber=row.GetProperty("value").GetDecimal();if(!dirty&&!number.ContainsFocus)number.Value=Math.Clamp(actualNumber.Value,number.Minimum,number.Maximum);}
+                if(number is not null){actualNumber=row.GetProperty("value").GetDecimal();if(!dirty&&!number.HasDraft&&!number.ContainsFocus)number.Value=Math.Clamp(actualNumber.Value,number.Minimum,number.Maximum);}
             }
             finally{updating=false;}
         };

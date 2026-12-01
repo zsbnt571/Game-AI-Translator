@@ -33,16 +33,7 @@ internal static class UiTheme
         UiLanguage.BindTree(root);SettingsColors.Apply(root);root.Invalidate(true);
     }
 
-    private static ThemePalette Resolve(ApiSettings settings)
-    {
-        if(settings.ThemeMode==ApplicationThemeMode.Day)return ThemePalette.Day;
-        if(settings.ThemeMode==ApplicationThemeMode.Night)return ThemePalette.Night;
-        return new(Parse(settings.CustomThemeMainBackground,ThemePalette.Night.Main),
-            Parse(settings.CustomThemeSecondaryBackground,ThemePalette.Night.Secondary),
-            Blend(Parse(settings.CustomThemeSecondaryBackground,ThemePalette.Night.Secondary),Parse(settings.CustomThemeMainBackground,ThemePalette.Night.Main)),
-            Parse(settings.CustomThemeText,ThemePalette.Night.Text),Parse(settings.CustomThemeSecondaryText,ThemePalette.Night.SecondaryText),
-            Parse(settings.CustomThemeAccent,ThemePalette.Night.Accent),Parse(settings.CustomThemeBorder,ThemePalette.Night.Border));
-    }
+    private static ThemePalette Resolve(ApiSettings settings) => AppearanceThemeProfiles.ResolveActive(settings);
 
     private static void ApplyRecursive(Control control, ThemePalette p,bool dataSurface=false,bool navigationSurface=false)
     {

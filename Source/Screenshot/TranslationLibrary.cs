@@ -110,7 +110,7 @@ internal static class TranslationLibrary
                 terms.Remove(t.Key);rules.Remove(t.Key);terms[t.Key]=t.Value;rules[t.Key]=rule;
             }
             var next=doc with { Terms=new(terms,StringComparer.Ordinal), TermRules=new(rules,StringComparer.Ordinal) };
-            TranslationGlossary.Register(next.Terms,next.TermRules); memo.Values[key]=next;return next;
+            TranslationGlossary.Register(next.Terms,next.TermRules);TranslationGlossary.RegisterNames(next.Terms,next); memo.Values[key]=next;return next;
         }
     }
     internal static string RequestGuidance(ApiSettings settings, IEnumerable<string> sources)

@@ -13,6 +13,19 @@ internal static class TranslationOriginIndex
         bool ReadCompleted=false,int UnlocatedTexts=0,CatalogReadIssue[]? ReadIssues=null);
     internal static string PathFor(string exe,ApiSettings settings)=>Path.Combine(TranslationRoute.DataRoot(exe),"source-origins",
         RpgTranslationCache.Id(settings,RpgTranslationCache.Endpoint(settings.ApiUrl))+".json");
+    internal static Document? ReadSaved(string exe,ApiSettings settings)
+    {
+        try
+        {
+            string path=PathFor(exe,settings);
+            if(!File.Exists(path)||new FileInfo(path).Length>40L*1024*1024)return null;
+            var saved=JsonSerializer.Deserialize<Document>(File.ReadAllText(path));
+            return saved is {Version:1,Entries.Length:<=100000} && saved.TargetLanguage==FusionConfiguration.NormalizeLanguage(settings.TargetLanguage)
+                && saved.Profile==RpgTranslationCache.Id(settings,RpgTranslationCache.Endpoint(settings.ApiUrl))?saved:null;
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException)
+        {AppLog.Write("translation-origins","来源索引暂未读取",ex);return null;}
+    }
     internal static Document Create(RpgTextCatalogResult catalog,ApiSettings settings)
     {
         var allowed=catalog.Texts.ToHashSet(StringComparer.Ordinal);var origins=new CatalogOrigins();

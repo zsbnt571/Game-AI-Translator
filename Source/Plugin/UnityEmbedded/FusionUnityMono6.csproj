@@ -10,7 +10,7 @@
     <FrameworkPathOverride>$(FrameworkReferenceDirectory)</FrameworkPathOverride>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="BridgeJson.cs;TextLookup.cs;UnityPipeStream.cs;UnityBridgeRuntime.cs;UnityCharacterRuntime.cs;LegacyTextProjection.cs;BufferedTmpProjection.cs;CjkTextLayout.cs;LegacyTextRegion.cs;StaticTmpFonts.cs;FontGlyphs.cs;NativeTmpPreprocessor.cs;IncrementalTextState.cs;DisplaySourceHooks.cs;Mono6Plugin.cs" />
+    <Compile Include="BridgeJson.cs;TextLookup.cs;UnityPipeStream.cs;UnityLaunchBootstrap175.cs;UnityBridgeRuntime.cs;UnityCharacterRuntime.cs;LegacyTextProjection.cs;BufferedTmpProjection.cs;CjkTextLayout.cs;LegacyTextRegion.cs;StaticTmpFonts.cs;FontGlyphs.cs;NativeTmpPreprocessor.cs;IncrementalTextState.cs;DisplaySourceHooks.cs;Mono6Plugin.cs" />
     <Reference Include="BepInEx.Core"><HintPath>$(LoaderDirectory)\BepInEx.Core.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="BepInEx.Unity.Mono"><HintPath>$(LoaderDirectory)\BepInEx.Unity.Mono.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>$(LoaderDirectory)\0Harmony.dll</HintPath><Private>false</Private></Reference>
@@ -20,4 +20,11 @@
     <Reference Include="UnityEngine"><HintPath>$(FrameworkReferenceDirectory)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
   <ItemGroup><EmbeddedResource Include="FontAssets/*"><LogicalName>Fusion.UnityEmbedded.FontAssets.%(Filename)%(Extension)</LogicalName></EmbeddedResource></ItemGroup>
+  <Target Name="VerifyFontAssets" BeforeTargets="PrepareResources">
+    <PropertyGroup>
+      <FontVerificationShell Condition="'$(OS)' == 'Windows_NT'">powershell.exe</FontVerificationShell>
+      <FontVerificationShell Condition="'$(FontVerificationShell)' == ''">pwsh</FontVerificationShell>
+    </PropertyGroup>
+    <Exec Command="$(FontVerificationShell) -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)VerifyFontAssets.ps1&quot;" />
+  </Target>
 </Project>

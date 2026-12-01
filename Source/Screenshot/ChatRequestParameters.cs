@@ -33,6 +33,18 @@ internal static class ChatRequestParameters
     private static bool IsReasoningModel(string model)=>model.StartsWith("gpt-5",StringComparison.OrdinalIgnoreCase)||model.StartsWith("gpt-6",StringComparison.OrdinalIgnoreCase)||
         new[]{"o1","o3","o4"}.Any(name=>IsModel(model,name));
 
+    internal static string ChatOutputLimitField(ApiSettings settings) =>
+        Uri.TryCreate(settings.ApiUrl, UriKind.Absolute, out var url) &&
+        url.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase) &&
+        IsReasoningModel(settings.Model.Trim()) ? "max_completion_tokens" : "max_tokens";
+
+    internal static string? DefaultOpenAiEffort(string model)
+    {
+        if (IsModel(model,"gpt-6-luna") || IsModel(model,"gpt-6-sol")) return "none";
+        if (IsModel(model,"gpt-6-astra") || IsModel(model,"gpt-6.1-sol")) return "low";
+        return null;
+    }
+
     internal static JsonObject Patch(ApiSettings settings)
     {
         var custom=Parse(settings.AdvancedApiParameters);
@@ -43,8 +55,7 @@ internal static class ChatRequestParameters
         if(openai)
         {
             var model=settings.Model.Trim();
-            if(IsModel(model,"gpt-6-luna")||IsModel(model,"gpt-6-sol"))result["reasoning_effort"]="none";
-            else if(IsModel(model,"gpt-6-astra")||IsModel(model,"gpt-6.1-sol"))result["reasoning_effort"]="low";
+            if (DefaultOpenAiEffort(model) is {} defaultEffort) result["reasoning_effort"]=defaultEffort;
             string? effort=custom.ContainsKey("reasoning_effort")?custom["reasoning_effort"]?.ToString():result["reasoning_effort"]?.ToString();
             // Reasoning models reject sampling controls except in none mode.
             if(IsReasoningModel(model)&&effort!="none")result["temperature"]=null;
@@ -60,11 +71,8 @@ internal static class ChatRequestParameters
     internal static string IdentitySuffix(ApiSettings settings)=>string.IsNullOrWhiteSpace(settings.AdvancedApiParameters)?"":"|api-parameters="+settings.AdvancedApiParameters;
     internal static string PluginParametersBase64(ApiSettings settings,int maximumTokens)
     {
-        var body=new JsonObject{["temperature"]=.2,["max_tokens"]=maximumTokens};
-        if(Uri.TryCreate(settings.ApiUrl,UriKind.Absolute,out var url)&&url.Host.Equals("api.openai.com",StringComparison.OrdinalIgnoreCase)&&IsReasoningModel(settings.Model.Trim()))
-        {
-            body.Remove("max_tokens");body["max_completion_tokens"]=Math.Max(4096,maximumTokens);
-        }
+        string limitField=ChatOutputLimitField(settings);
+        var body=new JsonObject{["temperature"]=.2,[limitField]=limitField=="max_completion_tokens"?Math.Max(4096,maximumTokens):maximumTokens};
         Apply(body,settings);
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(body.ToJsonString()));
     }

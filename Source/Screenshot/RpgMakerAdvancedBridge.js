@@ -1,11 +1,11 @@
 /* Runtime-only RPG editing. No evaluation of expressions; map files are read, never written. */
-function createFusionRpgAdvanced(g,io) {
+function createFusionRpgAdvanced(g,io,galleryFactory,movementFactory) {
     "use strict";
     function fusionFinite(v){return typeof v==="number"&&isFinite(v);}
     function fusionInteger(v){return fusionFinite(v)&&Math.floor(v)===v;}
     function fusionSafeInteger(v){return fusionInteger(v)&&Math.abs(v)<=9007199254740991;}
 
-    var maps=Object.create(null),options={speed:1,experience:1,move:0,hpMax:false,mpMax:false,tpMax:false,clickTeleport:false,alwaysSpeed:true},hooks=[],restores=[],changedMaps=Object.create(null),loadingMap=0,interpreterRecords=[],nextInterpreter=1;
+    var maps=Object.create(null),options={speed:1,experience:1,hpMax:false,mpMax:false,tpMax:false,clickTeleport:false,alwaysSpeed:true},hooks=[],restores=[],changedMaps=Object.create(null),loadingMap=0,interpreterRecords=[],nextInterpreter=1;
     var mapRevision=0,mapSequence=0,mapSyncCache=null;
     var speed=typeof createFusionRpgSpeed==="function"?createFusionRpgSpeed(g,{leased:false,shouldAccelerate:function(){return options.alwaysSpeed||!!(g.Input&&g.Input.isPressed("ok"));}}):null;
     function fail(t){throw new Error(t);}
@@ -15,6 +15,8 @@ function createFusionRpgAdvanced(g,io) {
     function label(key,name,type,read){return {key:key,name:name,type:type,read:read,write:function(){fail("请使用右侧详情操作。");},canLock:false};}
     function wrap(object,key,replacement){if(!object||typeof object[key]!=="function")return;var old=object[key],next=replacement(old);object[key]=next;hooks.push({object:object,key:key,old:old,next:next});}
     var editingInstalled=false;
+    var gallery=(galleryFactory||createFusionRpgGallery)(g);
+    var movement=(movementFactory||createFusionRpgPlayerMovement)(g);
     function installSpeed(){
         if(!speed)fail("当前游戏尚未提供场景逻辑变速。");
         var result=speed.command({op:"speedEnable"});if(result.error)fail(result.error);
@@ -25,7 +27,6 @@ function createFusionRpgAdvanced(g,io) {
         if(enableSpeed)try{installSpeed();}catch(_){}if(editingInstalled)return;editingInstalled=true;
         ["setup","refresh","changeTileset"].forEach(function(key){wrap(g.Game_Map&&g.Game_Map.prototype,key,function(old){return function(){var result=old.apply(this,arguments);mapRevision++;return result;};});});
         wrap(g.Game_Actor&&g.Game_Actor.prototype,"gainExp",function(old){return function(exp){return options.experience===1?old.apply(this,arguments):old.call(this,Math.round(exp*options.experience));};});
-        wrap(g.Game_Player&&g.Game_Player.prototype,"realMoveSpeed",function(old){return function(){var value=old.apply(this,arguments);return options.move===0?value:Math.max(1,Math.min(8,value+options.move));};});
         wrap(g.Scene_Map&&g.Scene_Map.prototype,"processMapTouch",function(old){return function(){
             if(options.clickTeleport&&g.TouchInput.isTriggered()&&!g.$gameMap.isEventRunning()&&!g.$gamePlayer.isTransferring()){
                 var x=g.$gameMap.canvasToMapX(g.TouchInput.x),y=g.$gameMap.canvasToMapY(g.TouchInput.y);
@@ -124,9 +125,13 @@ function createFusionRpgAdvanced(g,io) {
         var p=key.split(":"),id=Number(p[1]),f=p[2],actor;
         if(p[0]==="option"){
             var name=p[1];
+            if(name==="move")return movement.descriptor();
+            if(name==="gallery"&&gallery.supported()){
+                return bool(key,"本次开启 CG / 回想画廊",gallery.enabled,gallery.setEnabled,false);
+            }
             if(Object.prototype.hasOwnProperty.call(options,name)){
-                var names={speed:"游戏速度 / Game speed",experience:"经验倍率 / Experience",move:"移动速度加值 / Movement",hpMax:"生命保持最大 / Max HP",mpMax:"魔力保持最大 / Max MP",tpMax:"技能点保持最大 / Max TP",clickTeleport:"点击地图传送 / Click teleport",alwaysSpeed:"持续加速 / Always accelerate (关闭时按住确认键)"};
-                return typeof options[name]==="boolean"?bool(key,names[name],function(){return options[name];},function(v){options[name]=v;},false):num(key,names[name],function(){return options[name];},function(v){if(name==="speed"){integer(v,1,100);if(v===1&&(!speed||!speed.status().enabled)){options.speed=1;return;}if(!speed)fail("当前游戏尚未提供场景逻辑变速。");var result=speed.command({op:"gameSpeed",rate:v});if(result.error)fail(result.error);}options[name]=v;},name==="move"?-2:1,name==="experience"||name==="speed"?100:4,false);
+                var names={speed:"游戏速度 / Game speed",experience:"经验倍率 / Experience",hpMax:"生命保持最大 / Max HP",mpMax:"魔力保持最大 / Max MP",tpMax:"技能点保持最大 / Max TP",clickTeleport:"点击地图传送 / Click teleport",alwaysSpeed:"持续加速 / Always accelerate (关闭时按住确认键)"};
+                return typeof options[name]==="boolean"?bool(key,names[name],function(){return options[name];},function(v){options[name]=v;},false):num(key,names[name],function(){return options[name];},function(v){if(name==="speed"){integer(v,1,100);if(v===1&&(!speed||!speed.status().enabled)){options.speed=1;return;}if(!speed)fail("当前游戏尚未提供场景逻辑变速。");var result=speed.command({op:"gameSpeed",rate:v});if(result.error)fail(result.error);}options[name]=v;},1,name==="experience"||name==="speed"?100:4,false);
             }
             if(name==="through")return bool(key,"穿墙 / Walk through",function(){return g.$gamePlayer.isThrough();},function(v){remember(key,function(){return g.$gamePlayer.isThrough();},function(x){g.$gamePlayer.setThrough(x);},v);},false);
             if(["encounter","menu","save"].indexOf(name)>=0){var cap=name[0].toUpperCase()+name.slice(1);return bool(key,{encounter:"随机遇敌 / Encounters",menu:"游戏菜单 / Menu",save:"游戏存档 / Saving"}[name],function(){return g.$gameSystem["is"+cap+"Enabled"]();},function(v){remember(key,function(){return g.$gameSystem["is"+cap+"Enabled"]();},function(x){g.$gameSystem[(x?"enable":"disable")+cap]();},v);},false);}
@@ -153,7 +158,8 @@ function createFusionRpgAdvanced(g,io) {
         return null;
     }
     function keys(scope,q){
-        if(scope==="common")return ["gold"].concat(["through","encounter","menu","save","clickTeleport","hpMax","mpMax","tpMax","speed","move","experience","alwaysSpeed"].map(function(k){return "option:"+k;}));
+        if(scope==="movement")return movement.supported()?["option:move"]:[];
+        if(scope==="common")return ["gold","option:move"].concat(gallery.supported()?["option:gallery"]:[]).concat(["through","encounter","menu","save","clickTeleport","hpMax","mpMax","tpMax","speed","experience","alwaysSpeed"].map(function(k){return "option:"+k;}));
         if(scope==="characters")return (g.$dataActors||[]).filter(Boolean).map(function(a){return "actor:"+a.id;});
         if(scope==="mapEvents")return (mapData(q.mapId||current()).events||[]).filter(Boolean).map(function(e){return "event:"+(q.mapId||current())+":"+e.id;});
         if(scope==="interpreters")return runningInterpreters().map(function(r){return "interpreter:"+r.id;});
@@ -253,12 +259,14 @@ function createFusionRpgAdvanced(g,io) {
         if(speed)speed.tick();
         if(!g.$gameParty)return;g.$gameParty.members().forEach(function(a){if(options.hpMax&&a.hp!==a.mhp)a.setHp(a.mhp);if(options.mpMax&&a.mp!==a.mmp)a.setMp(a.mmp);if(options.tpMax&&a.tp!==a.maxTp())a.setTp(a.maxTp());});
     }
-    function disable(restore){
+    function disable(restore,keepGallery){
         if(restore!==false)restores.forEach(function(r){try{if(r.read()===r.last)r.write(r.old);}catch(_){}});restores=[];
         if(speed)speed.command({op:"speedDisable"});
         hooks.forEach(function(h){if(h.object[h.key]===h.next)h.object[h.key]=h.old;});hooks=[];editingInstalled=false;
-        options={speed:1,experience:1,move:0,hpMax:false,mpMax:false,tpMax:false,clickTeleport:false,alwaysSpeed:true};maps=Object.create(null);changedMaps=Object.create(null);interpreterRecords=[];mapSyncCache=null;
+        if(!keepGallery)gallery.reset();
+        movement.reset();
+        options={speed:1,experience:1,hpMax:false,mpMax:false,tpMax:false,clickTeleport:false,alwaysSpeed:true};maps=Object.create(null);changedMaps=Object.create(null);interpreterRecords=[];mapSyncCache=null;
     }
-    return {descriptor:descriptor,keys:keys,command:command,tick:tick,disable:disable,enable:function(){install(true);},enableSpeed:installSpeed,speedStatus:function(){return speed?speed.command({op:"speedStatus"}):{supported:false,enabled:false,speed:1,minimum:1,maximum:100,integerOnly:true,fallbackSafe:false};}};
+    return {gallery:gallery,descriptor:descriptor,keys:keys,command:command,tick:tick,disable:disable,enable:function(){install(true);},enableSpeed:installSpeed,speedStatus:function(){return speed?speed.command({op:"speedStatus"}):{supported:false,enabled:false,speed:1,minimum:1,maximum:100,integerOnly:true,fallbackSafe:false};}};
 }
-if(typeof window==="undefined"&&typeof module!=="undefined")module.exports=createFusionRpgAdvanced;
+if(typeof window==="undefined"&&typeof module!=="undefined")module.exports=function(g,io){return createFusionRpgAdvanced(g,io,require("./RpgMakerGallery.js"),require("./RpgMakerPlayerMovement.js"));};

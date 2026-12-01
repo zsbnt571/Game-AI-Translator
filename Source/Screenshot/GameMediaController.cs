@@ -17,7 +17,14 @@ internal sealed class GameMediaController : IDisposable
     private readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(500)};
     private GlobalHotKeyHost? screenshotKey,recordKey;
     private GameMediaRecording? recording;
-    private bool disposed,exiting;
+    private bool disposed,exiting,keysSuspended;
+    internal void SuspendKeys(bool value){keysSuspended=value;if(value){screenshotKey?.Unregister();recordKey?.Unregister();}else Apply(Preferences);}
+    internal Action<bool>? SuspendScreenshotTranslationKeys {get;init;}
+    internal void CaptureShortcut(bool active)
+    {
+        SuspendKeys(active);
+        SuspendScreenshotTranslationKeys?.Invoke(active);
+    }
     internal bool Busy{get;private set;}
     internal bool Recording=>recording is not null;
     internal long GalleryRevision{get;private set;}
@@ -50,6 +57,7 @@ internal sealed class GameMediaController : IDisposable
     {
         // Capture the foreground handle when the key fires, before any UI or
         // asynchronous work can change focus.
+        if(keysSuspended)return;
         var foreground=GetForegroundWindow();
         dispatcher.BeginInvoke(new Action(async()=>await Run(async()=>
         {
@@ -105,7 +113,7 @@ internal sealed class GameMediaController : IDisposable
     {
         var found=await Task.Run(()=>GameLibraryWindowIdentity.Find(RecentGameStore.Normalize(game.ExePath)));
         if(found.Target is null)throw new IOException(found.Message);
-        var frame=await GameWindowCover.CaptureOcrFrameAsync(found.Target,CancellationToken.None);
+        var frame=await GameWindowCover.CaptureMediaFrameAsync(found.Target,CancellationToken.None);
         if(frame.Image is null)throw new IOException(frame.Message);
         return(frame.Image,found.Target);
     }
@@ -154,14 +162,18 @@ public sealed partial class MainForm
             foreach(var action in new[]{InputActionId.StartCapture,InputActionId.CancelCapture,InputActionId.ToggleResults})
                 if(!NativeBinding(action).IsEmpty&&(NativeBinding(action)==value.Screenshot||NativeBinding(action)==value.Recording))return "与截图翻译快捷键重复，请换一个组合。";
             return null;
-        });
+        }) { SuspendScreenshotTranslationKeys = active =>
+        {
+            if(active)_inputRuntime.Disable();
+            else ApplyHotKey(false);
+        }};
         controller.Changed+=()=>NativeShortcutsChanged?.Invoke();return controller;
     }
     GameMediaPreferences IDesktopSettingsHost.NativeMediaPreferences=>MediaController.Preferences;
     string IDesktopSettingsHost.NativeMediaShortcutStatus=>MediaController.ShortcutStatus;
     void IDesktopSettingsHost.NativeConfigureMediaKeys()
     {
-        using var dialog=new NativeGameMediaSettingsDialog(MediaController.Preferences,MediaController.SavePreferences);dialog.ShowDialog(this);
+        using var dialog=new NativeGameMediaSettingsDialog(MediaController.Preferences,MediaController.SavePreferences,MediaController.CaptureShortcut);dialog.ShowDialog(this);
     }
     private async Task FinishMediaBeforeExitAsync()
     {

@@ -5,6 +5,7 @@ init 999 python hide:
         if not os.environ.get('FUSION_RENPY_PIPE') or not os.environ.get('FUSION_RENPY_SECRET'):
             return
         import renpy, threading, collections, weakref, json, ast, re, struct, time, hashlib
+        # FUSION_RENPY_DATA_CANDIDATES
         try:
             import builtins as native_builtins
         except ImportError:
@@ -25,6 +26,9 @@ init 999 python hide:
         except NameError:
             string_type = str
         startup_translation = os.environ.get('FUSION_RENPY_TRANSLATION_START', '1') != '0'
+        environment_path = getattr(renpy, '_fusion_environment_path', os.environ.get)
+        reported_path = getattr(renpy, '_fusion_reported_path', lambda path: path)
+        percent_token = re.compile(r'%%|%[A-Za-z_][A-Za-z_0-9]*%|%[sdif](?![A-Za-z_])|%\([A-Za-z_][A-Za-z_0-9]*\)[#0 +\-]*[0-9]*(?:\.[0-9]*)?[hlL]?[diouxXeEfFgGcrsa]')
 
         class Bridge(native_builtins.object):
             @staticmethod
@@ -47,6 +51,8 @@ init 999 python hide:
                 self.ready = threading.Event()
                 self.cache = {}
                 self.startup_exact = {}
+                self.speaker_roles = {}
+                self.speaker_widgets = weakref.WeakKeyDictionary()
                 self.staged_cache = {}
                 self.preparing = False
                 self.startup_loaded = False
@@ -62,10 +68,12 @@ init 999 python hide:
                 self.scopes = weakref.WeakKeyDictionary()
                 self.pretranslated = weakref.WeakKeyDictionary()
                 self.patterns = {}
+                self.forms = RenpyDisplayForms()
                 self.resolved = collections.OrderedDict()
                 self.original_set_text = renpy.text.text.Text.set_text
                 self.original_tokenize = renpy.text.text.Text.tokenize
-                self.inline_fragments = set()
+                self.decorated_dialogue = weakref.WeakKeyDictionary()
+                self.contextual_outputs = set()
                 self.cursor_next = 0
                 self.cursor_state = None
                 self.cursor_repairs = 0
@@ -102,23 +110,23 @@ init 999 python hide:
                 self.glyph_fallback = os.environ.get('FUSION_RENPY_GLYPH_FALLBACK','1') != '0'
                 # Explicit per-game selection only. Empty means the existing
                 # original-font/missing-glyph behavior, including style metrics.
-                self.custom_font = os.environ.get('FUSION_GAME_FONT_PATH', '').replace('\\', '/')
+                self.custom_font = environment_path('FUSION_GAME_FONT_PATH', '').replace('\\', '/')
                 self.independent_font = os.environ.get('FUSION_GAME_FONT_INDEPENDENT', '') == '1'
                 if not self.custom_font or not os.path.isfile(self.custom_font):
                     self.custom_font = None
                 self.font_maps = {}
+                self.font_retry_at = {}
                 self.glyph_maps = {}
                 self.font_pending = None
                 self.font_connection = 0
                 self.font_peer_check = None
-                self.font_request_seconds = 5.0
                 self.load_startup_cache()
 
             def load_startup_cache(self):
                 # The host publishes only this session's exact, language-filtered
                 # translations before launch. No network or desktop wait occurs
                 # in Ren'Py's init/render thread, and no entry enters save data.
-                path = os.environ.get('FUSION_RENPY_STARTUP_FILE')
+                path = environment_path('FUSION_RENPY_STARTUP_FILE')
                 if not startup_translation or not path:
                     return
                 try:
@@ -143,9 +151,12 @@ init 999 python hide:
                         source, text = item.get('source'), item.get('text')
                         if self.valid(source) and self.valid_pair(source, text):
                             accepted[source] = text
+                    roles = data.get('speakerRoles')
+                    if isinstance(roles, dict) and len(roles) <= 5000:
+                        self.speaker_roles = dict((s,t) for s,t in roles.items() if self.valid(s) and self.valid_pair(s,t))
                     self.startup_exact = accepted
-                    # Templates are registered only by normal validated Apply.
-                    # Startup entries match the complete original text exactly.
+                    for source in accepted:
+                        self.forms.register(source)
                     self.startup_loaded = True
                 except (IOError, OSError, ValueError, TypeError, LookupError):
                     # A missing/corrupt snapshot keeps the game's original text.
@@ -160,6 +171,12 @@ init 999 python hide:
                 codes, i = [], 0
                 while i < len(text):
                     opening = text[i]
+                    if opening == '%':
+                        token = percent_token.match(text, i)
+                        if token is not None:
+                            codes.append(token.group())
+                            i = token.end()
+                            continue
                     if opening not in '[{':
                         i += 1
                         continue
@@ -192,20 +209,100 @@ init 999 python hide:
                     i = end
                 return codes
 
+            def display_argument(self, code):
+                head = re.match(r"""^\[([A-Za-z_]\w*)[ \t]*\([ \t]*(['"])((?:(?!\2)[^\[\]{}\\%\r\n])+)\2""", code)
+                if not head: return None
+                i = head.end()
+                while i < len(code) and code[i] in ' \t': i += 1
+                if i >= len(code) or code[i] not in ',)': return None
+                closes, quote = [')'], None
+                while i < len(code):
+                    c = code[i]
+                    if c in '\n\r': return None
+                    if quote:
+                        if c == '\\': i += 1
+                        elif c == quote: quote = None
+                    elif c in ('"', "'"): quote = c
+                    elif c in '([{':
+                        if len(closes) >= 64: return None
+                        closes.append({'(':')', '[':']', '{':'}'}[c])
+                    elif c in ')]}':
+                        if closes.pop() != c: return None
+                        if not closes: return head if i == len(code)-2 and code[-1] == ']' else None
+                    elif c == '#': return None
+                    i += 1
+                return None
+
             def valid_pair(self, source, text):
                 if not isinstance(text, string_type) or not text.strip() or len(text) > 12000 or '\x00' in text or u'⟦RPG' in text:
                     return False
                 a, b = self.text_codes(source), self.text_codes(text)
+                # Only literal arguments of this game's proven display decorators can change.
+                # The grammar keeps names, quotes and parentheses fixed and rejects escapes,
+                # extra syntax, nested interpolation and text tags in translated arguments.
+                known = getattr(self, 'text_decorators', set())
+                def signature(code):
+                    match = self.display_argument(code)
+                    if match and match.group(1) in known:
+                        return code[:match.start(3)] + u'\x01' + code[match.end(3):]
+                    return code
+                a, b = list(map(signature,a)), list(map(signature,b))
                 if sorted(a) != sorted(b): return False
                 def control(code):
-                    return not (code.startswith('[') and not code.startswith('[['))
+                    return not ((code.startswith('[') and not code.startswith('[[')) or code.startswith('%('))
                 return list(filter(control, a)) == list(filter(control, b))
+
+            def contextual_say(self, original):
+                # Resolve the authored line before Ren'Py expands a display function.
+                # Only permit proven decorators with an unchanged call signature.
+                # All other syntax stays on the existing post-render path.
+                if not self.enabled or not self.valid(original) or '[' not in original:
+                    return original
+                fields = self.text_codes(original)
+                if not fields or not any(self.display_argument(field) for field in fields):
+                    return original
+                if original in self.contextual_outputs:
+                    return original
+                if not self.decorators_ready:
+                    script = renpy.game.script
+                    nodes = getattr(script, 'all_stmts', None) or list(script.namemap.values())
+                    for unused in self.collect_text_decorators(nodes):
+                        pass
+                with self.lock:
+                    value = self.startup_exact.get(original) or self.cache.get(original)
+                    if value is None:
+                        if len(self.pending) < 512: self.pending[original] = True
+                        return original
+                    if not self.valid_pair(original, value):
+                        return original
+                    # Opaque fields and author markup have already passed valid_pair.
+                    # Reject any new malformed interpolation outside those matched fields.
+                    plain = value
+                    for field in self.text_codes(value):
+                        plain = plain.replace(field, '', 1)
+                    if any(c in plain for c in '[]{}'):
+                        return original
+                    if len(self.contextual_outputs) >= 8192:
+                        self.contextual_outputs.clear()
+                    self.contextual_outputs.add(value)
+                    return value
 
             def fragments(self, text):
                 try:
                     return [v for k, v in renpy.text.text.textsupport.tokenize(text) if k == renpy.text.text.TEXT]
                 except Exception:
                     return [text]
+
+            def node_data_rows(self, node, filename):
+                kind = node.__class__.__name__
+                if kind not in ('Define', 'Default', 'Python', 'EarlyPython'): return []
+                normalized = '/' + filename.lower().strip('/')
+                if '/renpy/common/' in normalized or normalized.rsplit('/', 1)[-1].startswith(('zz_fusion_', 'zz-fusion-')): return []
+                source = getattr(getattr(node, 'code', None), 'source', None)
+                if not isinstance(source, string_type): return []
+                if RenpyDataCandidates.key_binding(getattr(node, 'varname', None)): return []
+                statement = kind in ('Python', 'EarlyPython')
+                return RenpyDataCandidates.extract(source, 'exec' if statement else 'eval', getattr(self, 'catalog_flags', None))
 
             def node_texts(self, node):
                 if id(node) in self.nonoriginal_nodes:
@@ -227,7 +324,12 @@ init 999 python hide:
                     parsed = getattr(node, 'parsed', None)
                     if parsed and parsed[0] in (('show', 'screen'), ('call', 'screen')) and isinstance(parsed[1], dict):
                         args = parsed[1].get('arguments')
-                        return [text for key, expr in getattr(args, 'arguments', ()) for text in self.expression_texts(expr)]
+                        texts = []
+                        for key, expr in getattr(args, 'arguments', ()):
+                            texts.extend(self.expression_texts(expr))
+                            if not RenpyDataCandidates.key_arg(key):
+                                texts.extend(text for _, text in RenpyDataCandidates.extract(expr, 'eval', getattr(self, 'catalog_flags', None)))
+                        return texts
                 return []
 
             def inline_literals(self, text):
@@ -379,6 +481,9 @@ init 999 python hide:
                         known.update(additions)
                         yield None
                 self.text_decorators = known
+                self.decorators_ready = True
+                if known:
+                    self.load_startup_cache()
 
             def walk_story(self, roots, limit):
                 # Inspect graph links only: never evaluate conditions, calls or Python.
@@ -545,8 +650,21 @@ init 999 python hide:
                             for text in self.expression_texts(expression):
                                 text = self.selected_string(text)
                                 yield (text, True) if marked else text
-                    for key, expression in getattr(getattr(node, 'arguments', None), 'arguments', ()):
+                    extra = []
+                    args = getattr(node, 'args', None) or getattr(node, 'arguments', None)
+                    for key, expression in getattr(args, 'arguments', ()):
+                        if not RenpyDataCandidates.key_arg(key):
+                            extra.append(expression)
                         for text in self.expression_texts(expression): yield (text, False) if marked else text
+                    if node.__class__.__name__ == 'SLIf':
+                        for test, block in getattr(node, 'entries', ()):
+                            RenpyDataCandidates.condition_inputs(test, getattr(self, 'catalog_flags', None))
+                    if node.__class__.__name__ == 'SLFor': extra.append(getattr(node, 'expression', None))
+                    if displayable is not None and displayable in text_types: extra.extend(getattr(node, 'positional', ())[:1])
+                    extra.extend(expr for key, expr in getattr(node, 'keyword', ()) if key in ('action','tooltip','alt'))
+                    for expr in extra:
+                        for offset, text in RenpyDataCandidates.extract(expr, 'eval', getattr(self, 'catalog_flags', None)):
+                            yield (text, True) if marked else text
                     for text in self.python_texts(getattr(node, 'code', None)): yield (text, False) if marked else text
                     todo.extend(getattr(node, 'children', ()) or ())
                     for entry in getattr(node, 'entries', ()):
@@ -616,11 +734,19 @@ init 999 python hide:
                         'key': 'character:' + binding, 'context': 'character-display-name'}
 
             def collect_catalog(self):
+                self.forms = RenpyDisplayForms()
+                for source in self.cache: self.forms.register(source)
+                for source in self.startup_exact: self.forms.register(source)
+                self.catalog_script_stamp = self.script_catalog_stamp()
+                self.catalog_check_at = time.time() + 0.5
                 self.catalog = []
                 self.catalog_set = set()
                 self.catalog_active_sources = set()
                 self.catalog_name_origins = {}
+                self.catalog_data_origins = {}
+                self.catalog_flags = set()
                 self.text_decorators = set()
+                self.decorators_ready = False
                 self.character_constructor_trusted = False
                 self.catalog_skipped = 0
                 self.language_excluded = set()
@@ -638,6 +764,32 @@ init 999 python hide:
                 self.character_binding_generation = getattr(self, 'character_binding_generation', 0) + 1
                 self.dialogue_roles_ready = False
                 self.catalog_iter = self.catalog_steps() if self.catalog_requested else None
+
+            def script_catalog_stamp(self):
+                # O(1) on the engine thread. No polling walk of the full AST.
+                # load_module/new chapters may replace or grow these collections.
+                script = renpy.game.script
+                statements = getattr(script, 'all_stmts', None)
+                names = getattr(script, 'namemap', None)
+                translator = getattr(script, 'translator', None)
+                languages = getattr(translator, 'language_translates', None)
+                return (id(script), id(statements), len(statements or ()),
+                    id(names), len(names or ()), id(languages), len(languages or ()))
+
+            def refresh_loaded_catalog(self):
+                if not self.catalog_requested or not (self.enabled or self.preparing): return
+                now = time.time()
+                if now < getattr(self, 'catalog_check_at', 0): return
+                self.catalog_check_at = now + 0.5
+                stamp = self.script_catalog_stamp()
+                if stamp == getattr(self, 'catalog_script_stamp', None): return
+                with self.lock:
+                    self.collect_catalog()
+                    # Existing transport epoch invalidates old page offsets and
+                    # pending source bindings; translation cache itself survives.
+                    self.epoch += 1
+                    self.ahead = []
+                    self.last_current = None
 
             def catalog_issue(self, stage, node, error):
                 # A malformed/custom node must not silently end the directory.
@@ -847,7 +999,9 @@ init 999 python hide:
                     elif self.valid(re.sub(r'\[[^\]]*\]|\{[^}]*\}', '', text)):
                         if active_source: self.catalog_active_sources.add(text)
                         if text not in self.catalog_set:
+                            self.resolved.pop(text, None)
                             self.catalog_set.add(text)
+                            self.forms.register(text)
                             self.catalog.append(text)
                 script = renpy.game.script
                 nodes = list(getattr(script, 'all_stmts', None) or script.namemap.values())
@@ -923,12 +1077,25 @@ init 999 python hide:
                     yield None
                 if todo: self.catalog_issue('translation-limit', None, RuntimeError('translation traversal limit'))
                 self.catalog_marked = True
-                for step in self.collect_text_decorators(nodes): yield None
+                if not self.decorators_ready:
+                    for step in self.collect_text_decorators(nodes): yield None
                 # The opening graph goes first. The remaining loaded scripts include
                 # unvisited branches and compiled/archive scripts, without playing them.
                 import itertools
                 seen = set()
-                extras = []
+                extras, data_candidates = [], []
+                self.catalog_flags = set()
+                images = set()
+                for entry in nodes:
+                    if type(entry).__name__ in ('If','SLIf'):
+                        for test, block in getattr(entry, 'entries', ()):
+                            RenpyDataCandidates.condition_inputs(test, self.catalog_flags)
+                    if type(entry).__name__ in ('Define', 'Default') and getattr(entry, 'varname', None):
+                        self.catalog_flags.add(entry.varname)
+                    if type(entry).__name__ == 'Image':
+                        name = getattr(entry, 'imgname', None)
+                        if isinstance(name, (tuple, list)) and all(isinstance(part, string_type) for part in name):
+                            images.add(' '.join(name))
                 for node in itertools.chain(self.walk_story([script.namemap.get('start')], 3000), nodes):
                     if id(node) in seen or id(node) in self.nonoriginal_nodes: continue
                     seen.add(id(node))
@@ -949,10 +1116,21 @@ init 999 python hide:
                     for text in self.catalog_node_texts(node):
                         if not isinstance(text, string_type): continue
                         add(text, active_source)
-                        active_fragments = set(self.active_inline_literals(text)) if active_source else set()
-                        for fragment in self.inline_literals(text): add(fragment, fragment in active_fragments)
+                        yield None
+                    data_file = filename.split('/game/', 1)[-1]
+                    if data_file.startswith('game/'): data_file = data_file[5:]
+                    if len(data_file) > 512 or ':' in data_file or any(part in ('', '.', '..') for part in data_file.split('/')): data_file = ''
+                    for offset, text in self.node_data_rows(node, filename):
+                        if text not in images:
+                            data_candidates.append((text, data_file, max(1, getattr(node, 'linenumber', 1) or 1) + offset - 1))
                         yield None
                     extras.append(node)
+                    yield None
+                for text, filename, line in data_candidates:
+                    if not RenpyDataCandidates.is_known_test(text, self.catalog_flags):
+                        add(text, True)
+                        if text in self.catalog_set:
+                            self.catalog_data_origins.setdefault(text, [filename, line])
                     yield None
                 if getattr(self, 'dialogue_roles_requested', False) or getattr(self, 'character_bindings_requested', False):
                     for step in self.collect_dialogue_speakers(nodes): yield None
@@ -1009,6 +1187,7 @@ init 999 python hide:
             def register_template(self, source):
                 # Character dialogue may interpolate before constructing Text. Match
                 # the already-rendered values; never evaluate game expressions again.
+                self.forms.register(source)
                 if '[' not in source: return
                 literals, fields, literal = [], [], ''
                 i = 0
@@ -1048,12 +1227,20 @@ init 999 python hide:
 
             def resolve(self, value, keys):
                 if not self.enabled or not isinstance(value, string_type): return value
-                if value in self.cache: return self.cache[value]
-                if value in self.startup_exact: return self.startup_exact[value]
+                if value in self.catalog_set and (value in self.cache or value in self.startup_exact):
+                    return self.cache.get(value, self.startup_exact.get(value))
                 if value in self.resolved:
                     source, result = self.resolved[value]
                     keys.add(source)
                     return result
+                whole = self.forms.lookup(value, lambda s: self.cache.get(s, self.startup_exact.get(s)))
+                if whole:
+                    keys.add(whole[0])
+                    if len(self.resolved) >= 2048: self.resolved.popitem(last=False)
+                    self.resolved[value] = whole[:2]
+                    return whole[1]
+                if value in self.cache: return self.cache[value]
+                if value in self.startup_exact: return self.startup_exact[value]
                 found = None
                 best = -1
                 ambiguous = False
@@ -1067,9 +1254,26 @@ init 999 python hide:
                         # are never mistaken for another interpolation expression.
                         names = list(collections.OrderedDict.fromkeys(fields))
                         substitutions = dict((field, match.group('f%d' % fields.index(field))) for field in names)
-                        for field, value_part in substitutions.items():
-                            if '{' in value_part and '(' in field and len(self.inline_fragments) < 4096:
-                                self.inline_fragments.update(self.fragments(value_part))
+                        # Captures have already run in Ren'Py. Keep their exact styling and
+                        # replace only the displayed text, without evaluating a second expression.
+                        originals = {}
+                        for field in fields:
+                            arg = self.display_argument(field)
+                            if arg and arg.group(1) in getattr(self,'text_decorators',set()):
+                                originals.setdefault((field[:arg.start(3)],field[arg.end(3):]), []).append((field,arg.group(3)))
+                        for field in self.text_codes(rendered):
+                            arg = self.display_argument(field)
+                            if not arg: continue
+                            entries = originals.get((field[:arg.start(3)],field[arg.end(3):]), [])
+                            if not entries: continue
+                            original, literal = entries.pop(0)
+                            if field == original: continue
+                            captured = substitutions[original]
+                            substitutions[field] = captured
+                            pieces = re.split(r'(\{[^{}]*\})', captured)
+                            if ''.join(pieces[::2]) == literal and sum(bool(x) for x in pieces[::2]) == 1:
+                                substitutions[field] = ''.join(arg.group(3) if i%2==0 and v else v for i,v in enumerate(pieces))
+                        names = list(substitutions)
                         expression = '|'.join(re.escape(field) for field in sorted(names, key=len, reverse=True))
                         if names: rendered = re.sub(expression, lambda m: substitutions[m.group(0)], rendered)
                         if specificity == best:
@@ -1093,23 +1297,94 @@ init 999 python hide:
                 renpy.display.render.redraw(displayable, 0)
                 return True
 
+            def legacy_say_source(self, displayable):
+                if not self.enabled or not getattr(config, 'old_substitutions', False): return None
+                try:
+                    node = renpy.game.script.namemap.get(getattr(renpy.game.context(), 'current', None))
+                    if not isinstance(node, renpy.ast.Say) or not isinstance(node.what, string_type) or '%(' not in node.what: return None
+                    current = renpy.display.screen.get_widget('say', 'what')
+                except Exception:
+                    # During transitions the old say screen may already be gone.
+                    return None
+                return node.what if current is displayable else None
+
+            def legacy_say_text(self, source, visible, keys):
+                # Bind only the active say statement to the actual text widget.
+                # Capture the game's already formatted fields, without reading
+                # player variables or re-running the game's formatting code.
+                if not source or not isinstance(visible, string_type) or visible == source: return None
+                literals, fields = [], []
+                start = 0
+                for match in percent_token.finditer(source):
+                    if match.group() == '%%': continue
+                    literals.append(source[start:match.start()].replace('%%', '%'))
+                    fields.append(match.group())
+                    start = match.end()
+                literals.append(source[start:].replace('%%', '%'))
+                if not fields or len(fields) > 16 or not visible.startswith(literals[0]) or not visible.endswith(literals[-1]): return None
+                position = len(literals[0])
+                limit = len(visible) - len(literals[-1])
+                values = {}
+                for i, field in enumerate(fields):
+                    end = limit
+                    if i + 1 < len(fields):
+                        separator = literals[i + 1]
+                        if not separator: return None
+                        end = visible.find(separator, position, limit)
+                        if end < 0 or visible.find(separator, end + 1, limit) >= 0: return None
+                    if end < position: return None
+                    part = visible[position:end]
+                    if field in values and values[field] != part: return None
+                    values[field] = part
+                    position = end + len(literals[i + 1])
+                keys.add(source)
+                translated = self.cache.get(source) or self.startup_exact.get(source)
+                if translated is None:
+                    if len(self.pending) < 512: self.pending[source] = True
+                    return visible
+                return percent_token.sub(lambda m: '%' if m.group() == '%%' else values[m.group()], translated)
+
             def tokenize(self, displayable, text):
                 if isinstance(displayable, renpy.display.behavior.Input) or getattr(displayable, 'tokenized', False) or self.layout_only(displayable):
                     return self.original_tokenize(displayable, text)
+                if self.enabled and displayable in self.speaker_widgets and self.speaker_roles:
+                    text = [self.speaker_roles.get(v, v) if isinstance(v, string_type) else v for v in text]
                 self.update_character_runtime()
+                legacy_source = self.legacy_say_source(displayable)
                 keys = set(self.scopes.get(displayable, (None, set()))[1])
                 mapped, prepared = [], set()
+                if self.enabled and len(text) > 1 and all(isinstance(t, string_type) for t in text):
+                    text = [''.join(text)]
                 with self.lock:
                     for value in text:
-                        translated, attributed = self.character_runtime_text(displayable, value, keys)
-                        if not attributed: translated = self.resolve(value, keys)
+                        translated = self.legacy_say_text(legacy_source, value, keys)
+                        attributed = translated is not None
+                        if not attributed:
+                            translated, attributed = self.character_runtime_text(displayable, value, keys)
+                            if not attributed: translated = self.resolve(value, keys)
                         mapped.append(translated)
-                        if isinstance(value, string_type) and (value != translated or attributed):
+                        if not isinstance(value, string_type): continue
+                        if value != translated or attributed:
                             prepared.update(self.fragments(translated))
+                        elif self.enabled and self.valid(value):
+                            # Ren'Py splits formatting, links and their captions only after tokenize.
+                            # Request the complete Text or its proven source template, never its text tokens.
+                            match = self.forms.lookup(value, lambda s: s if s in self.catalog_set else None)
+                            source = match[0] if match else value
+                            keys.add(source)
+                            if source not in self.cache and source not in self.startup_exact and len(self.pending) < 512:
+                                self.pending[source] = True
+                            prepared.update(self.fragments(value))
                     # Decorated values were produced by the game, not evaluated by
                     # Fusion. Translate their visible text before custom tags can
                     # turn animated characters into displayables.
-                    prepared.difference_update(self.inline_fragments)
+                    # A captured field belongs to the complete dialogue. Its individual
+                    # token must never take a different word from the fragment cache.
+                    contextual = self.decorated_dialogue.get(displayable)
+                    if contextual:
+                        for part in mapped:
+                            if isinstance(part, string_type):
+                                prepared.update(self.fragments(part))
                 self.pretranslated[displayable] = prepared
                 self.dependencies[displayable] = keys
                 return self.original_tokenize(displayable, mapped)
@@ -1243,7 +1518,21 @@ init 999 python hide:
                     self.pretranslated.pop(displayable, None)
                     self.dependencies.pop(displayable, None)
                     return self.original_set_text(displayable, text, scope, substitute, update)
+                who = scope.get('who') if isinstance(scope, dict) and 'what' in scope else None
+                if isinstance(who, string_type) and who and scope.get('what') != who and (text == who or text == [who]):
+                    self.speaker_widgets[displayable] = True
+                else:
+                    self.speaker_widgets.pop(displayable, None)
                 text=[self.display_string(value) for value in text] if isinstance(text,list) else self.display_string(text)
+                values = text if isinstance(text, list) else [text]
+                decorated = [v for v in values if self.valid(v) and '[' in v and
+                             any(self.display_argument(c) for c in self.text_codes(v))]
+                if decorated:
+                    self.decorated_dialogue[displayable] = True
+                    converted = [self.contextual_say(v) if v in decorated else v for v in values]
+                    text = converted if isinstance(text, list) else converted[0]
+                else:
+                    self.decorated_dialogue.pop(displayable, None)
                 result = self.original_set_text(displayable, text, scope, substitute, update)
                 if update:
                     original = list(displayable.text)
@@ -1257,10 +1546,20 @@ init 999 python hide:
                     return self.original_tags(tokens) if self.tags_static else self.original_tags(displayable, tokens)
                 keys = set(self.dependencies.get(displayable, self.scopes.get(displayable, (None, set()))[1]))
                 prepared = self.pretranslated.get(displayable, set())
+                contextual = self.decorated_dialogue.get(displayable)
+                if not contextual:
+                    try:
+                        widget = renpy.display.screen.get_widget('say', 'what')
+                        node = renpy.game.script.namemap.get(renpy.game.context().current)
+                        raw = getattr(node, 'what', None)
+                        contextual = displayable is widget and self.valid(raw) and '[' in raw and any(
+                            self.display_argument(c) for c in self.text_codes(raw))
+                    except Exception:
+                        pass
                 output = []
                 with self.lock:
                     for kind, value in tokens:
-                        if kind == renpy.text.text.TEXT and self.valid(value) and value not in prepared:
+                        if not contextual and kind == renpy.text.text.TEXT and self.valid(value) and value not in prepared:
                             keys.add(value)
                             if self.enabled:
                                 original = value
@@ -1275,15 +1574,19 @@ init 999 python hide:
                 # Read only the small Unicode cmap table, including fonts inside
                 # game archives and TTC face indices. No font/style is rewritten.
                 if name in self.font_maps:return self.font_maps[name]
+                retry=getattr(self, 'font_retry_at', {})
+                if retry.get(name,0)>time.time():return None
                 result=None;stream=None
                 try:
                     index=0;filename=name
                     if '@' in filename:
                         face,filename=filename.split('@',1);index=int(face)
-                    try:stream=renpy.loader.load(filename)
-                    except IOError:
-                        if os.path.isabs(filename):stream=open(filename,'rb')
-                        else:raise
+                    if os.path.isabs(filename):
+                        stream=open(filename,'rb')
+                    else:
+                        # Use the same search roots as Ren'Py's own font loader.
+                        try:stream=renpy.loader.load(filename,directory="fonts")
+                        except TypeError:stream=renpy.loader.load(filename)
                     def read_at(offset,length):
                         if offset<0 or length<0 or length>4194304:raise ValueError('font table bounds')
                         stream.seek(offset);value=stream.read(length)
@@ -1321,7 +1624,12 @@ init 999 python hide:
                         try:stream.close()
                         except Exception:pass
                 if len(self.font_maps)>=64:self.font_maps.clear()
-                self.font_maps[name]=result
+                if result is not None:
+                    self.font_maps[name]=result
+                    retry.pop(name,None)
+                else:
+                    if len(retry)>=64:retry.clear()
+                    retry[name]=time.time()+1.0
                 return result
 
             def has_glyph(self, segment, character, fallback=False, font=None):
@@ -1334,7 +1642,9 @@ init 999 python hide:
                 key=(name,ord(character))
                 if key not in self.glyph_maps:
                     if len(self.glyph_maps)>=32768:self.glyph_maps.clear()
-                    self.glyph_maps[key]=self.font_has_glyph(name,character)
+                    present=self.font_has_glyph(name,character)
+                    if present is None:return None
+                    self.glyph_maps[key]=present
                 return self.glyph_maps[key]
 
             def font_has_glyph(self, name, character):
@@ -1471,7 +1781,7 @@ init 999 python hide:
                 self.cursor_state = state
                 self.cursor_history.append(state)
                 self.cursor_history = self.cursor_history[-24:]
-                path = os.environ.get('FUSION_RENPY_CURSOR_LOG')
+                path = environment_path('FUSION_RENPY_CURSOR_LOG')
                 if path:
                     with open(path, 'wb') as stream:
                         stream.write(json.dumps({'current': state, 'recentStates': self.cursor_history}).encode('ascii'))
@@ -1511,6 +1821,7 @@ init 999 python hide:
 
             def periodic(self):
                 self.pump_font_preferences()
+                self.refresh_loaded_catalog()
                 latest_language = getattr(renpy.game.preferences, 'language', None)
                 if latest_language != self.active_text_language:
                     with self.lock:
@@ -1535,7 +1846,6 @@ init 999 python hide:
                         for text in self.catalog_node_texts(node):
                             if self.valid(text):
                                 texts.append(text)
-                                texts.extend(self.inline_literals(text))
                         if len(texts) >= 96: break
                     with self.lock: self.ahead = list(collections.OrderedDict.fromkeys(texts))[:96]
                 with self.lock:
@@ -1564,7 +1874,7 @@ init 999 python hide:
 
             def font_request_current(self, job):
                 if (job['cancelled'] or self.font_pending is not job or not self.connected
-                    or job['connection'] != self.font_connection or time.time() >= job['deadline']):
+                    or job['connection'] != self.font_connection):
                     return False
                 try:
                     return self.font_peer_check is not None and self.font_peer_check()
@@ -1579,7 +1889,7 @@ init 999 python hide:
                     if self.font_pending is not None:
                         raise Exception('A font request is already pending')
                     job = {'request': dict(request), 'connection': self.font_connection,
-                        'deadline': time.time() + self.font_request_seconds, 'done': threading.Event(),
+                        'done': threading.Event(),
                         'cancelled': False, 'processing': False, 'result': None, 'error': None}
                     self.font_pending = job
                 while not job['done'].wait(0.05):
@@ -1606,7 +1916,17 @@ init 999 python hide:
                 face = loader(**dict((name, values[name]) for name in names))
                 if face is None or not callable(getattr(face, 'glyphs', None)):
                     raise Exception('RenPy did not load a usable font face')
-                face.glyphs(u'A\u0410\u4e2d')
+                # Newer text renderers pass the bidi embedding level to the
+                # native face. Probe it the same way this game lays out text.
+                segment = getattr(renpy.text.text, 'TextSegment', None)
+                method = getattr(segment, 'glyphs', None)
+                method = getattr(method, 'im_func', method)
+                layout_code = getattr(method, '__code__', getattr(method, 'func_code', None))
+                sample = u'A\u0410\u4e2d'
+                if layout_code is not None and 'level' in layout_code.co_varnames[:layout_code.co_argcount]:
+                    face.glyphs(sample, 0)
+                else:
+                    face.glyphs(sample)
 
             def pump_font_preferences(self):
                 # Called only by Ren'Py's periodic main-thread callback. Load
@@ -1696,7 +2016,7 @@ init 999 python hide:
                         self.ahead = []
                         self.last_current = None
                         self.refresh_all = True
-                        return {'epoch': self.epoch, 'characterRuntimeContract': 'fusion-character-runtime-1' if self.character_runtime else None}
+                        return {'epoch': self.epoch, 'liveScriptLookahead': True, 'characterRuntimeContract': 'fusion-character-runtime-1' if self.character_runtime else None}
                     if op == 'translationEnable':
                         if not self.catalog_requested:
                             self.catalog_requested = True
@@ -1741,6 +2061,8 @@ init 999 python hide:
                         texts, size = [], 0
                         for text in self.catalog[offset:offset + 512]:
                             cost = len(json.dumps(text, ensure_ascii=True))
+                            if text in self.catalog_data_origins:
+                                cost += len(json.dumps(self.catalog_data_origins[text], ensure_ascii=True)) + 12
                             if texts and size + cost > 42000: break
                             if texts and getattr(self, 'dialogue_roles_requested', False) and self.context_fields([text])['dialogueContexts']:
                                 # A bounded context page must not omit the role
@@ -1755,6 +2077,7 @@ init 999 python hide:
                         response = {'texts': texts, 'next': offset + len(texts), 'total': len(self.catalog), 'scanning': self.catalog_iter is not None, 'skipped': self.catalog_skipped, 'sourceLanguage': self.source_language, 'skippedByLanguage': len(self.language_excluded), 'epoch': self.epoch, 'activeSourceTexts': [text for text in texts if text in self.catalog_active_sources]}
                         response.update({'catalogComplete': self.catalog_finished and self.catalog_error_count == 0,
                             'catalogErrorCount': self.catalog_error_count, 'catalogErrors': list(self.catalog_errors)})
+                        response['dataCandidates'] = [[i] + self.catalog_data_origins[text] for i, text in enumerate(texts) if text in self.catalog_data_origins]
                         response.update({'nameOriginContract': 'fusion-display-names-1', 'nameOriginEngine': 'renpy',
                             'nameOrigins': [self.catalog_name_origins[text] for text in texts if text in self.catalog_name_origins]})
                         response.update(self.context_fields(texts))
@@ -1787,12 +2110,12 @@ init 999 python hide:
                                     # Character may already have substituted its variables
                                     # before Text was created. A new template can therefore
                                     # match visible text whose dependency key is the resolved form.
-                                        if '[' in source: self.refresh_all = True
+                                        if '[' in source or '%' in source or '{' in source or '\n' in source: self.refresh_all = True
                                 accepted_pairs.append((source, text))
                                 count += 1
                         return {'applied': count, 'epoch': self.epoch, 'sourcePairsHash': self.stored_pairs_hash(accepted_pairs)}
                     if op == 'translationState':
-                        return {'enabled': self.enabled, 'entries': len(set(self.cache).union(self.startup_exact)), 'startupExactCache': len(self.startup_exact), 'savedir': config.savedir, 'version': renpy.version_only, 'pending': len(self.pending), 'catalog': len(self.catalog)}
+                        return {'enabled': self.enabled, 'entries': len(set(self.cache).union(self.startup_exact)), 'startupExactCache': len(self.startup_exact), 'savedir': reported_path(config.savedir), 'version': renpy.version_only, 'pending': len(self.pending), 'catalog': len(self.catalog)}
                     raise Exception('Unknown translation request')
 
             def serve(self):
@@ -1801,7 +2124,7 @@ init 999 python hide:
                     self.serve_once(pipe, secret)
                     threading.Event().wait(1.0)
                     try:
-                        path = os.environ.get('FUSION_RENPY_RECONNECT')
+                        path = environment_path('FUSION_RENPY_RECONNECT')
                         if path:
                             with open(path, 'rb') as stream: raw = stream.read(4097)
                             if len(raw) > 4096: continue
@@ -1907,6 +2230,10 @@ init 999 python hide:
         renpy.text.text.TextSegment.subsegment = subsegment
         if config.replace_text is None:
             config.replace_text = lambda text: text
+        earlier_filter = getattr(config, 'say_menu_text_filter', None)
+        def contextual_filter(value):
+            return bridge.contextual_say(earlier_filter(value) if earlier_filter else value)
+        config.say_menu_text_filter = contextual_filter
         config.periodic_callback = bridge.periodic
         # Script ASTs are already loaded at init 999. Seed the first directory
         # page here, before connection, menus or live translation can run. Keep

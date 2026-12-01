@@ -88,13 +88,18 @@ internal static class GodotGameAdapter
     }
     private static GodotOverrideConfiguration.Entry[] OwnedEntries(string exe,Ledger record)
     {
-        var expected=GodotOverrideConfiguration.Entries(InGame(exe,Script),File.Exists(InGame(exe,GameTestCopyEnvironment.Marker)));
+        string script=InGame(exe,Script);
+        bool isolated=File.Exists(InGame(exe,GameTestCopyEnvironment.Marker));
+        var expected=GodotOverrideConfiguration.Entries(script,isolated);
         if(record.ConfigEntries is null)return expected;
-        var regenerated=GodotOverrideConfiguration.Install(record.OriginalConfig??"",expected);
-        if(!regenerated.Entries.SequenceEqual(record.ConfigEntries)
-            ||Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(regenerated.Text)))!=record.ConfigHash)
-            throw new IOException("组件配置记录不完整，已保留游戏文件。");
-        return regenerated.Entries;
+        foreach(bool legacy in new[]{false,true})
+        {
+            var entries=legacy?GodotOverrideConfiguration.Entries(script,isolated,legacyEscaping:true):expected;
+            var regenerated=GodotOverrideConfiguration.Install(record.OriginalConfig??"",entries);
+            if(regenerated.Entries.SequenceEqual(record.ConfigEntries)&&TextHash(regenerated.Text)==record.ConfigHash)
+                return regenerated.Entries;
+        }
+        throw new IOException("组件配置记录不完整，已保留游戏文件。");
     }
     private static void ReplaceConfig(string path,string expected,string replacement,string backup)
     {
@@ -223,7 +228,12 @@ internal sealed class GodotTranslationConnection : IEmbeddedTranslationConnectio
     private Task<JsonElement?> ReadAsync(string name,CancellationToken cancellation)=>GodotFileTransport.ReadJsonAsync(Path.Combine(folder,name),cancellation);
     public async Task<JsonElement> RequestAsync(JsonObject request,CancellationToken cancellation=default)
     {
-        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);timeout.CancelAfter(15000);
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);
+        if(!TranslationFrameCommands.WaitForFrame(request))timeout.CancelAfter(15000);
+        if(request["op"]?.GetValue<string>()=="translationDisable"&&Connected)
+        {
+            await TranslationFrameCommands.PublishRestoreIntentAsync(folder,secret,timeout.Token);
+        }
         await gate.WaitAsync(timeout.Token);
         try
         {

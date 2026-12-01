@@ -92,11 +92,11 @@ internal static class UiLanguage
     {
         internal readonly Lazy<Dictionary<string,string>> Entries=new(()=>ReadCatalog(resource));
         internal Dictionary<string,string> Reverse=>reverse??=UiLanguage.Reverse(Entries.Value);
-        internal Pattern[] Patterns=>patterns??=BuildPatterns(Entries.Value);
-        internal Pattern[] ReversePatterns=>reversePatterns??=BuildPatterns(Reverse);
+        internal TemplateIndex Patterns=>patterns??=new(BuildPatterns(Entries.Value));
+        internal TemplateIndex ReversePatterns=>reversePatterns??=new(BuildPatterns(Reverse));
         internal KeyValuePair<string,string>[] Fragments=>fragments??=BuildFragments(Entries.Value);
         private Dictionary<string,string>? reverse;
-        private Pattern[]? patterns,reversePatterns;
+        private TemplateIndex? patterns,reversePatterns;
         private KeyValuePair<string,string>[]? fragments;
     }
     private static readonly Dictionary<ApplicationLanguage,Catalog> Catalogs=new()
@@ -127,11 +127,11 @@ internal static class UiLanguage
         foreach(var catalog in new[]{CurrentCatalog}.Concat(Catalogs.Values.Where(x=>x.Entries.IsValueCreated)).Distinct())
         {
             if(catalog.Reverse.TryGetValue(source,out var original))return original;
-            foreach(var pattern in catalog.ReversePatterns)
+            foreach(var pattern in catalog.ReversePatterns.Candidates(source))
             {
                 if(!source.StartsWith(pattern.Prefix,StringComparison.Ordinal))continue;
                 var match=pattern.Match(source);if(match is null)continue;
-                return Regex.Replace(pattern.Replacement,@"\{(\d+)\}",m=>match.GetValueOrDefault(m.Groups[1].Value,""));
+                return TemplateSlot.Replace(pattern.Replacement,m=>match.GetValueOrDefault(m.Groups[1].Value,""));
             }
         }
         return source;
@@ -180,10 +180,19 @@ internal static class UiLanguage
             return at==source.Length?values:null;
         }
     }
-    private static IEnumerable<Pattern> Patterns=>CurrentCatalog.Patterns;
-    private static Pattern[] BuildPatterns(Dictionary<string,string> translations)=>translations.Where(x=>Regex.IsMatch(x.Key,@"\{\d+\}")).Select(pair=>
+    private static readonly Regex TemplateSlot = new(@"\{(\d+)(?:,-?\d+)?(?::[^{}]+)?\}", RegexOptions.CultureInvariant);
+    private sealed class TemplateIndex(Pattern[] patterns)
     {
-        var matches=Regex.Matches(pair.Key,@"\{(\d+)\}");int at=0;var literals=new List<string>();var slots=new List<string>();
+        private readonly ILookup<char, Pattern> prefixes = patterns.Where(p => p.Prefix.Length > 0).ToLookup(p => p.Prefix[0]);
+        private readonly Pattern[] withoutPrefix = patterns.Where(p => p.Prefix.Length == 0 && p.Literals.Any(s => s.Length > 0)).ToArray();
+
+        internal IEnumerable<Pattern> Candidates(string text) => text.Length == 0
+            ? withoutPrefix
+            : prefixes[text[0]].Concat(withoutPrefix);
+    }
+    private static Pattern[] BuildPatterns(Dictionary<string,string> translations)=>translations.Where(x=>TemplateSlot.IsMatch(x.Key)).Select(pair=>
+    {
+        var matches=TemplateSlot.Matches(pair.Key);int at=0;var literals=new List<string>();var slots=new List<string>();
         foreach(Match match in matches){literals.Add(pair.Key[at..match.Index]);slots.Add(match.Groups[1].Value);at=match.Index+match.Length;}
         literals.Add(pair.Key[at..]);return new Pattern(literals.ToArray(),slots.ToArray(),pair.Value,pair.Key.Length,pair.Key.Contains('\n'));
     }).OrderByDescending(x=>x.Prefix.Length).ThenByDescending(x=>x.Length).ToArray();
@@ -199,24 +208,31 @@ internal static class UiLanguage
         ?enabled?"开启":"关闭":enabled?"已开启":"已关闭");
     // UI entry accepts the selected language's decimal separator. Persisted
     // numbers and game protocols continue to use invariant representations.
-    internal static System.Globalization.CultureInfo NumericInputCulture=>Current switch
-    {
-        ApplicationLanguage.Russian=>System.Globalization.CultureInfo.GetCultureInfo("ru-RU"),
-        ApplicationLanguage.French=>System.Globalization.CultureInfo.GetCultureInfo("fr-FR"),
-        ApplicationLanguage.German=>System.Globalization.CultureInfo.GetCultureInfo("de-DE"),
-        ApplicationLanguage.Spanish=>System.Globalization.CultureInfo.GetCultureInfo("es-ES"),
-        _=>System.Globalization.CultureInfo.InvariantCulture
-    };
+    internal static System.Globalization.CultureInfo NumericInputCulture => DisplayCulture;
     internal static string Source(Control control)=>Bound.TryGetValue(control,out var binding)?binding.Source:control.Text;
     internal static string Choose(string chinese,string english,string? russian=null)=>IsEnglish?english:
         Current==ApplicationLanguage.Russian&&russian is not null?russian:Text(chinese);
     internal static string FormatTemplate(string template,params object?[] values)=>Format(FormattableStringFactory.Create(template,values));
+    internal static System.Globalization.CultureInfo DisplayCulture => System.Globalization.CultureInfo.GetCultureInfo(Current switch
+    {
+        ApplicationLanguage.SimplifiedChinese => "zh-CN",
+        ApplicationLanguage.TraditionalChinese => "zh-TW",
+        ApplicationLanguage.Japanese => "ja-JP",
+        ApplicationLanguage.Korean => "ko-KR",
+        ApplicationLanguage.Spanish => "es-ES",
+        ApplicationLanguage.French => "fr-FR",
+        ApplicationLanguage.German => "de-DE",
+        ApplicationLanguage.Russian => "ru-RU",
+        _ => "en-US"
+    });
     internal static string Format(FormattableString source)
     {
         // Translate the template, never opaque arguments such as user names,
         // paths or game text. Preserve numeric format specifiers in the output.
         string template = source.Format;
-        if (IsTranslated)
+        if (IsTranslated && TryText(template, out var exact))
+            template = exact;
+        else if (IsTranslated)
         {
             var formats = Regex.Matches(template, @"\{(\d+)(?:,-?\d+)?(?::[^{}]+)?\}")
                 .Cast<Match>().GroupBy(m => m.Groups[1].Value).ToDictionary(g => g.Key, g => g.First().Value);
@@ -229,7 +245,7 @@ internal static class UiLanguage
             if (found)
                 template = Regex.Replace(translated!, @"\{(\d+)\}", m => formats.GetValueOrDefault(m.Groups[1].Value, m.Value));
         }
-        return string.Format(System.Globalization.CultureInfo.CurrentCulture, template, source.GetArguments());
+        return string.Format(DisplayCulture, template, source.GetArguments());
     }
     // Exact lookup for a diagnostic message that may also contain opaque paths.
     // Do not apply fragment or template matching to unknown external text.
@@ -273,11 +289,11 @@ internal static class UiLanguage
         if(origin.Success)return Format($"来源：{Text(origin.Groups[1].Value)} · 接收服务：{Text(origin.Groups[2].Value)}\n协议：OpenAI 兼容格式（实际请求发送至上方接口地址）");
         var usage=Regex.Match(source,@"^配置引用：(.+)。保存会影响这些功能后续使用的方案，不表示任务正在运行。$");
         if(usage.Success)return Format($"配置引用：{string.Join("; ",usage.Groups[1].Value.Split('；').Select(Text))}。保存会影响这些功能后续使用的方案，不表示任务正在运行。");
-        foreach(var pattern in Patterns)
+        foreach(var pattern in CurrentCatalog.Patterns.Candidates(source))
         {
             if(!source.StartsWith(pattern.Prefix,StringComparison.Ordinal))continue;
             var match=pattern.Match(source);if(match is null)continue;
-            return Regex.Replace(pattern.Replacement,@"\{(\d+)\}",m=>match.GetValueOrDefault(m.Groups[1].Value,""));
+            return TemplateSlot.Replace(pattern.Replacement,m=>match.GetValueOrDefault(m.Groups[1].Value,""));
         }
         foreach(var suffix in new[]{" ▾"," ▴","…"})
             if(source.EndsWith(suffix,StringComparison.Ordinal)&&TryText(source[..^suffix.Length],out translated))return translated+suffix;

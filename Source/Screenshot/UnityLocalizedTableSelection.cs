@@ -11,19 +11,27 @@ internal sealed class UnityLocalizedTableSelection
     private readonly string preferredLanguage;
     internal UnityLocalizedTableSelection(SourceLanguageMode source,string preferredLanguage="")
     {mode=source==SourceLanguageMode.Mixed?SourceLanguageMode.Auto:source;this.preferredLanguage=preferredLanguage;}
+    internal List<NativeTableEntry> Entries {get;}=[];
+    internal void AddEntry(string locale,string key,string value)
+    {
+        if(Entries.Count>=200000){countLimit=true;return;}
+        Entries.Add(new(locale,key,value));Journal?.Invoke(new("native-table-entry",[locale,key,value]));
+    }
     private readonly HashSet<string> texts=new(StringComparer.Ordinal);
     private readonly HashSet<UInt128> all=new(),chosen=new();
     private long characters;
     private bool countLimit,selectedLimit;
+    internal HashSet<string> AvailableLanguages {get;}=new(StringComparer.OrdinalIgnoreCase);
     internal string SelectedLanguage {get;private set;}="";
     internal bool LimitReached=>selectedLimit;
     internal bool Seen {get;private set;}
     internal IReadOnlySet<string> Texts=>texts;
     internal Action<string,string?,string>? ObserveOrigin {get;set;}
+    internal Action<UnityScanCheckpoint182.Event>? Journal {get;set;}
     private static int Rank(string locale)=>locale=="en"?0:locale=="ja"?1:2;
     private static bool Better(string candidate,string current)=>current.Length==0||Rank(candidate)<Rank(current)||Rank(candidate)==Rank(current)&&StringComparer.Ordinal.Compare(candidate,current)<0;
     internal void ObserveLocale(string? code)
-    {Seen=true;}
+    {Journal?.Invoke(new("table-locale",[code??""]));Seen=true;}
     private void SelectLocale(string? code)
     {
         Seen=true;
@@ -36,11 +44,13 @@ internal sealed class UnityLocalizedTableSelection
     }
     internal void Add(string? code,string value,string path="")
     {
+        Journal?.Invoke(new("table-value",[code??"",value,path]));
         if(!UnityEmbeddedCatalog.IsDisplayText(value))return;
         SelectLocale(code);
         UInt128 identity=Identity(value);
         if(all.Count<2_000_000)all.Add(identity);else if(!all.Contains(identity))countLimit=true;
         string locale=UnityTextResourceLanguageSelection.DeclaredLocale(code);
+        if(locale is not ("" or "und" or "han" or "und-declared"))AvailableLanguages.Add(locale);
         if(mode!=SourceLanguageMode.Mixed&&(SelectedLanguage.Length==0||locale!=SelectedLanguage))return;
         ObserveOrigin?.Invoke(value,locale,path);
         if(chosen.Count<2_000_000)chosen.Add(identity);else if(!chosen.Contains(identity))countLimit=true;

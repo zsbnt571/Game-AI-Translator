@@ -5,14 +5,26 @@ local folder,secret=os.getenv('FUSION_UNREAL_SESSION'),os.getenv('FUSION_UNREAL_
 if not folder or not secret or #secret~=64 then return end
 local engineVersion=os.getenv('FUSION_UNREAL_ENGINE') or ''
 if not engineVersion:match('^[45]%.%d%d?$') then engineVersion='unreported' end
-local script=debug.getinfo(1,'S').source:sub(2):match('^(.*[/\\])')
-local json=dofile(script..'json.lua')
-local fonts=dofile(script..'fonts.lua')
-local runtimeFactory=dofile(script..'runtime.lua')
-local textApiFactory=dofile(script..'text_api.lua')
-local widgetTextFactory=dofile(script..'widget_text.lua')
-local textStream=dofile(script..'text_stream.lua').new()
-local slateFactory=dofile(script..'slate.lua')
+-- The loader reports its source path in UTF-8. Windows Lua file I/O uses the
+-- process code page. Fusion starts the runner in its own binary directory.
+local reported=debug.getinfo(1,'S').source:sub(2):match('^(.*[/\\])')
+local script='ue4ss/Mods/FusionTranslation/Scripts/'
+local jsonChunk=loadfile(script..'json.lua','t')
+if not jsonChunk then
+ script=os.getenv('FUSION_UNREAL_SCRIPTS') or reported
+ jsonChunk=assert(loadfile(script..'json.lua','t'))
+end
+local json=jsonChunk()
+local function module(name)
+ return assert(loadfile(script..name,'t'))()
+end
+local fonts=module('fonts.lua')
+local runtimeFactory=module('runtime.lua')
+local textApiFactory=module('text_api.lua')
+local widgetTextFactory=module('widget_text.lua')
+local optionFactory=module('option_labels.lua')
+local textStream=module('text_stream.lua').new()
+local slateFactory=module('slate.lua')
 local function read(name,limit)
  local f=io.open(folder..'/'..name,'rb');if not f then return nil end
  local size=f:seek('end');f:seek('set');if not size or size>limit then f:close();error('IPC size limit') end
@@ -62,6 +74,7 @@ local function ensureScratch()
 end
 local entries,bySource,catalog,translations,changed={},{},{},{},{}
 local preparedSources,preparedCount={},0
+local resourceProof={}
 local preserved={}
 local identities,blockedIdentities,protectedCultures,identityOwners={},{},{},{}
 local candidates,candidateConflicts,retryCursor={},{},1
@@ -72,8 +85,23 @@ end
 local function validIdentity(e)
  return type(e)=='table' and bounded(e.ns,4096,true) and bounded(e.key,4096,false) and bounded(e.source,24000,false)
 end
-local runtime,widgetText,slate
-local displayTranslations={}
+local runtime,widgetText,slate,optionLabels
+local displayTranslations,blueprintSources,blueprintCatalog={},{},{}
+local blueprintReceipts,blueprintOrder,blueprintCursor={},{},1
+local function confirmBlueprint(source)
+ if source and blueprintCatalog[source] and not blueprintReceipts[source] and #blueprintOrder<100000 then
+  blueprintReceipts[source]=true;blueprintOrder[#blueprintOrder+1]=source
+ end
+end
+local function blueprintReadback()
+ local rows,bytes={},0
+ for _=1,math.min(64,#blueprintOrder) do
+  local source=blueprintOrder[blueprintCursor]
+  if bytes+#source>65536 then break end
+  bytes=bytes+#source;rows[#rows+1]=source;blueprintCursor=blueprintCursor%#blueprintOrder+1
+ end
+ return rows
+end
 local nextRuntimeScanAt=0
 local timing={callbacks=0,requestReads=0,lastPumpMs=0,maxPumpMs=0,timeBasis='os.clock'}
 local resumeAfterCulture=false
@@ -310,6 +338,7 @@ local function activeSource(e,language)
  return e.source
 end
 restore=function()
+ if optionLabels then enqueue(function() optionLabels.restore() end) end
  fontTexts={}
  deferredCultures={}
  local started,steps=os.time(),0
@@ -389,13 +418,21 @@ local function apply(e,text,result,requestSource)
   prior.applied=text
   native(e,text,language)
    if lookup(e)~=text then mark('failed');error('Localization apply not confirmed') end
-   mark('applied')
+   mark('applied');confirmBlueprint(source)
   fontTexts[text]=true
   fontUpdateNeeded=true
  end)
 end
+local function nativeTranslation(e,source)
+ if translations[source] then return translations[source] end
+ -- A display-only cache never creates a localization identity. A lookup
+ -- which already resolved this particular key to the exact source is the
+ -- independent native route supported by older games.
+ if displayTranslations[source] and isCandidate(e) and
+  (changed[changeKey(e,culture)] or existingLookup(e)==source) then return displayTranslations[source] end
+end
 local function applyAll()
- for _,e in ipairs(entries) do apply(e,translations[activeSource(e,culture) or '']) end
+ for _,e in ipairs(entries) do apply(e,nativeTranslation(e,activeSource(e,culture) or '')) end
 end
 local function retryCachedIdentities(visible)
  if not enabled then return end
@@ -405,12 +442,11 @@ local function retryCachedIdentities(visible)
  -- Display text selects work; only its catalogued identity enters apply, whose
  -- live ownership check still protects unrelated/third-party localized values.
  for _,source in ipairs(visible) do
-  local text=translations[source]
-  if text then
+  if translations[source] or displayTranslations[source] then
    for _,e in ipairs(bySource[source] or {}) do
     local id=e.ns..'\0'..e.key
     if not attempted[id] then
-     attempted[id]=true;count=count+1;apply(e,text,nil,source)
+     attempted[id]=true;count=count+1;apply(e,nativeTranslation(e,source),nil,source)
      if count>=32 then break end
     end
    end
@@ -422,12 +458,22 @@ local function retryCachedIdentities(visible)
  for _=1,math.min(16,#entries) do
   local e=entries[retryCursor];retryCursor=retryCursor%#entries+1
   local id=e.ns..'\0'..e.key
-  if not attempted[id] then attempted[id]=true;apply(e,translations[activeSource(e,culture) or '']) end
+  if not attempted[id] then attempted[id]=true;apply(e,nativeTranslation(e,activeSource(e,culture) or '')) end
  end
 end
 local function admitEntry(e)
  local source=activeSource(e,culture)
  if not source or not bounded(source,24000,false) then return end
+ -- Only a game localization resource whose current display was resolved can be prefetched.
+ -- Executable candidates, generic FString scans and unrelated language packs have no such evidence.
+ if not isCandidate(e) then
+  for _,origin in ipairs(e.origins or {}) do
+   if origin.kind=='native-locres' and type(origin.file)=='string' and origin.file:lower():match('%.locres$')
+    and type(origin.hash)=='string' and #origin.hash==64 and not origin.hash:find('[^%x]') then
+    resourceProof[source]=culture;break
+   end
+  end
+ end
  if not e.fusionAdmitted then
   if #entries>=100000 then return end
   e.fusionAdmitted=true;entries[#entries+1]=e
@@ -502,7 +548,7 @@ local function runtimeWarning()
  if #candidates>0 and candidateLookup=='unavailable' then
   return '已读取部分文字，但当前组件不能确认其替换身份；这些文字尚未写回游戏。'
  end
- if next(changed)~=nil then return '已写回已确认的游戏文字；其他界面文字继续检测。' end
+ if next(changed)~=nil then return '游戏已接收译文。可在测试区截取当前游戏画面核对字形。' end
  return runtime and runtime.status().warning or ''
 end
 local function runtimeStatus()
@@ -517,6 +563,7 @@ local function runtimeStatus()
  result.textApi=textApi and textApi.status() or {}
  result.readOnlyCapture=true
  result.widgetText=widgetText and widgetText.status() or {}
+ result.optionLabels=optionLabels and optionLabels.status() or {}
  result.slate=slate and slate.status() or {}
  result.preparedControlSources=preparedCount
  result.readOnlySnapshotSeconds=0
@@ -535,6 +582,7 @@ local function currentCulture()
   -- A source protected by its previous localized display can become the
   -- actual source after a language switch. Re-admit only a matching live
   -- identity; a cache value cannot authorize a different display or binding.
+  resourceProof={}
   for _,entry in pairs(identities) do
    enqueue(function()
     local e=entry;local id=e.ns..'\0'..e.key;local source=activeSource(e,culture)
@@ -570,7 +618,14 @@ local function poll()
   text=requestSource or text
   if bytes+#text>65536 then break end
   bytes=bytes+#text
-  local known=bySource[text]
+  local optionOnly=item.class=='ComboBoxString'
+  if optionOnly then
+   for _,observation in ipairs(item.observations or {}) do if observation.class~='ComboBoxString' then optionOnly=false;break end end
+  end
+  for _,observation in ipairs(item.observations or {}) do
+   if observation.optionLabel and not writable[text] then texts[#texts+1]=text;writable[text]=true end
+  end
+  local known=not optionOnly and bySource[text] or nil
   if known and not writable[text] then texts[#texts+1]=text end
   -- Raw display capture alone never creates an FText identity or grants write
   -- ownership. The widget route above has its own live-instance validation.
@@ -588,14 +643,31 @@ local function poll()
   local stage=protected and 'protected-display' or writable[text] and 'live-widget-source' or not known and 'identity-unavailable'
    or candidateLookup=='unavailable' and not embedded and 'identity-query-unavailable'
    or translations[text] and 'translated-source-still-visible' or 'captured-awaiting-translation'
-  diagnostics[#diagnostics+1]={source=text,class=item.class,catalogued=known~=nil,
-   cached=translations[text]~=nil,embeddedEligible=embedded,stage=stage,
-   readOnlyReason=not protected and not writable[text] and (residual and 'translated-source-still-observed' or not embedded and 'identity-unavailable') or nil}
+   for _,observation in ipairs(item.observations or {{class=item.class}}) do
+    local row={source=text,class=observation.class or item.class,path=observation.path,
+     ns=observation.ns,key=observation.key,identitySource=observation.identitySource,
+     sourceKind=observation.sourceKind or 'umg-visible',culture='',cultureEvidence='unknown',
+     evidenceStage=observation.evidenceStage or 'unknown',catalogued=known~=nil,
+     cached=translations[text]~=nil,embeddedEligible=embedded,
+     stage=observation.optionLabel and 'selected-option-label-'..observation.optionLabel or stage,
+     readOnlyReason=not protected and not writable[text] and (residual and 'translated-source-still-observed' or not embedded and 'identity-unavailable') or nil}
+    -- Source culture is reported only from an exact catalog identity with
+    -- native locres evidence. UI culture and the old guessed en are not proof.
+    for _,e in ipairs(known or {}) do
+     if e.ns==row.ns and e.key==row.key and e.source==row.identitySource then
+      row.provenance=e.provenance
+      for _,origin in ipairs(e.origins or {}) do
+       if origin.kind=='native-locres' and type(e.culture)=='string' then row.culture=e.culture;row.cultureEvidence='native-locmeta';break end
+      end
+     end
+    end
+    if #diagnostics<128 then diagnostics[#diagnostics+1]=row end
+   end
   end
  end
  return texts,readOnly,diagnostics
 end
-local translationCatalogLoaded=false
+local translationCatalogLoaded,previewTranslation=false,false
 local function ensureTranslationCatalog()
  if translationCatalogLoaded then return end
   local data=parse('catalog.json',32*1024*1024) or {protocol=76,entries={},skipped=0}
@@ -613,6 +685,20 @@ local function ensureTranslationCatalog()
     else candidateSources[id]=e.source end
    else integration.invalidIdentities=integration.invalidIdentities+1
    end
+  end
+  -- A shared source can have an independently verified localization resource.
+  -- Such entries keep the native cache and normal typewriter behavior.
+  for _,e in ipairs(data.entries) do
+   if validIdentity(e) then
+    local blueprint=e.provenance=='blueprintLocalizedCandidate'
+    if not blueprint then
+     for _,origin in ipairs(e.origins or {}) do if origin.kind=='blueprint-candidate' then blueprint=true;break end end
+    end
+    if blueprint then blueprintCatalog[e.source]=true;blueprintSources[e.source]=true end
+   end
+  end
+  for _,e in ipairs(data.entries) do
+   if validIdentity(e) and not isCandidate(e) then blueprintSources[e.source]=nil end
   end
   for _,e in ipairs(data.entries) do
    enqueue(function()
@@ -640,29 +726,222 @@ local function ensureTranslationCatalog()
  translationCatalogLoaded=true
  enqueue(function() discoverRuntime(true) end)
 end
+-- Use the gallery author's original, enabled UMG button. References stay on
+-- the game thread for this request and are never cached across menu changes.
+local function openGallery()
+ local function canonical(name) return name:lower():gsub('[%s_%-]','') end
+ local function allButton(name)
+  local n=canonical(name):gsub('^btn',''):gsub('button$',''):gsub('btn$','')
+  return n=='unlockgallery' or n=='unlockgalleryscenes' or n=='unlockallgallery' or n=='galleryunlockall'
+    or n=='unlockall' or n=='unlockallscenes' or n=='unlockallreplays' or n=='unlockallcg'
+ end
+ local function interactive(widget)
+  local current=widget
+  for depth=1,32 do
+   if not current:IsVisible() or not current:GetIsEnabled() then return false end
+   local parent=current:GetParent()
+   if not parent or not parent:IsValid() then return true end
+   if parent:GetClass():GetFName():ToString()=='WidgetSwitcher' then
+    local active=parent:GetActiveWidget()
+    if not active or not active:IsValid() or active:GetAddress()~=current:GetAddress() then return false end
+   end
+   current=parent
+  end
+  return false
+ end
+ local function binding(button)
+  if not button:IsValid() then return end
+  local name=button:GetFName():ToString()
+  if not allButton(name) or not interactive(button) then return end
+  local owner=button
+  for i=1,8 do
+   owner=owner:GetOuter()
+   if not owner or not owner:IsValid() then return end
+   local class=owner:GetClass();local cname=canonical(class:GetFName():ToString())
+   if cname:find('gallery',1,true) or cname:find('recollection',1,true) or cname:find('replay',1,true) then
+    if not owner:IsInViewport() or not interactive(owner) then return end
+    -- Prefer the delegate actually bound by the Blueprint compiler. A renamed
+    -- control can leave an unused handler with a similar name in the class.
+    local declared,conflict=nil,false
+    pcall(function()
+     class.DynamicBindingObjects:ForEach(function(_,item)
+      local binding=item:get()
+      if binding:IsValid() and binding:GetClass():GetFName():ToString()=='ComponentDelegateBinding' then
+       binding.ComponentDelegateBindings:ForEach(function(_,element)
+        local row=element:get()
+        if row.ComponentPropertyName:ToString()==name and row.DelegatePropertyName:ToString()=='OnClicked' then
+         local fn=row.FunctionNameToBind:ToString()
+         if declared and declared~=fn then conflict=true end
+         declared=fn
+        end
+       end)
+      end
+     end)
+    end)
+    if conflict then return end
+    local found,count=nil,0
+    class:ForEachFunction(function(fn)
+     local n=fn:GetFName():ToString()
+     if not n:match('^BndEvt__') or not n:match('_OnButtonClickedEvent__DelegateSignature$') then return end
+     if declared and n~=declared then return end
+     if not declared and not n:find('_'..name..'_K2Node_ComponentBoundEvent_',1,true) then return end
+     local params=0;fn:ForEachProperty(function()params=params+1 end)
+     if params==0 then found=n;count=count+1 end
+    end)
+    if count==1 then return owner,found end
+    return
+   end
+  end
+ end
+ local which,handler
+ for _,b in ipairs(FindAllOf('Button') or {}) do
+  local ok,owner,fn=pcall(binding,b)
+  if ok and owner then
+   if which then return {gallery='ambiguous'} end
+   which,handler=owner,fn
+  end
+ end
+ if not which then return {gallery='unavailable'} end
+ which[handler](which)
+ return {gallery='invoked'}
+end
+-- Unreal's global dilation is a property of the current world. Only undo a value
+-- still owned by this session. A cutscene or a new level may replace it.
+local clockSpeed = {enabled=false, rate=1, owner=nil, baseline=nil, written=nil, last=0}
+local function worldClock()
+ local api=StaticFindObject('/Script/Engine.Default__GameplayStatics')
+ local ctx=FindFirstOf('PlayerController')
+ if not ctx or not ctx:IsValid() then ctx=FindFirstOf('GameViewportClient') end
+ if not api or not api:IsValid() or not ctx or not ctx:IsValid() then return end
+ local world=ctx:GetWorld()
+ if not world or not world:IsValid() then return end
+ local value=api:GetGlobalTimeDilation(world)
+ if type(value)~='number' or value<=0 or value~=value then return end
+ return api,world,value,objectPath(world)
+end
+local function sameRate(a,b) return type(a)=='number' and type(b)=='number' and math.abs(a-b)<=0.0001*math.max(1,math.abs(b)) end
+local function releaseClock()
+ local old=clockSpeed.owner
+ if old then
+  local world=StaticFindObject(old)
+  if world and world:IsValid() and objectPath(world)==old then
+   local api=StaticFindObject('/Script/Engine.Default__GameplayStatics')
+   if sameRate(api:GetGlobalTimeDilation(world),clockSpeed.written) then
+    api:SetGlobalTimeDilation(world,clockSpeed.baseline)
+    assert(sameRate(api:GetGlobalTimeDilation(world),clockSpeed.baseline),'World clock restoration not acknowledged')
+   end
+  end
+ end
+ clockSpeed.owner=nil;clockSpeed.baseline=nil;clockSpeed.written=nil;clockSpeed.rate=1
+end
+local function clockCommand(r)
+ local speed=clockSpeed
+ if r.op=='speedDisable' or (r.op=='gameSpeed' and r.rate==1) then
+  releaseClock()
+  if r.op=='speedDisable' then speed.enabled=false end
+  return {enabled=speed.enabled,speed=1,speedApplied=false,speedState='idle'}
+ end
+ local ok,api,world,current,id=pcall(worldClock)
+ if r.op=='speedEnable' then
+  if not ok or not id then return {enabled=false,supported=false,fallbackSafe=not speed.owner} end
+  speed.last=os.time();speed.enabled=true
+  return {enabled=true,supported=true,speed=speed.rate}
+ end
+ if not speed.enabled then error('World speed control is not enabled') end
+ speed.last=os.time()
+ if not ok or not id then return {speed=speed.rate,speedState='unavailable',speedApplied=false} end
+ if r.rate~=nil and (type(r.rate)~='number' or r.rate~=r.rate or r.rate<0.25 or r.rate>100) then error('Invalid game speed') end
+ local request=r.rate or speed.rate
+ if speed.owner and speed.owner~=id then releaseClock() end
+ if speed.owner and not sameRate(current,speed.written) then
+  if r.rate==nil then return {speed=request,speedState='game-controlled',speedApplied=false,engineScale=current} end
+  releaseClock()
+ end
+ if request==1 then return {speed=1,speedState='idle',speedApplied=false,engineScale=current} end
+ if r.rate~=nil or not speed.owner then
+  local baseline=speed.baseline or current
+  local wanted=baseline*request
+  -- Keep the previous ownership if the setter throws before changing the world.
+  local priorOwner,priorScale,priorWritten,priorRate=speed.owner,speed.baseline,speed.written,speed.rate
+  speed.owner=id;speed.baseline=baseline;speed.written=wanted;speed.rate=request
+  local okSet=pcall(function() api:SetGlobalTimeDilation(world,wanted) end)
+  local measured=api:GetGlobalTimeDilation(world)
+  if not okSet then
+   if sameRate(measured,current) then
+    speed.owner=priorOwner;speed.baseline=priorScale;speed.written=priorWritten;speed.rate=priorRate
+   elseif sameRate(measured,wanted) then releaseClock() end
+   error('World clock write not acknowledged')
+  end
+  speed.written=measured
+  if not sameRate(measured,wanted) then
+   releaseClock()
+   return {speed=1,speedState='unavailable',speedApplied=false,reason='游戏限制了所选倍率，已恢复原倍率。',engineScale=baseline}
+  end
+  current=measured
+ end
+ local checked,paused=pcall(function() return api:IsGamePaused(world) end)
+ return {speed=request,speedState=checked and paused and 'paused' or 'active',speedApplied=not(checked and paused),engineScale=current,baselineScale=speed.baseline}
+end
+
+
 local function command(r)
- if r.op=='translationDisable' then resumeAfterCulture=false end
+ if r.op=='speedEnable' or r.op=='gameSpeed' or r.op=='speedDisable' then return clockCommand(r) end
+ if r.op=='galleryOpenAll' then local ok,status=pcall(openGallery);return ok and status or {gallery='unavailable'} end
+ if r.op=='translationDisable' then resumeAfterCulture=false;previewTranslation=false end
+ -- A deferred host starts dormant. Until its authenticated request confirms
+ -- atomic catalog publication, only freshly revalidated visible UMG strings
+ -- may leave the game. No FText, Slate, widget or startup writes are enabled.
+ if r.catalogPhase=='reading' or r.catalogPhase=='unavailable' then
+  if r.op=='translationPrepare' then
+   enabled=false;previewTranslation=false;epoch=epoch+1
+   if not r.retainStartup then translations={};displayTranslations={} end
+   return {epoch=epoch}
+  elseif r.op=='translationEnable' then previewTranslation=true;enabled=false;return {epoch=epoch}
+  elseif r.op=='translationApply' then return {epoch=epoch,stored=0,applied=0}
+  elseif r.op=='translationCatalog' then return {epoch=epoch,texts={},total=0,next=0,done=false}
+  elseif r.op=='translationPoll' then
+   local seen={}
+   if previewTranslation and runtime then
+    runtime.scan(true)
+    for _,item in ipairs(runtime.observed(false,true)) do seen[#seen+1]=item.text end
+   end
+   return {epoch=epoch,texts={},readOnlyTexts=seen,activeTextLanguage=intl:GetCurrentLanguage():ToString(),
+    runtimeWarning=r.catalogPhase=='unavailable' and '虚幻资源目录暂时无法读取，已进入只读翻译。' or nil}
+  end
+ elseif r.catalogPhase=='ready' and previewTranslation and not translationCatalogLoaded and r.op=='translationApply' then
+  return {epoch=epoch,stored=0,applied=0}
+ elseif r.catalogPhase=='ready' and ((previewTranslation and r.op=='translationPoll') or (not translationCatalogLoaded and r.op=='translationEnable')) then
+  previewTranslation=false;currentCulture();ensureTranslationCatalog()
+  -- Build every static conflict/provenance entry before re-enabling writes.
+  enqueue(function() enabled=true;applyAll() end)
+  return {epoch=epoch,texts={},readOnlyTexts={}}
+ end
  -- Even an immediate disable after switching language must discover the new
  -- culture. Stop writes first, then retain its admission/restoration work.
  local stopping=r.op=='translationDisable' or r.op=='translationPrepare' and not r.retainStartup
  if stopping then enabled=false end
  local cultureChanged=currentCulture()
  if r.op=='translationPrepare' then
-  ensureTranslationCatalog()
+  previewTranslation=false;ensureTranslationCatalog()
   epoch=epoch+1;if not r.retainStartup then if not cultureChanged then restore() end;translations={};displayTranslations={};slate.clear() end
   return {epoch=epoch}
  elseif r.op=='translationDisable' then epoch=epoch+1;if not cultureChanged then restore() end;return {epoch=epoch}
- elseif r.op=='translationEnable' then ensureTranslationCatalog();enabled=true;applyAll();return {epoch=epoch}
+ elseif r.op=='translationEnable' then previewTranslation=false;ensureTranslationCatalog();enabled=true;applyAll();return {epoch=epoch}
  elseif r.op=='translationApply' then
   if r.epoch~=epoch then return {epoch=epoch,stale=true,stored=0,applied=0} end
   if not enabled and not r.prime then return {epoch=epoch,stored=0,applied=0,disabled=true} end
    local result={epoch=epoch,stored=0,applied=0,queued=0,unchanged=0,protected=0,unresolved=0,failed=0}
   for _,p in ipairs(r.entries or {}) do
    if type(p.source)=='string' and bounded(p.text,48000,false) and (bySource[p.source] or preparedSources[p.source] or widgetText and widgetText.accepts(p.source)) then
-    translations[p.source]=p.text
-    slate.update(p.source,p.text);fontTexts[p.text]=true;fontUpdateNeeded=true
+    local displayOnly=blueprintSources[p.source] and not translations[p.source]
+    if displayOnly then
+     displayTranslations[p.source]=p.text
+    else
+     translations[p.source]=p.text;slate.update(p.source,p.text)
+    end
+    fontTexts[p.text]=true;fontUpdateNeeded=true
     result.stored=result.stored+1
-     if enabled then for _,e in ipairs(bySource[p.source] or {}) do apply(e,p.text,result,p.source) end end
+    if enabled then for _,e in ipairs(bySource[p.source] or {}) do apply(e,nativeTranslation(e,p.source),result,p.source) end end
    end
   end
   if enabled and widgetText then enqueue(function() widgetText.update() end) end
@@ -671,8 +950,9 @@ local function command(r)
  elseif r.op=='translationPoll' then
   discoverRuntime();local texts,readOnly,diagnostics=poll();retryCachedIdentities(texts)
   local ws=widgetText and widgetText.status() or {}
-  return {epoch=epoch,texts=texts,readOnlyTexts=readOnly,textDiagnostics=diagnostics,
-   writebacksConfirmed=ws.applied and ws.applied>0 and ws.applied or nil,
+  local confirmed=(ws.applied or 0)+(optionLabels and optionLabels.status().applied or 0)
+  return {epoch=epoch,activeTextLanguage=culture,texts=texts,blueprintDisplayed=blueprintReadback(),readOnlyTexts=readOnly,textDiagnostics=diagnostics,textDiagnosticContract='fusion-ue-observations-1',
+   writebacksConfirmed=confirmed>0 and confirmed or nil,
    nativePreprocessorHits=(ws.bindingHits or 0)+(slate.status().displayHits or 0),
    readOnlyCapability=#readOnly>0 and '已读取当前文字；未确认替换身份的内容可在独立译文窗显示。'
     or #diagnostics>0 and '已读取当前文字；本次没有需要独立显示的内容。'
@@ -692,8 +972,12 @@ local function command(r)
   return result
  elseif r.op=='translationCatalog' then
   local start=math.max(0,math.min(#catalog,tonumber(r.cursor) or 0));local nextCursor=math.min(#catalog,start+128);local page={}
-  for i=start+1,nextCursor do page[#page+1]=catalog[i] end
-  return {texts=page,total=#catalog,skipped=skipped,next=nextCursor,done=true,runtime=runtimeStatus(),runtimeWarning=runtimeWarning()}
+  local resources={}
+  for i=start+1,nextCursor do
+   local source=catalog[i];page[#page+1]=source
+   if resourceProof[source]==culture then resources[#resources+1]=source end
+  end
+  return {epoch=epoch,texts=page,cacheableResourceTexts=resources,resourceCulture=culture,total=#catalog,skipped=skipped,next=nextCursor,done=true,runtime=runtimeStatus(),runtimeWarning=runtimeWarning()}
  end
  error('Unknown operation')
 end
@@ -733,12 +1017,15 @@ local function pollFont()
  if not fontPending then return end
  local ok,result=pcall(slate.fontState)
  if ok and type(result)=='table' and result.id==fontPending.nativeId then
-  local current=fontPending;fontPending=nil;fontReply(current.request,result,result.accepted==true)
- elseif os.time()-fontPending.started>=8 then
-  -- Native commands expire after five seconds and cannot apply after this
-  -- response. Font errors never enter localization's rollback transaction.
   local current=fontPending;fontPending=nil
-  fontReply(current.request,{accepted=false,reason='font-request-expired'},false)
+  local readOk,old=pcall(parse,'slate-font-command.json',8192)
+  if readOk and type(old)=='table' and old.secret==secret and old.id==current.nativeId then
+   os.remove(folder..'/slate-font-command.json')
+  end
+  -- Native expiry is an explicit receipt that no font change took place.
+  -- Reissue the same intent after the game thread next runs.
+  if result.reason=='font-request-expired' then fontRequest(current.request)
+  else fontReply(current.request,result,result.accepted==true) end
  end
 end
 schedule(function()
@@ -755,20 +1042,40 @@ schedule(function()
   if not tablelib or not tablelib:IsValid() then tablelib=nil end
   widgetText=widgetTextFactory.new({
    active=function()return enabled and not stopped end,
+   displayable=function(source,b)
+    return not blueprintSources[source] or runtime and runtime.displayedWidget(b)
+   end,
    lookup=function(source,streaming)
-    return textStream.lookup(source,streaming,function(s)return translations[s] or displayTranslations[s]end)
+    if displayTranslations[source] or blueprintSources[source] then return displayTranslations[source] or translations[source] end
+    return textStream.lookup(source,streaming,function(s)if not blueprintSources[s] then return translations[s] end end)
    end,
    -- A different localization display protects that FText identity, not every
    -- widget containing the same characters. In an English-localized Japanese
    -- game, the live source "Door" remains translatable. Its own current text
    -- and delegate are independently checked and restored by widget_text.
-   protected=function(source)return existingChinese({source=source}) end,
-   applied=function(text,b)
+   protected=function(source)
+    -- A host-validated translation of an exact blueprint source can also
+    -- translate Chinese into another target language.
+    if blueprintCatalog[source] and (displayTranslations[source] or translations[source]) then return false end
+    return existingChinese({source=source})
+   end,
+   applied=function(text,b,source)
+    confirmBlueprint(source)
     fontTexts[text]=true;fontUpdateNeeded=true;fonts.hint(objectPath(b),b:GetAddress(),'TextBlock')
     fonts.prepareWidget(b,fontTexts,protectedFontTexts,text)
    end})
   widgetText.startBindings()
-  runtime=runtimeFactory.new({textlib=lib,textapi=textApi,tablelib=tablelib,accept=registerRuntime,prepare=prepareSource,onWidget=function(path,address,class)
+  optionLabels=optionFactory.new({
+   active=function()return enabled and not stopped end,
+   lookup=function(source,b)
+    if blueprintSources[source] and (not runtime or not runtime.displayedWidget(b)) then return end
+    return translations[source] or displayTranslations[source]
+   end,
+   applied=function(text,label,source)
+    if blueprintCatalog[source] and label:GetText():ToString()==text then confirmBlueprint(source) end
+    fontTexts[text]=true;fontUpdateNeeded=true;fonts.prepareWidget(label,fontTexts,protectedFontTexts,text)
+   end})
+  runtime=runtimeFactory.new({textlib=lib,textapi=textApi,tablelib=tablelib,accept=registerRuntime,prepare=prepareSource,optionLabel=optionLabels.visit,onWidget=function(path,address,class)
    fonts.hint(path,address,class)
    if enabled then local b=StaticFindObject(path);if b and b:IsValid() and b:GetAddress()==address then widgetText.visit(b,true) end end
   end})
@@ -794,13 +1101,13 @@ schedule(function()
   end
   if type(startup)=='table' and startup.secret==secret and type(startup.displayEntries)=='table' then
    for source,text in pairs(startup.displayEntries) do
-    if bounded(source,24000,false) and bounded(text,48000,false) then displayTranslations[source]=text;textStream.add(source);fontTexts[text]=true;fontUpdateNeeded=true end
+    if bounded(source,24000,false) and bounded(text,48000,false) then displayTranslations[source]=text;fontTexts[text]=true;fontUpdateNeeded=true end
    end
   end
   enqueue(function() enabled=os.getenv('FUSION_UNREAL_TRANSLATION')=='1';if enabled then applyAll() end end)
 end,function(ok,err)
  if not ok then write('hello.json',{protocol=76,secret=secret,error=tostring(err):sub(1,1024)});stopped=true end
- if ok then ready=true;lastRequest=os.time();write('hello.json',{protocol=76,secret=secret,total=#catalog,skipped=skipped,runtime=runtimeStatus(),runtimeWarning=runtimeWarning(),fontDiagnostics=fonts.diagnostics()});statusLog('ready','none') end
+ if ok then ready=true;lastRequest=os.time();write('hello.json',{protocol=76,engineSpeed=true,secret=secret,total=#catalog,skipped=skipped,runtime=runtimeStatus(),runtimeWarning=runtimeWarning(),fontDiagnostics=fonts.diagnostics()});statusLog('ready','none') end
 end)
 local pumpHandle,shutdown,nextScanAt,nextRequestAt=nil,false,0,0
 local function completeRequest(r,good,result,cancelled,deferred)
@@ -808,9 +1115,14 @@ local function completeRequest(r,good,result,cancelled,deferred)
  encodeResponse(r.id,good,result,deferred)
 end
 local function interruptForRestore(reason,r)
+ previewTranslation=false
  local previous=batch
  batch=nil;busy=false;jobs={};enabled=false;resumeAfterCulture=false;epoch=epoch+1
  shutdown=not r
+ if shutdown and clockSpeed.enabled then
+  local ok=pcall(releaseClock)
+  if ok then clockSpeed.enabled=false end
+ end
  statusLog('restoring',reason)
  schedule(function() restore();return {epoch=epoch} end,function(ok,result,cancelled,deferred)
   -- Complete the interrupted request only after the recovery attempt. A
@@ -821,17 +1133,26 @@ local function interruptForRestore(reason,r)
   else
    stopped=true
     local pending,cultures=restorationSummary(true)
-    write('stopped.json',{secret=secret,restored=ok and fonts.count()==0 and next(changed)==nil and (not widgetText or widgetText.count()==0),
+    write('stopped.json',{secret=secret,restored=ok and clockSpeed.owner==nil and fonts.count()==0 and next(changed)==nil and (not widgetText or widgetText.count()==0),
      pendingRestorations=pending,pendingRestoreCultures=cultures,
     error=not ok and tostring(result):sub(1,1024) or not priorOk and 'Interrupted response failed' or nil})
   end
   statusLog(ok and priorOk and 'restored' or 'failed',reason)
  end,true)
 end
+local lastPumpTime
 local function pump()
  if stopped then return end
+ local pumpTime=os.time()
+ if lastPumpTime and pumpTime-lastPumpTime>1 then
+  lastRequest=lastRequest+(pumpTime-lastPumpTime-1)
+ end
+ lastPumpTime=pumpTime
  -- Control requests are checked even during a large catalog/apply/inspect
  -- batch. The desktop stop marker has priority over ordinary IPC work.
+ if clockSpeed.enabled and os.time()-clockSpeed.last>30 then
+  if pcall(releaseClock) then clockSpeed.enabled=false end
+ end
  if not shutdown then
   local stopOk,stopValue=pcall(read,'stop',128)
   local requestOk,r=false,nil
@@ -881,6 +1202,7 @@ local function pump()
     schedule(function()
       discoverRuntime()
       if widgetText then widgetText.update() end
+      if optionLabels then optionLabels.sweep() end
       -- Known locres/table identities remain useful while the host is busy
       -- translating another batch. Do not require another IPC poll to reuse
       -- an already delivered translation after a game resets its display.

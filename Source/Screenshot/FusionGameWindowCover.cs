@@ -9,6 +9,7 @@ internal sealed record CoverCaptureResult(Bitmap? Image,string Message,string Di
 internal static class GameWindowCover
 {
     private sealed record Reply(string Code,string Message,int Width,int Height,long ElapsedMs,string? Image,int Error,string Quality,int RejectedFrames,DateTime? CapturedUtc=null);
+    private enum FrameKind { Cover, Raw, Review, Media }
     private static readonly SemaphoreSlim CaptureGate=new(1,1);
     private static bool backendBlocked;
     internal static void NoteLaunch(string path,int pid)=>GameLibraryWindowIdentity.NoteLaunch(RecentGameStore.Normalize(path),pid);
@@ -78,14 +79,21 @@ internal static class GameWindowCover
         catch(OperationCanceledException)when(!token.IsCancellationRequested){return new(null,"封面等待已到上限，请在游戏窗口可用时手动更新","backend=WGC code=total-timeout elapsedMs="+elapsed.ElapsedMilliseconds+" last="+last.Diagnostic);}
         finally{if(entered)CaptureGate.Release();}
     }
-    internal static async Task<CoverCaptureResult> CaptureOcrFrameAsync(CoverTarget target,CancellationToken token)
+    internal static Task<CoverCaptureResult> CaptureOcrFrameAsync(CoverTarget target,CancellationToken token)=>
+        CaptureSingleFrameAsync(target,token,FrameKind.Raw);
+    internal static Task<CoverCaptureResult> CaptureReviewFrameAsync(CoverTarget target,CancellationToken token)=>
+        CaptureSingleFrameAsync(target,token,FrameKind.Review);
+    internal static Task<CoverCaptureResult> CaptureMediaFrameAsync(CoverTarget target,CancellationToken token)=>
+        CaptureSingleFrameAsync(target,token,FrameKind.Media);
+    private static async Task<CoverCaptureResult> CaptureSingleFrameAsync(CoverTarget target,CancellationToken token,FrameKind kind)
     {
         await CaptureGate.WaitAsync(token);
-        try{return backendBlocked?new(null,"窗口捕获暂不可用","worker-still-running"):await CaptureInProcessAsync(target,token,true);}
+        try{return backendBlocked?new(null,"窗口捕获暂不可用","worker-still-running"):await CaptureInProcessAsync(target,token,kind);}
         finally{CaptureGate.Release();}
     }
-    private static async Task<CoverCaptureResult> CaptureInProcessAsync(CoverTarget target,CancellationToken token,bool ocrFrame=false)
+    private static async Task<CoverCaptureResult> CaptureInProcessAsync(CoverTarget target,CancellationToken token,FrameKind kind=FrameKind.Cover)
     {
+        bool ocrFrame=kind!=FrameKind.Cover;
         var requestedUtc=DateTime.UtcNow;
         var helper=Path.Combine(AppContext.BaseDirectory,"tools","cover-capture","FusionCoverCapture.exe");
         if(!File.Exists(helper))return new(null,"封面组件缺失，请使用完整候选目录","backend=WGC code=helper-missing");
@@ -94,7 +102,7 @@ internal static class GameWindowCover
             RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true,WorkingDirectory=Path.GetDirectoryName(helper)!};
         info.ArgumentList.Add(target.Window.ToInt64().ToString());info.ArgumentList.Add(target.ProcessId.ToString());
         info.ArgumentList.Add(target.ExePath);info.ArgumentList.Add(target.StartedUtcTicks.ToString());
-        if(ocrFrame)info.ArgumentList.Add("--ocr-frame");
+        if(ocrFrame)info.ArgumentList.Add(kind switch { FrameKind.Review=>"--review-frame", FrameKind.Media=>"--media-frame", _=>"--ocr-frame" });
         using var job=new CaptureJob();
         using var process=new Process{StartInfo=info};var started=false;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);timeout.CancelAfter(7000);
@@ -109,7 +117,7 @@ internal static class GameWindowCover
             var text=await output;await errors; // stderr is not propagated; no paths or dumps in ordinary status.
             if(process.ExitCode!=0||text.Length>(ocrFrame?96_000_000:1_000_000))return new(null,"窗口组件未完成取图","backend=WGC code=helper-exit exit="+process.ExitCode);
             var reply=JsonSerializer.Deserialize<Reply>(text)??throw new InvalidDataException("封面组件返回值无法读取");
-            var diagnostic=$"backend=WGC code={reply.Code} hwnd={target.Window.ToInt64()} pid={target.ProcessId} size={reply.Width}x{reply.Height} elapsedMs={reply.ElapsedMs} error=0x{reply.Error:X8} rejectedFrames={reply.RejectedFrames} {reply.Quality}";
+            var diagnostic=$"backend={(kind is FrameKind.Review or FrameKind.Media ? reply.Quality : "WGC")} code={reply.Code} hwnd={target.Window.ToInt64()} pid={target.ProcessId} size={reply.Width}x{reply.Height} elapsedMs={reply.ElapsedMs} error=0x{reply.Error:X8} rejectedFrames={reply.RejectedFrames} {reply.Quality}";
             if(reply.Image is null)return new(null,reply.Message,diagnostic);
             token.ThrowIfCancellationRequested();
             if(!GameLibraryWindowIdentity.Matches(target))return new(null,"游戏窗口已退出或改变",diagnostic+" final=window-changed");

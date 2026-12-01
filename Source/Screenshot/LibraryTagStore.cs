@@ -47,7 +47,7 @@ internal sealed class LibraryTagStore
     {
         if (!File.Exists(path)) return Defaults();
         if (new FileInfo(path).Length > 16_000_000) throw new InvalidDataException("标签文件过大，原文件已保留。");
-        var data = JsonSerializer.Deserialize<LibraryTagDocument>(File.ReadAllText(path)) ?? throw new InvalidDataException("标签文件为空。");
+        var data = JsonSerializer.Deserialize<LibraryTagDocument>(AtomicDataRead.SnapshotText(path)) ?? throw new InvalidDataException("标签文件为空。");
         Validate(data); return data;
     }
     internal void Reload()
@@ -101,6 +101,7 @@ internal sealed class LibraryTagStore
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 { JsonSerializer.Serialize(stream, next, new JsonSerializerOptions { WriteIndented = true }); stream.Flush(true); }
+                AtomicDataRead.VerifyWritable(path);
                 if (File.Exists(path)) File.Replace(temporary, path, path + ".previous"); else File.Move(temporary, path);
                 Snapshot = next; Notice = "";
             }

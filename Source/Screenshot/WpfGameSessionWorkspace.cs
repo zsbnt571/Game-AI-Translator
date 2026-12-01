@@ -15,16 +15,20 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
     private readonly WpfNovelModificationWorkspace novel;
     private readonly WpfRenpyModificationWorkspace renpy;
     private readonly Dictionary<string,W.FrameworkElement> views = new();
+    private readonly Dictionary<string,WC.ContentControl> gallerySlots = new();
     private readonly WM.ImageBrush artwork = new() { Stretch=WM.Stretch.Uniform, AlignmentX=WM.AlignmentX.Center, AlignmentY=WM.AlignmentY.Center };
     private WpfGameHeroSurface heroSurface = null!;
+    private readonly WpfGameTagLine gameTags=new();
     private readonly WC.TextBlock title = new() { FontSize=26.667, FontWeight=W.FontWeights.Bold, Foreground=WM.Brushes.White, TextTrimming=W.TextTrimming.CharacterEllipsis, TextWrapping=W.TextWrapping.Wrap, MaxHeight=104, VerticalAlignment=W.VerticalAlignment.Center };
     private readonly WC.TextBlock subtitle = new() { FontSize=16, Foreground=WM.Brushes.Gainsboro, TextTrimming=W.TextTrimming.CharacterEllipsis, TextWrapping=W.TextWrapping.Wrap, MaxHeight=48 };
     private readonly WC.ComboBox profile = new() { MinWidth=120, MaxWidth=320, Height=36, HorizontalAlignment=W.HorizontalAlignment.Stretch };
     private readonly WC.TextBox path = new() { IsReadOnly=true, Height=36, MinWidth=120, VerticalAlignment=W.VerticalAlignment.Center };
     private WorkspaceProfileChoice[] profileChoices=[];
+    private readonly WpfDetailToolHost inline;
     private bool refreshing;
-    private (string Path,bool Modifying,bool Notes)? displayedSection;
-    private readonly Dictionary<(string Path,bool Modifying,bool Notes),double> sectionScroll = new();
+    private int Section=>host.GameDetail.Modifying?2:host.GameDetail.Notes?0:host.GameDetail.Section;
+    private (string Path,int Section)? displayedSection;
+    private readonly Dictionary<(string Path,int Section),double> sectionScroll = new();
     private int sectionRevision;
     private bool disposed;
     internal W.FrameworkElement View(string id) => views[id];
@@ -43,37 +47,106 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         PreviewTextInput+=(_,e)=>{if(host.GameDetail.SelectionPending)e.Handled=true;};
         VerticalScrollBarVisibility=WC.ScrollBarVisibility.Auto;HorizontalScrollBarVisibility=WC.ScrollBarVisibility.Disabled;
         var state=host.GameDetail;
-        var compactCapture=Action("截图作封面","image",GameDetailAction.CaptureCover,"GameCompactCapture");
-        var compactActions=Row(Action(state.CompactLaunch,"play",GameDetailAction.Launch,"GameCompactLaunch",true),Menu("","down","launch","GameCompactLaunchArrow",true),Action(state.CompactReturn,"play",GameDetailAction.Return,"GameCompactReturn",true),Action(state.CompactRestart,"refresh",GameDetailAction.Restart,"GameCompactRestart"),Action(state.CompactExit,"close",GameDetailAction.Exit,"GameCompactExit"),Menu("···",null,"more","GameCompactMore"));
-        var compact=Row(Action("返回游戏库","back",GameDetailAction.Back,"GameBack"),Label(state.CompactTitle),Action(state.CompactRename,"edit",GameDetailAction.Rename,"GameCompactRename"),compactCapture,Action("截图与录像","image",GameDetailAction.Media,"GameCompactMedia"),compactActions);
-        var more=views["GameCompactMore"];bindings.Add(()=>{Visible(more,state.Modifying);Visible(views["GameCompactMedia"],state.Modifying);});Add(compact);
-        bindings.Add(()=>{Visible(compactActions,state.Modifying);Visible(compactCapture,state.Modifying);compactCapture.IsEnabled=state.CoverEdit.Enabled;Visible(views["GameCompactLaunchArrow"],state.CompactLaunchArrow.Visible);views["GameCompactLaunchArrow"].IsEnabled=state.CompactLaunchArrow.Enabled;});
+        inline=new(host);
+        ScrollChanged+=(_,e)=>{if(e.OriginalSource==this)inline.OnPageScroll(this,e);};
+        inline.PreviewMouseWheel+=(_,e)=>
+        {
+            if(e.Handled||e.Delta==0||e.OriginalSource is not WM.Visual origin)return;
+            for(W.DependencyObject? item=origin;item!=null&&item!=inline;item=WM.VisualTreeHelper.GetParent(item))
+            {
+                if(item is not WC.ScrollViewer inner)continue;
+                if(e.Delta>0?inner.VerticalOffset>0:inner.VerticalOffset<inner.ScrollableHeight)return;
+            }
+            WpfScrollRouting.Scroll(this,e.Delta);
+            e.Handled=true;
+        };
+        var back=Action("返回游戏库","back",GameDetailAction.Back,"GameBack");
+        var compactTitle=Label(state.CompactTitle);compactTitle.FontSize=17;compactTitle.FontWeight=W.FontWeights.SemiBold;
+        Add(Row(back,compactTitle));
         var hero=Hero();Add(hero);bindings.Add(()=>Visible(hero,!state.Modifying));
-        var status=new WC.Grid();status.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});status.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});
-        var statusLabels=Row(Label(state.Status),Label(state.Badge));statusLabels.HorizontalAlignment=W.HorizontalAlignment.Right;WC.Grid.SetColumn(statusLabels,1);status.Children.Add(statusLabels);
-        var launches=Row(Action(state.Launch,"play",GameDetailAction.Launch,"GameLaunch",true),Menu("","down","launch","GameLaunchArrow",true),Action(state.Return,"play",GameDetailAction.Return,"GameReturn",true),Action(state.Restart,"refresh",GameDetailAction.Restart,"GameRestart"),Action(state.Exit,"close",GameDetailAction.Exit,"GameExit"),Action("截图与录像","image",GameDetailAction.Media,"GameMedia"),Menu("···",null,"more","GameMore"));
-        WC.Grid.SetColumn(launches,0);status.Children.Add(launches);Add(status);
-        bindings.Add(()=>{Visible(status,!state.Modifying);Visible(views["GameLaunchArrow"],state.LaunchArrow.Visible);views["GameLaunchArrow"].IsEnabled=state.LaunchArrow.Enabled;});
+        var plain=Action(state.Launch,"play",GameDetailAction.Launch,"GameLaunch",true);
+        var translated=Action(state.TranslateLaunch,"play",GameDetailAction.TranslateLaunch,"GameTranslateLaunch",true);
+        var screenLaunch=Action(state.ScreenTranslation,"translate",GameDetailAction.Screen,"GamePrimaryScreen",true);
+        var launches=Row(plain,
+            Action(state.Return,"play",GameDetailAction.Return,"GameReturn",true),Action(state.Restart,"refresh",GameDetailAction.Restart,"GameRestart"),
+            Action(state.Exit,"close",GameDetailAction.Exit,"GameExit"),Action("游戏小窗","tool",GameDetailAction.CompactTools,"OpenCompactTools"),Action("角色性别","edit",GameDetailAction.CharacterGender,"OpenGameGender"),Menu("···",null,"more","GameMore"));
+        Add(BalancedRow(launches,Row(Label(state.Status),Label(state.Badge))));
+        bindings.Add(()=>{
+            bool translation=Section==1&&state.Launch.Visible;
+            Visible(translated,translation&&!state.ScreenTranslationPrimary&&state.TranslateLaunch.Visible);
+            Visible(screenLaunch,translation&&state.ScreenTranslationPrimary&&state.ScreenTranslation.Visible);
+            Visible(plain,state.Launch.Visible);
+        });
         var missingPath=Row(Label(state.MissingPath),Action(state.Relink,"folder",GameDetailAction.Relink,"GameRelink"));
         Add(missingPath);bindings.Add(()=>Visible(missingPath,state.MissingPath.Visible));
-        Add(Row(Tab(state.NotesTab,GameDetailAction.NotesTab,"edit","GameNotesTab"),Tab(state.TranslationTab,GameDetailAction.TranslationTab,"translate","GameTranslationTab"),Tab(state.ModificationTab,GameDetailAction.ModificationTab,"tool","GameModificationTab")));
+        Add(Row(Tab(state.NotesTab,GameDetailAction.NotesTab,"edit","GameNotesTab"),Tab(state.TranslationTab,GameDetailAction.TranslationTab,"translate","GameTranslationTab"),
+            Tab(state.ModificationTab,GameDetailAction.ModificationTab,"tool","GameModificationTab"),
+            SectionTab("截图与录像","image",3,GameDetailAction.MediaTab,"GameMedia"),SectionTab("游戏文件与存档","folder",4,GameDetailAction.FilesTab,"GameFiles")));
         notes=new(host);Add(notes);bindings.Add(()=>Visible(notes,state.Notes));
-        Add(Label(state.ActionFeedback));
+        var feedback=Label(state.ActionFeedback,hideEmpty:true);Add(feedback);
+        bindings.Add(()=>{if(state.UnsupportedModification&&state.ActionFeedback.Text==host.NativeCommonModificationStatus)Visible(feedback,false);});
+        var timing=Register("GameLaunchTiming",Label(state.LaunchTiming,hideEmpty:true));
         var columns=Register("GameTranslationColumns",new TranslationColumns());columns.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});columns.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});columns.RowDefinitions.Add(new(){Height=W.GridLength.Auto});columns.RowDefinitions.Add(new(){Height=W.GridLength.Auto});
         var left=new WC.StackPanel();left.Children.Add(Heading("翻译设置"));
         var profileRow=new WC.Grid{Margin=new(0,8,0,8)};profileRow.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});profileRow.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star),MaxWidth=320});profileRow.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});
-        var profileCaption=Text("翻译方案");profileCaption.Margin=new(0,0,12,0);profileRow.Children.Add(profileCaption);Register("GameProfile",profile);WC.Grid.SetColumn(profile,1);profileRow.Children.Add(profile);
+        var profileCaption=Text("补译 API");profileCaption.Margin=new(0,0,12,0);profileRow.Children.Add(profileCaption);Register("GameProfile",profile);WC.Grid.SetColumn(profile,1);profileRow.Children.Add(profile);
         var edit=Action("编辑","edit",GameDetailAction.Profile,"GameProfileEdit");edit.Margin=new(12,0,0,0);WC.Grid.SetColumn(edit,2);profileRow.Children.Add(edit);left.Children.Add(profileRow);
         profile.SelectionChanged+=(_,_)=>{if(!refreshing&&!host.GameDetail.SelectionPending&&profile.SelectedItem is WorkspaceProfileChoice choice)host.NativeSelectWorkspaceProfile(true,choice.Id);};
-        profile.PreviewMouseWheel+=(_,e)=>{if(profile.IsDropDownOpen)return;ScrollToVerticalOffset(VerticalOffset-e.Delta);e.Handled=true;};
+        profile.PreviewMouseWheel+=(_,e)=>{if(profile.IsDropDownOpen)return;WpfScrollRouting.Scroll(this,e.Delta);e.Handled=true;};
         var summary=TextView("");bindings.Add(()=>summary.Text=UiLanguage.Text(host.NativeGameProfileSummary));left.Children.Add(summary);
-        left.Children.Add(Row(Action(state.ToggleTranslation,"translate",GameDetailAction.Toggle,"GameTranslationToggle",true),Action(state.TranslateLaunch,"play",GameDetailAction.TranslateLaunch,"GameTranslateLaunch",true),Action(state.Retry,"refresh",GameDetailAction.Retry,"GameRetry"),Action(state.Install,"refresh",GameDetailAction.Install,"GameInstall"),Action(state.PrepareText,"translate",GameDetailAction.PrepareText,"GamePrepare")));
-        left.Children.Add(Label(state.TranslationStatus));left.Children.Add(Row(Action("译文与术语","edit",GameDetailAction.Manage,"GameManage"),Action("翻译状态",null,GameDetailAction.Diagnostics,"TranslationDiagnostics")));
-        var display=new WC.StackPanel();display.Children.Add(Heading("显示设置"));
-        display.Children.Add(Row(Text("游戏内字体"),Label(state.FontPreference),Action(state.FontEdit,"edit",GameDetailAction.Font,"GameFontEdit")));
-        display.Children.Add(Row(Text("字体大小"),Label(state.FontCapability)));display.Children.Add(Row(Text("译文显示"),Label(state.RenderingCapability)));display.Children.Add(Row(Text("扫描开关"),Label(state.ScanKey),Action(state.ScanKeyEdit,"edit",GameDetailAction.Keys,"GameScanKeyEdit")));
-        display.Children.Add(Row(Action(state.ScreenTranslation,"translate",GameDetailAction.Screen,"GameScreenTranslation")));display.Children.Add(Label(state.ScreenStatus));
-        columns.Children.Add(Card(left));columns.Children.Add(Card(display));Add(columns);bindings.Add(()=>Visible(columns,!state.Modifying&&!state.Notes));
+        var recovery=Action(state.TranslateLaunch,"play",GameDetailAction.TranslateLaunch,"GameReconnect",true);
+        var install=Action(state.Install,"refresh",GameDetailAction.Install,"GameInstall");
+        install.ToolTip=UiLanguage.Text("安装或更新这款游戏用来读取原文、显示译文的组件。");
+        left.Children.Add(Row(translated,screenLaunch,Action(state.ToggleTranslation,"translate",GameDetailAction.Toggle,"GameTranslationToggle",true),recovery,install));
+        bindings.Add(()=>Visible(recovery,!state.Launch.Visible&&state.TranslateLaunch.Visible));
+        left.Children.Add(Label(state.TranslationStatus,true));
+        left.Children.Add(Row(Action(state.PrepareRemaining,"translate",GameDetailAction.PrepareText,"GamePrepareRemaining")));
+        var manage=new WC.StackPanel();manage.Children.Add(Heading("译文管理"));
+        var editions=Action("译文文本","translate",GameDetailAction.TranslationEditions,"GameMixedTranslation");
+        bindings.Add(()=>Visible(editions,host.NativeEditionAvailable));
+        var management=new DetailActionGrid();
+        foreach(var action in new[]{
+            Action(state.PrepareText,"translate",GameDetailAction.PrepareText,"GamePrepare"),editions,
+            Action(state.MissingText,"translate",GameDetailAction.MissingText,"GameMissingText"),
+            Action("译文与术语","edit",GameDetailAction.Manage,"GameManage"),Action("翻译诊断","list",GameDetailAction.Diagnostics,"TranslationDiagnostics"),
+            Action(state.Retry,"refresh",GameDetailAction.Retry,"GameRetry")})
+        {
+            action.Margin=new(0,0,8,6);action.MinWidth=104;action.Height=double.NaN;management.Children.Add(action);
+        }
+        views["TranslationDiagnostics"].ToolTip=UiLanguage.Text("查看连接、取词进度和失败原因。");
+        manage.VerticalAlignment=W.VerticalAlignment.Top;manage.Children.Add(management);manage.Children.Add(Label(state.EntryCoverage,true));
+        var bundled=new WC.CheckBox{Margin=new(0,6,0,0)};
+        manage.Children.Add(bundled);
+        bindings.Add(()=>
+        {
+            string exe=host.GamePathText;
+            if(Section!=1||string.IsNullOrWhiteSpace(exe)){Visible(bundled,false);return;}
+            string target=host.NativeTranslationTarget;
+            bool show=Section==1 && !string.IsNullOrEmpty(exe) && GameNativeLocalization.FindForPage(exe,target).Length>0;
+            Visible(bundled,show);
+            if(!show)return;
+            bundled.Content=UiLanguage.FormatTemplate("游戏自带 {0} 时也照常翻译",TargetLanguageDisplay.DisplayFromCode(target));
+            bundled.IsChecked=GameNativeLocalization.FullTranslation(exe);
+        });
+        bundled.Click+=(_,_)=>{
+            if(host.GameDetail.SelectionPending||refreshing)return;
+            GameNativeLocalization.SetFullTranslation(host.GamePathText,bundled.IsChecked==true);
+            host.RefreshNativeTranslationPreference();
+        };
+        var manageCard=Card(manage);
+        columns.Children.Add(Card(left));columns.Children.Add(manageCard);Add(columns);bindings.Add(()=>{ columns.StackCards=host.StackDetailTranslationCards;Visible(columns,Section==1); });
+        Add(inline);
+        var display=new WC.StackPanel();var options=new WC.StackPanel{Visibility=W.Visibility.Collapsed};
+        var fold=Register("GameDisplayExpand",WpfThemeResources.Button("展开显示设置","down",()=>Visible(options,options.Visibility!=W.Visibility.Visible)));
+        void SetFold(){bool open=options.Visibility==W.Visibility.Visible;WpfThemeResources.SetButton(fold,open?"收起显示设置":"展开显示设置",open?"up":"down");}
+        options.IsVisibleChanged+=(_,_)=>SetFold();bindings.Add(SetFold);
+        var screen=Action(state.ScreenTranslation,"translate",GameDetailAction.Screen,"GameScreenTranslation");
+        display.Children.Add(BalancedRow(Heading("显示设置"),Row(screen,fold)));
+        options.Children.Add(Row(Text("游戏内字体"),Label(state.FontPreference),Action(state.FontEdit,"edit",GameDetailAction.Font,"GameFontEdit")));
+        options.Children.Add(Row(Text("字体大小"),Label(state.FontCapability)));options.Children.Add(Row(Text("译文显示"),Label(state.RenderingCapability)));
+        options.Children.Add(Row(Text("扫描开关"),Label(state.ScanKey),Action(state.ScanKeyEdit,"edit",GameDetailAction.Keys,"GameScanKeyEdit")));
+        options.Children.Add(Label(state.ScreenStatus,true));display.Children.Add(options);
+        var displayCard=Card(display);Add(displayCard);bindings.Add(()=>Visible(displayCard,Section==1));
         // The page owns vertical scrolling. Tables and detail panes retain
         // their bounded viewports, but an entire editor needs no second shell.
         // Speed is a common modification tool for every engine. Keep its
@@ -85,20 +158,44 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         Add(renpy);bindings.Add(()=>Visible(renpy,state.RenpyModification));
         var unsupported=new WC.StackPanel();var common=WpfThemeResources.Button("常用",null,()=>{},true);common.HorizontalAlignment=W.HorizontalAlignment.Left;common.Margin=new(0,0,0,12);
         Register("CommonModificationCategories",common);
-        var commonToggle=Register("CommonModificationToggle",WpfThemeResources.Button("开启修改","play",async()=>{if(!host.GameDetail.SelectionPending)await host.NativeToggleCommonModification();},true));
+        var commonToggle=Register("CommonModificationToggle",WpfThemeResources.Button("开启修改","tool",async()=>{if(!host.GameDetail.SelectionPending)await host.NativeToggleCommonModification();}));
         commonToggle.HorizontalAlignment=W.HorizontalAlignment.Left;commonToggle.Height=36;
-        unsupported.Children.Add(commonToggle);
-        var commonStatus=Register("CommonModificationStatus",TextView(""));unsupported.Children.Add(commonStatus);
+        var commonStatus=Register("CommonModificationStatus",TextView(""));unsupported.Children.Add(Row(commonStatus,commonToggle));
         unsupported.Children.Add(common);
-        bindings.Add(()=>{var action=host.NativeCommonModificationAction;commonToggle.IsEnabled=action.Enabled;WpfThemeResources.SetButton(commonToggle,action.Text,"play",true);commonStatus.Text=UiLanguage.Text(host.NativeCommonModificationStatus);});
-        unsupported.Children.Add(CommonSpeed("UnsupportedCommonSpeed"));unsupported.Children.Add(Text("此游戏暂未提供可读取的通用修改数据。识别到可用能力后，会在这里显示。"));
+        bindings.Add(()=>{var action=host.NativeCommonModificationAction;commonToggle.IsEnabled=action.Enabled;WpfThemeResources.SetButton(commonToggle,action.Text,"tool",false);commonStatus.Text=UiLanguage.Text(host.NativeCommonModificationStatus);});
+        unsupported.Children.Add(CommonSpeed("UnsupportedCommonSpeed", "此游戏暂未提供可读取的通用修改数据。识别到可用能力后，会在这里显示。"));
         Add(unsupported);bindings.Add(()=>Visible(unsupported,state.UnsupportedModification));
-        var diagnostic=Row(Label(state.Diagnostic),Action("查看诊断报告",null,GameDetailAction.Report,"GameDiagnosticReport"));Add(diagnostic);bindings.Add(()=>{Visible(diagnostic,!state.Modifying&&!state.Notes);views["GameDiagnosticReport"].IsEnabled=state.CanOpenDiagnostic;});
-        var files=CreateAction("游戏文件与存档","folder",GameDetailAction.Files,"GameFiles");files.HorizontalAlignment=W.HorizontalAlignment.Left;Add(files);
-        var details=new WC.StackPanel();details.Children.Add(Text("存档位置识别尚未接入，可先打开游戏文件夹。"));foreach(var label in new[]{state.Info,state.Query,state.FileStatus,state.Media,state.CoverDetails,state.Feedback,state.Configuration,state.Hint})details.Children.Add(Label(label,true));Add(details);
-        bindings.Add(()=>{Visible(files,!state.Modifying&&!state.Notes);Visible(details,!state.Modifying&&!state.Notes&&state.FileDetails);WpfThemeResources.SetButton(files,state.FileDetails?"收起游戏文件与存档":"游戏文件与存档","folder");});
-        var pathRow=new WC.Grid();pathRow.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star),MaxWidth=720});pathRow.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});Register("GamePath",path);pathRow.Children.Add(path);
-        var folder=Action(state.FolderOpen,"folder",GameDetailAction.Folder,"GameFolderOpen");folder.Margin=new(12,0,0,0);WC.Grid.SetColumn(folder,1);pathRow.Children.Add(folder);Add(pathRow);bindings.Add(()=>Visible(pathRow,!state.Modifying&&!state.Notes));
+        var gallery=new WpfGalleryControls(host,"GameGallery");
+        WC.ContentControl? galleryOwner=null;
+        bindings.Add(()=>
+        {
+            string id=state.RpgModification?"RpgCommonSpeed":state.NovelModification?"NovelCommonSpeed":state.RenpyModification?"RenpyCommonSpeed":"UnsupportedCommonSpeed";
+            if(state.Modifying&&gallerySlots.TryGetValue(id,out var slot)&&slot!=galleryOwner)
+            {
+                if(galleryOwner!=null)galleryOwner.Content=null;
+                slot.Content=gallery;
+                galleryOwner=slot;
+            }
+            gallery.Refresh(state.Modifying);
+        });
+        var files=new WC.StackPanel();files.Children.Add(Heading("游戏文件与存档"));
+        var pathRow=new WC.Grid();pathRow.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});pathRow.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});
+        Register("GamePath",path);WA.AutomationProperties.SetName(path,UiLanguage.Text("启动文件"));pathRow.Children.Add(path);
+        var folder=Action(state.FolderOpen,"folder",GameDetailAction.Folder,"GameFolderOpen");folder.Margin=new(8,0,0,0);WC.Grid.SetColumn(folder,1);pathRow.Children.Add(folder);
+        files.Children.Add(pathRow);files.Children.Add(Text("存档位置识别尚未接入，可先打开游戏文件夹。"));
+        var details=new WC.StackPanel();foreach(var label in new[]{state.Info,state.Query,state.FileStatus,state.Media,state.CoverDetails,state.Feedback,state.Configuration,state.Hint})details.Children.Add(Label(label,true));
+        var fileMore=new WC.Expander{Header=UiLanguage.Text("文件详情"),Content=details};bindings.Add(()=>fileMore.Header=UiLanguage.Text("文件详情"));files.Children.Add(fileMore);
+        var info=new WC.StackPanel();info.Children.Add(Heading("游戏资料"));
+        var position=Register("GameFileCoverPosition",WpfThemeResources.Button("调整位置",null,()=>{heroSurface.BeginAdjust();heroSurface.BringIntoView();}));
+        var capture=Action("截图作封面","image",GameDetailAction.CaptureCover,"GameCaptureCover");
+        var rename=Action(state.Rename,"edit",GameDetailAction.Rename,"GameRename");
+        info.Children.Add(Row(rename,capture,Action(state.CoverEdit,"image",GameDetailAction.Cover,"GameFileCover"),position));
+        bindings.Add(()=>{capture.IsEnabled=state.CoverEdit.Enabled;position.IsEnabled=host.WpfSessionArtworkSource!=null&&state.CoverEdit.Enabled;});
+        var diagnostic=new WC.StackPanel();diagnostic.Children.Add(Heading("最近诊断"));diagnostic.Children.Add(timing);diagnostic.Children.Add(Label(state.Diagnostic,true));
+        diagnostic.Children.Add(Row(Action("查看诊断报告",null,GameDetailAction.Report,"GameDiagnosticReport"),
+            Action("打开诊断报告目录","folder",GameDetailAction.ReportFolder,"GameReportFolder")));
+        bindings.Add(()=>views["GameDiagnosticReport"].IsEnabled=state.CanOpenDiagnostic);
+        foreach(var group in new[]{files,info,diagnostic}){var item=Card(group);Add(item);bindings.Add(()=>Visible(item,Section==4));}
         Loaded+=(_,_)=>Refresh();
         // An empty grid or an exhausted inner scroller must not swallow the
         // wheel. Observe handled events too, and route only at its boundary.
@@ -106,9 +203,9 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
             new System.Windows.Input.MouseWheelEventHandler((_,e)=>WpfScrollRouting.BubbleAtBoundary(this,e)),true);
     }
     private T Register<T>(string id,T view) where T:W.FrameworkElement {views.Add(id,view);WA.AutomationProperties.SetAutomationId(view,id);return view;}
-    private W.FrameworkElement CommonSpeed(string id)
+    private W.FrameworkElement CommonSpeed(string id,string? description=null)
     {
-        var speed=Register(id,new WpfGameSpeedControl{Margin=new(0,8,0,12)});
+        var speed=Register(id,new WpfGameSpeedControl(compact:true));
         speed.Commit=async rate=>
         {
             await host.NativeSetGameSpeed(rate);
@@ -117,11 +214,14 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
             speed.SetState(host.NativeGameSpeedState);
         };
         var panel=new WC.StackPanel();panel.Children.Add(speed);
+        var groups=new WC.StackPanel();groups.Children.Add(Card(panel));
+        if(description!=null)groups.Children.Add(Text(description));
+        gallerySlots[id]=new WC.ContentControl();var galleryCard=Card(gallerySlots[id]);galleryCard.Margin=new(0,8,0,0);groups.Children.Add(galleryCard);
         var skip=Register(id+"StorySkip",WpfThemeResources.Button("快进到下一处选择","play",async()=>await host.NativeStorySkip(false)));
         var stop=Register(id+"StorySkipStop",WpfThemeResources.Button("停止快进",null,async()=>await host.NativeStorySkip(true)));
-        var story=Row(skip,stop);panel.Children.Add(story);
-        var hint=Text("剧情快进会跳过未读对白，遇到选择时停止。倍速无效时可使用此功能。");panel.Children.Add(hint);
-        bindings.Add(()=>{speed.SetState(host.NativeGameSpeedState);Visible(story,host.NativeStorySkipVisible);Visible(hint,host.NativeStorySkipVisible);skip.IsEnabled=stop.IsEnabled=host.NativeStorySkipEnabled;});return panel;
+        var story=new WC.StackPanel();story.Children.Add(Row(skip,stop));var storyCard=Card(story);storyCard.Margin=new(0,8,0,0);groups.Children.Add(storyCard);
+        var hint=Text("剧情快进会跳过未读对白，遇到选择时停止。倍速无效时可使用此功能。");story.Children.Add(hint);
+        bindings.Add(()=>{Visible(galleryCard,host.NativeGalleryVisible);speed.SetState(host.NativeGameSpeedState);Visible(storyCard,host.NativeStorySkipVisible);skip.IsEnabled=stop.IsEnabled=host.NativeStorySkipEnabled;});return groups;
     }
     private void Add(W.FrameworkElement view){view.Margin=new(0,0,0,12);content.Children.Add(view);}
     private static void Visible(W.FrameworkElement view,bool show)=>view.Visibility=show?W.Visibility.Visible:W.Visibility.Collapsed;
@@ -140,7 +240,7 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         var text=TextView(state.Text);bindings.Add(()=>{text.Text=UiLanguage.Text(state.Text);Visible(text,state.Visible&&(!hideEmpty||state.Text.Length>0));});return text;
     }
     private static WC.WrapPanel Row(params W.FrameworkElement[] children)=>WpfActionLayout.Row(children);
-    private static WC.Border Card(W.FrameworkElement content){var card=new WC.Border{Child=content,Padding=new(16),BorderThickness=new(1),CornerRadius=new(4)};card.SetResourceReference(WC.Border.BorderBrushProperty,"Fusion.Border");return card;}
+    internal static WC.Border Card(W.FrameworkElement content){var card=new WC.Border{Child=content,Padding=new(16),BorderThickness=new(1),CornerRadius=new(4)};card.SetResourceReference(WC.Border.BorderBrushProperty,"Fusion.Border");return card;}
     private WC.Button Action(string text,string? icon,GameDetailAction action,string id,bool primary=false,bool overlay=false)
     {
         var button=CreateAction(text,icon,action,id,primary);
@@ -148,11 +248,11 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
     }
     private WC.Button CreateAction(string text,string? icon,GameDetailAction action,string id,bool primary=false)
     {
-        var button=Register(id,WpfThemeResources.Button(text,icon,()=>{if(!host.GameDetail.SelectionPending)host.NativeGameAction(action);},primary));button.Height=36;button.MinWidth=text.Length>0?72:36;return button;
+        var button=Register(id,WpfThemeResources.Button(text,icon,()=>{Dispatch(action,id);},primary));button.Height=36;button.MinWidth=text.Length>0?72:36;return button;
     }
     private WC.Button Action(DesktopActionState state,string? icon,GameDetailAction action,string id,bool primary=false,bool overlay=false)
     {
-        var button=Register(id,WpfThemeResources.Button(state.Text,icon,()=>{if(!host.GameDetail.SelectionPending)host.NativeGameAction(action);},primary));button.Height=36;button.MinWidth=state.Text.Length>0?72:36;
+        var button=Register(id,WpfThemeResources.Button(state.Text,icon,()=>{Dispatch(action,id);},primary));button.Height=36;button.MinWidth=state.Text.Length>0?72:36;
         // Bind a changing caption once. Replaying the initial caption before
         // the current one rebuilt the button's icon/text on every status tick.
         bindings.Add(()=>{button.IsEnabled=state.Enabled;Visible(button,state.Visible);WpfThemeResources.SetButton(button,state.Text,icon,primary,coverOverlay:overlay&&host.WpfSessionArtworkSource is not null);});return button;
@@ -161,6 +261,33 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
     {
         var button=Action(state,icon,action,id);button.SetResourceReference(W.FrameworkElement.StyleProperty,"Fusion.TabButton");bindings.Add(()=>{button.Background=WM.Brushes.Transparent;button.BorderThickness=new(0,0,0,state.Primary?2:0);button.SetResourceReference(WC.Control.BorderBrushProperty,"Fusion.Accent");});return button;
     }
+    private void Dispatch(GameDetailAction action,string id)
+    {
+        if(host.GameDetail.SelectionPending)return;
+        if(action is GameDetailAction.PrepareText or GameDetailAction.TranslationEditions or GameDetailAction.MissingText or GameDetailAction.Manage or GameDetailAction.Diagnostics)
+            _=inline.Open(action,prepareNow:id=="GamePrepareRemaining");
+        else host.NativeGameAction(action);
+    }
+    private WC.Button SectionTab(string title,string icon,int section,GameDetailAction action,string id)
+    {
+        var button=Action(title,icon,action,id);button.SetResourceReference(W.FrameworkElement.StyleProperty,"Fusion.TabButton");
+        bindings.Add(()=>{button.Background=WM.Brushes.Transparent;button.BorderThickness=new(0,0,0,Section==section?2:0);button.SetResourceReference(WC.Control.BorderBrushProperty,"Fusion.Accent");});
+        return button;
+    }
+    internal static W.FrameworkElement BalancedRow(W.FrameworkElement left,W.FrameworkElement right)
+    {
+        var grid=new ActionHeaderGrid();grid.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});grid.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});
+        right.HorizontalAlignment=W.HorizontalAlignment.Right;right.VerticalAlignment=W.VerticalAlignment.Center;
+        grid.Children.Add(left);WC.Grid.SetColumn(right,1);grid.Children.Add(right);return grid;
+    }
+    private sealed class ActionHeaderGrid:WC.Grid
+    {
+        protected override W.Size MeasureOverride(W.Size available)
+        {
+            if(double.IsFinite(available.Width))ColumnDefinitions[1].MaxWidth=available.Width*.45;
+            return base.MeasureOverride(available);
+        }
+    }
     private WC.Button Menu(string text,string? icon,string kind,string id,bool primary=false)
     {
         WC.Button? button=null;button=Register(id,WpfThemeResources.Button(text,icon,()=>{if(!host.GameDetail.SelectionPending)host.NativeGameMenu(kind,button!);},primary));button.Height=36;button.MinWidth=36;bindings.Add(()=>WpfThemeResources.SetButton(button,text,icon,primary));return button;
@@ -168,16 +295,9 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
     private W.FrameworkElement Hero()
     {
         var text=new WC.StackPanel();var row=new HeroTitleRow();row.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto,MaxWidth=680});row.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});row.Children.Add(title);
-        var rename=Action("","edit",GameDetailAction.Rename,"GameRename",overlay:true);
-        rename.Width=rename.MinWidth=36;rename.Padding=new(7);rename.Margin=new(10,0,0,0);rename.VerticalAlignment=W.VerticalAlignment.Center;
-        bindings.Add(()=>{rename.IsEnabled=host.GameDetail.Rename.Enabled;Visible(rename,host.GameDetail.Rename.Visible);rename.ToolTip=UiLanguage.Text(host.GameDetail.Rename.Text);WA.AutomationProperties.SetName(rename,UiLanguage.Text(host.GameDetail.Rename.Text));});
-        var capture=Action("截图作封面","image",GameDetailAction.CaptureCover,"GameCaptureCover",overlay:true);
-        capture.Margin=new(8,0,0,0);capture.VerticalAlignment=W.VerticalAlignment.Center;
-        bindings.Add(()=>{capture.IsEnabled=host.GameDetail.CoverEdit.Enabled;});
-        var titleActions=new WC.StackPanel{Orientation=WC.Orientation.Horizontal};titleActions.Children.Add(rename);titleActions.Children.Add(capture);
-        WC.Grid.SetColumn(titleActions,1);row.Children.Add(titleActions);subtitle.Margin=new(0,8,0,0);text.Children.Add(row);text.Children.Add(subtitle);
+        subtitle.Margin=new(0,2,0,0);text.Children.Add(row);text.Children.Add(subtitle);text.Children.Add(Register("GameDetailTags",gameTags));
         var edit=Action(host.GameDetail.CoverEdit,"image",GameDetailAction.Cover,"GameCoverEdit",overlay:true);
-        heroSurface=new(artwork,text,edit){SaveFrame=host.NativeSaveCoverFrame};
+        heroSurface=new(artwork,text,edit){SaveFrame=host.NativeSaveCoverFrame,CompactCover=!host.LargeDetailCover};
         var border=Register("GameHero",new WC.Border{Child=heroSurface,CornerRadius=new(8)});return border;
     }
     internal void Refresh()
@@ -187,7 +307,8 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         {
             content.IsHitTestVisible=!host.GameDetail.SelectionPending;
             if(host.GameDetail.SelectionPending)return;
-            var section=(host.GamePathText.ToUpperInvariant(),host.GameDetail.Modifying,host.GameDetail.Notes);
+            var section=(host.GamePathText.ToUpperInvariant(),Section);
+            inline.SetContext(section.Item1,host.NativeWorkspaceProfileId(true)+"|"+host.NativeGameProfileSummary,Section);
             if(displayedSection!=section)
             {
                 if(displayedSection is {} previous)sectionScroll[previous]=VerticalOffset;
@@ -200,7 +321,9 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
                     ScrollToVerticalOffset(saved);
                 }));
             }
-            foreach(var binding in bindings)binding();title.Text=host.WpfSessionTitle;title.ToolTip=title.Text;subtitle.Text=host.WpfSessionSubtitle;path.Text=host.GamePathText;
+            foreach(var binding in bindings)binding();title.Text=host.WpfSessionTitle;title.ToolTip=title.Text;subtitle.Text=host.WpfSessionSubtitle;Visible(subtitle,!string.IsNullOrWhiteSpace(subtitle.Text));path.Text=host.GamePathText;
+            gameTags.SetTags(host.WpfSessionTags,host.WpfSessionArtworkSource is not null);
+            heroSurface.CompactCover=!host.LargeDetailCover;
             heroSurface.SetArtworkSource(host.WpfSessionArtworkSource,host.WpfSessionCoverFrame);subtitle.ToolTip=subtitle.Text;
             title.Foreground=host.WpfSessionArtworkSource is null?WpfDrawing.Brush(UiTheme.Current.Text):WM.Brushes.White;
             subtitle.Foreground=host.WpfSessionArtworkSource is null?WpfDrawing.Brush(UiTheme.Current.SecondaryText):WM.Brushes.Gainsboro;
@@ -209,9 +332,13 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
             profile.SelectedItem=profileChoices.FirstOrDefault(x=>x.Id==host.NativeWorkspaceProfileId(true));
             notes.Refresh();novel.Refresh();renpy.Refresh();
         }
+        catch(GameLibraryReadException ex)
+        {
+            AppLog.Write("library-refresh",SafeDiagnosticOutput.ExceptionSummary(ex));
+        }
         finally{refreshing=false;}
     }
-    public void Dispose(){disposed=true;sectionRevision++;host.GameDetailChanged -= refreshQueue.Request;refreshQueue.Dispose();heroSurface.SetArtwork(null);notes.Dispose();novel.Dispose();renpy.Dispose();}
+    public void Dispose(){disposed=true;sectionRevision++;host.GameDetailChanged -= refreshQueue.Request;refreshQueue.Dispose();inline.Dispose();heroSurface.SetArtwork(null);notes.Dispose();novel.Dispose();renpy.Dispose();}
     private sealed class HeroTitleRow : WC.Grid
     {
         protected override W.Size MeasureOverride(W.Size availableSize)
@@ -231,12 +358,41 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
             return base.MeasureOverride(availableSize);
         }
     }
+    private sealed class DetailActionGrid : System.Windows.Controls.Primitives.UniformGrid
+    {
+        internal DetailActionGrid()
+        {
+            HorizontalAlignment=W.HorizontalAlignment.Left;Margin=new(0,4,-8,-6);
+        }
+
+        protected override W.Size MeasureOverride(W.Size available)
+        {
+            double cellWidth=112;
+            foreach(W.FrameworkElement action in Children)
+            {
+                if(action.Visibility==W.Visibility.Collapsed)continue;
+                action.Measure(new(double.PositiveInfinity,double.PositiveInfinity));
+                cellWidth=Math.Max(cellWidth,action.DesiredSize.Width);
+            }
+            int visible=Children.OfType<W.FrameworkElement>().Count(child=>child.Visibility!=W.Visibility.Collapsed);
+            int count=Math.Max(1,Math.Min(visible,(int)(Math.Min(available.Width,cellWidth*visible)/cellWidth)));
+            if(Columns!=count)Columns=count;
+            return base.MeasureOverride(available);
+        }
+    }
+
     private sealed class TranslationColumns : WC.Grid
     {
         private bool? stacked;
+        private bool stackCards;
+        internal bool StackCards
+        {
+            get => stackCards;
+            set { if(stackCards!=value){stackCards=value;InvalidateMeasure();} }
+        }
         protected override W.Size MeasureOverride(W.Size availableSize)
         {
-            bool stack = availableSize.Width < 760;
+            bool stack = stackCards || availableSize.Width < 760;
             if (stacked != stack)
             {
                 stacked = stack;
@@ -254,6 +410,8 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
 
 public sealed partial class MainForm
 {
+    internal string NativeTranslationTarget=>EmbeddedSettings.TargetLanguage;
+    internal void RefreshNativeTranslationPreference()=>RenderGameSessionState();
     internal event Action? GameDetailChanged;
     private void NotifyNativeGameDetailChanged() => GameDetailChanged?.Invoke();
     internal Control[] WpfSessionModules => [];

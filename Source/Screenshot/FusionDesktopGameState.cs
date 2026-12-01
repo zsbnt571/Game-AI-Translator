@@ -70,6 +70,13 @@ internal sealed partial class FusionAdapterInstaller
     }
     internal DesktopGameState InspectDesktop(GameInfo game,ApiSettings settings,string key,bool force,string? selectionStamp=null)
     {
+        var result=InspectDesktopCore(game,settings,key,force,selectionStamp);
+        if(File.Exists(game.ExePath)&&GameCapabilities.EmbeddedTranslation(result.Game)&&GameComponentSafety.Inspect(result.Game).State.Evidence.Length>0)
+            return result with{Action=GameComponentSafety.RetryLabel,ActionHint=GameComponentSafety.BlockedHint};
+        return result;
+    }
+    private DesktopGameState InspectDesktopCore(GameInfo game,ApiSettings settings,string key,bool force,string? selectionStamp)
+    {
         if(!File.Exists(game.ExePath))return LibraryGameAvailability.State(game);
         var detection=DetectionStamp(game);
         if(selectionStamp==detection){detectedGame=game;detectionStamp=detection;}
@@ -82,10 +89,34 @@ internal sealed partial class FusionAdapterInstaller
             string embeddedStamp="embedded|"+EmbeddedGameAdapters.InspectionStamp(game);
             if(!force&&desktopStamp==embeddedStamp&&desktopState is not null)return desktopState with{Process=process};
             bool embeddedInstalled=IsInstalled(game);desktopStamp=embeddedStamp;
-            return desktopState=new(game,HasRecord(game),embeddedInstalled,embeddedInstalled?game.Engine+" 翻译组件":"未安装翻译组件","应用翻译",null,game.Details,process,"从软件启动后可随时开关翻译；已有译文优先显示，未译文本继续后台处理。");
+            return desktopState=new(game,HasRecord(game),embeddedInstalled,embeddedInstalled?game.Engine+" 翻译组件":"未安装翻译组件",embeddedInstalled?"更新翻译组件":"安装翻译组件",null,game.Details,process,"从软件启动后可随时开关翻译；已有译文优先显示，未译文本继续后台处理。");
         }
-        if(game.AdapterId=="renpy")return new(game,HasRecord(game),IsInstalled(game),IsInstalled(game)?"Ren’Py 翻译组件":"未安装翻译组件","应用翻译",null,game.Details,process,"普通启动保持翻译关闭；游戏连接后，可在游玩时开启翻译。");
-        return new(game,HasRecord(game),false,"此游戏尚无配套适配","安装翻译",null,game.Details,process,"未登记此构建的内嵌适配，可单独启动游戏。");
+        if(game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz")
+        {
+            string root=Path.GetDirectoryName(game.ExePath)!;
+            string record=Path.Combine(RpgMakerDataAdapter.Storage(game.ExePath),"install.json");
+            string stamp=string.Join('|',detection,File.GetLastWriteTimeUtc(record).Ticks,
+                File.GetLastWriteTimeUtc(Path.Combine(root,RpgMakerDataAdapter.ScriptName)).Ticks,
+                File.GetLastWriteTimeUtc(Path.Combine(root,"www",RpgMakerDataAdapter.ScriptName)).Ticks);
+            if(!force&&desktopStamp==stamp&&desktopState!=null)return desktopState with{Process=process};
+            bool installed=false;bool recorded=File.Exists(record);
+            if(recorded)
+            {
+                try {installed=RpgMakerDataAdapter.Installed(game.ExePath);}
+                catch(Exception ex) when(ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
+                { /* Keep ordinary launch available if the adapter journal cannot be verified. */ }
+            }
+            desktopStamp=stamp;
+            return desktopState=new(game,recorded,installed,installed?"RPG 连接组件":recorded?"安装需核对":"未安装翻译组件",
+                installed?"更新翻译组件":"安装翻译组件",null,game.Details,process,"翻译和修改可分别开启。");
+        }
+        if(game.AdapterId=="renpy")
+        {
+            bool installed=IsInstalled(game);
+            return new(game,HasRecord(game),installed,installed?"Ren’Py 翻译组件":"未安装翻译组件",
+                installed?"更新翻译组件":"安装翻译组件",null,game.Details,process,"普通启动保持翻译关闭；游戏连接后，可在游玩时开启翻译。");
+        }
+        return new(game,HasRecord(game),false,"此游戏尚无配套适配","安装翻译组件",null,game.Details,process,"未登记此构建的内嵌适配，可单独启动游戏。");
     }
 }
 
@@ -238,7 +269,7 @@ public sealed partial class MainForm
         _restoreGameButton!.Visible=s?.HasRecord==true;
         _gameConfiguration.Visible=game is not null;
         if(_gameSessionPage is null)_installGameButton.Enabled=supported&&stopped&&!busy;
-        _installGameButton.Text=s?.Action??"安装翻译";
+        _installGameButton.Text=s?.Action??"安装翻译组件";
         _installGameButton.FlatAppearance.BorderSize=1;
         if(_gameSessionPage is null)_launchGameButton!.Enabled=supported&&stopped&&!busy;
         if(_gameSessionPage is null&&_plainLaunchButton is not null){_plainLaunchButton.Enabled=game is not null&&stopped&&!busy;_plainLaunchButton.Visible=true;}

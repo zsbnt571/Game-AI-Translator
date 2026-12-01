@@ -161,7 +161,7 @@ namespace Fusion.UnityEmbedded
             internal PropertyInfo Size;internal object OriginalSize,OwnedSize;
             internal PropertyInfo FitSize,FitMax;internal int OriginalFitSize,OwnedFitSize,OriginalFitMax,OwnedFitMax;
             internal bool CompleteReveal,AtlasReady,EarlyTmpReveal,KnownCompleteBuffer;
-            internal string FontReason,AtlasStatus,FontStage,FontFailureStage,FontFailureReason,StaticFontStatus;
+            internal string FontReason,FontStatusSummary,AtlasStatus,FontStage,FontFailureStage,FontFailureReason,StaticFontStatus;
             internal int AtlasGlyphCode,AtlasGlyphSize,AtlasGlyphStyle,AtlasRunCount,FontFallbackAttempts;
             internal object AtlasGlyphMinY,AtlasGlyphMaxY,AtlasFaceAscent,AtlasFaceLineHeight,AtlasFaceSize;
             internal readonly IncrementalTextState Incremental=new IncrementalTextState();
@@ -237,6 +237,20 @@ namespace Fusion.UnityEmbedded
         readonly bool il2Cpp;readonly Queue<Binding> lateTargets=new Queue<Binding>();
         readonly Queue<Binding> pendingRefresh=new Queue<Binding>();readonly HashSet<Binding> refreshQueued=new HashSet<Binding>(),frameVisited=new HashSet<Binding>();
         readonly Queue<Binding> restoreQueue=new Queue<Binding>();bool restoreSession;
+        int disableRequested;
+
+        object ScheduleDisable()
+        {
+            Interlocked.Exchange(ref disableRequested,1);
+            return Map("enabled",false,"restoreScheduled",true);
+        }
+
+        void RestoreIfScheduled()
+        {
+            if(Interlocked.Exchange(ref disableRequested,0)==0)return;
+            Disable();
+            PumpRestoreSlice(true);
+        }
         int lastRestoreCount;long restoreSlices;
         double startupIndexMilliseconds,lastLookupMilliseconds,maxLookupMilliseconds,lastRestoreMilliseconds,maxRestoreMilliseconds,lastLateMilliseconds,maxLateMilliseconds;long lastMetricsAt;
         readonly Action<string> log;readonly Stopwatch timer=Stopwatch.StartNew();
@@ -247,7 +261,7 @@ namespace Fusion.UnityEmbedded
         int tickCount;long lastTickMilliseconds;string closeReason="dispose";
         readonly Queue<object> discovered=new Queue<object>();object dynamicFont; readonly Dictionary<Type,object> tmpFonts=new Dictionary<Type,object>();
         MethodInfo canvasRemove;object canvasCallback;Action canvasManagedCallback;bool inCanvas;
-        long fontRetryAt;string lastFontError;int writebackConfirmed,writebackFailed,canvasCacheHits,rawCaptureCount;
+        string lastFontError;int writebackConfirmed,writebackFailed,canvasCacheHits,rawCaptureCount;
         int atlasGeneration,atlasRefreshedGeneration,atlasRefreshes,atlasCapacityFailures,completeRevealCaptures,earlyTmpRevealSubstitutions;
         readonly HashSet<int> rebuiltAtlasFonts=new HashSet<int>();bool atlasFontOverflow;
         MethodInfo fontAtlasRemove;object fontAtlasCallback;Delegate fontAtlasManagedCallback;
@@ -316,6 +330,7 @@ namespace Fusion.UnityEmbedded
         }
         public void Tick()
         {
+            RestoreIfScheduled();
             ReleaseRetiredFonts();
             if(stopped)return;if(disconnected){engineClock.Disable();Disable();if(restoreQueue.Count==0)Dispose();return;}
             Interlocked.Exchange(ref lastTickMilliseconds,timer.ElapsedMilliseconds);
@@ -348,6 +363,7 @@ namespace Fusion.UnityEmbedded
         }
         public void LateTick()
         {
+            RestoreIfScheduled();
             if(stopped||disconnected||!enabled)return;
             RefreshFontMeshes();
             // Both backends recheck known UI after ordinary Update callbacks. This
@@ -1255,6 +1271,7 @@ namespace Fusion.UnityEmbedded
         }
         void BeforeCanvasRender()
         {
+            RestoreIfScheduled();
             if(stopped||disconnected||!enabled||translations.Count+startupTranslations.Count==0||writing||inCanvas)return;inCanvas=true;
             try
             {
@@ -1355,7 +1372,7 @@ namespace Fusion.UnityEmbedded
                 case "translationPrepare": object preserve;bool keepStartup=request.TryGetValue("preserveStartup",out preserve)&&preserve is bool&&(bool)preserve;if(!keepStartup){startupTranslations.Clear();startupLookup.Clear();}epoch++;preparing=true;staged.Clear();stagedLookup.Clear();visible.Clear();queued.Clear();ahead.Clear();aheadQueued.Clear();return PrepareCharacters(request);
                 case "translationEnable":RestoreIndependentFonts();if(independentFonts.Values.Any(HasFontOwnership))throw new InvalidOperationException("The previous font is still being restored. Try again after the game resumes.");if(preparing){var oldCache=translations;translations=staged;staged=oldCache;staged.Clear();var oldIndex=lookup;lookup=stagedLookup;stagedLookup=oldIndex;stagedLookup.Clear();preparing=false;}enabled=true;restoreSession=false;restoreQueue.Clear();ScheduleRefresh(null);scanAt=0;return Map("epoch",epoch,"enabled",true,"writebackPending",pendingRefresh.Count);
                 case "translationDisable":Disable();int restorePending=restoreQueue.Count;return Map("epoch",epoch,"enabled",false,"restorePending",restorePending,"restored",restorePending==0);
-                case "translationPoll":var result=new List<string>();while(visible.Count>0&&result.Count<128){string value=visible.Dequeue();queued.Remove(value);result.Add(value);}var later=new List<string>();while(ahead.Count>0&&later.Count<128){string value=ahead.Dequeue();aheadQueued.Remove(value);if(!result.Contains(value)&&!queued.Contains(value))later.Add(value);}var poll=Map("epoch",epoch,"texts",result,"ahead",later);PollCharacters(request,poll);AddProgress(poll);return poll;
+                case "translationPoll":var result=new List<string>();while(visible.Count>0&&result.Count<128){string value=visible.Dequeue();queued.Remove(value);result.Add(value);}var later=new List<string>();while(ahead.Count>0&&later.Count<128){string value=ahead.Dequeue();aheadQueued.Remove(value);if(!result.Contains(value)&&!queued.Contains(value))later.Add(value);}var poll=Map("epoch",epoch,"texts",result,"ahead",later,"activeTextLanguage",ActiveTextLanguage());PollCharacters(request,poll);AddProgress(poll);return poll;
                 case "translationCatalog":return Map("total",0,"next",0,"skipped",0,"texts",new string[0]);
                 case "translationApply":
                         if(Number(request,"epoch",-1)!=epoch)throw new InvalidOperationException("Translation session changed; stale result rejected.");
@@ -1379,7 +1396,7 @@ namespace Fusion.UnityEmbedded
                         "nativePreprocessorBindings",nativeProcessorBindings,"nativePreprocessorHits",nativeProcessorHits,"nativePreprocessorSemantics","render-input-projection-not-property-writeback",
                         "completeCallCaptures",completeCallCaptures,"completeCallCacheHits",completeCallCacheHits,"completeDisplaySites",displaySources==null?0:displaySources.CallSitesInstalled,"completeDisplayFailures",displaySources==null?0:displaySources.Failures,"completeDisplayBudgetStops",displaySources==null?0:displaySources.BudgetStops,
                         "companyName",ApplicationString("companyName"),"productName",ApplicationString("productName"),"persistentDataPath",ApplicationString("persistentDataPath"),"unityVersion",ApplicationString("unityVersion"),
-                        "deferredComponents",CustomFontSelected?bindings.Values.Count(b=>Alive(b.Target)&&b.DeferredCustomFontRevision==fontPreferenceRevision):0,"fontWarning",CustomFontSelected&&bindings.Values.Any(b=>Alive(b.Target)&&b.DeferredCustomFontRevision==fontPreferenceRevision)?"Custom font unavailable for this component; default translation font retained.":"","fontStatus",fontStatus,"staticFontStatus",staticTmpFonts.Status,"staticFontPages",staticTmpFonts.PageCount,"staticFontClones",staticTmpFonts.CloneCount,"staticFontMaterialAdjustments",staticTmpFonts.MaterialAdjustments,"fontsOwned",bindings.Values.Count(b=>b.OwnedFont!=null),"fontBlockedBindings",bindings.Values.Count(b=>b.FontBlocked),"revealingBindings",bindings.Values.Count(b=>b.Revealing),"rawCaptureCount",rawCaptureCount,"rawCaptureCountSemantics","lifetime-component-source-transitions","framePolling",true,"discoveryIntervalMs",il2Cpp?200:400,"captureFamilies",textTypes.Select(t=>t.FullName).ToArray(),
+                        "deferredComponents",CustomFontSelected?bindings.Values.Count(b=>Alive(b.Target)&&b.DeferredCustomFontRevision==fontPreferenceRevision):0,"fontWarning",CustomFontSelected&&bindings.Values.Any(b=>Alive(b.Target)&&b.DeferredCustomFontRevision==fontPreferenceRevision)?"Custom font unavailable for this component; default translation font retained.":"","fontStatus",CurrentFontStatus(),"staticFontStatus",staticTmpFonts.Status,"staticFontPages",staticTmpFonts.PageCount,"staticFontClones",staticTmpFonts.CloneCount,"staticFontMaterialAdjustments",staticTmpFonts.MaterialAdjustments,"fontsOwned",bindings.Values.Count(b=>b.OwnedFont!=null),"fontBlockedBindings",bindings.Values.Count(b=>b.FontBlocked),"revealingBindings",bindings.Values.Count(b=>b.Revealing),"rawCaptureCount",rawCaptureCount,"rawCaptureCountSemantics","lifetime-component-source-transitions","framePolling",true,"discoveryIntervalMs",il2Cpp?200:400,"captureFamilies",textTypes.Select(t=>t.FullName).ToArray(),
                         "completeRevealCaptures",completeRevealCaptures,"earlyTmpRevealSubstitutions",earlyTmpRevealSubstitutions,"earlyTmpRevealBindings",bindings.Values.Count(b=>b.EarlyTmpReveal&&b.Applied!=null),"fontAtlasRefreshes",atlasRefreshes,"fontAtlasCapacityFailures",atlasCapacityFailures,"fontAtlasEventAvailable",fontAtlasCallback!=null,"legacyAutoFonts",legacyAutoFonts.Count,"startupExactCache",startupTranslations.Count,"preRenderAvailable",canvasCallback!=null,"canvasCacheHits",canvasCacheHits,"writebacksConfirmed",writebackConfirmed,"writebacksFailed",writebackFailed,
                         "discoveryFailures",discoveryFailures.Values.OrderBy(f=>f.Family).ThenBy(f=>f.Stage).Select(f=>Map("family",f.Family,"stage",f.Stage,"errorType",f.Error,"count",f.Count)).ToArray(),
                         "unsupportedFamilies",unsupportedNativeTypes.OrderBy(t=>t.FullName).Select(t=>Map("family",t.FullName,"reason","native-type-unavailable")).ToArray(),
@@ -1490,11 +1507,11 @@ namespace Fusion.UnityEmbedded
             if(disconnected)ReleaseProcessor(binding);
             binding.Incremental.Reset();
         }
-        void PumpRestoreSlice()
+        void PumpRestoreSlice(bool beforeRender=false)
         {
             if(enabled||restoreQueue.Count==0)return;
             long started=timer.ElapsedTicks,until=started+Stopwatch.Frequency/500;int count=0,available=restoreQueue.Count;
-            while(count<available&&count<64&&(count==0||timer.ElapsedTicks<until))
+            while(count<available&&(beforeRender||(count<64&&(count==0||timer.ElapsedTicks<until))))
             {
                 var binding=restoreQueue.Dequeue();count++;
                 Binding registered;
@@ -1542,7 +1559,7 @@ namespace Fusion.UnityEmbedded
             var savedUi=uiFonts.ToArray();var savedTmp=tmpFonts.ToArray();var savedAuto=legacyAutoFonts.ToArray();var savedDynamic=dynamicFont;
             try
             {
-                CustomFontPath="";CustomFontFamily="";binding.FontRetryAt=0;fontRetryAt=0;uiFonts.Clear();foreach(var row in deferredUiFonts)uiFonts[row.Key]=row.Value;tmpFonts.Clear();foreach(var row in deferredTmpFonts)tmpFonts[row.Key]=row.Value;legacyAutoFonts.Clear();legacyAutoFonts.AddRange(deferredAutoFonts);dynamicFont=deferredDynamicFont;
+                CustomFontPath="";CustomFontFamily="";binding.FontRetryAt=0;uiFonts.Clear();foreach(var row in deferredUiFonts)uiFonts[row.Key]=row.Value;tmpFonts.Clear();foreach(var row in deferredTmpFonts)tmpFonts[row.Key]=row.Value;legacyAutoFonts.Clear();legacyAutoFonts.AddRange(deferredAutoFonts);dynamicFont=deferredDynamicFont;
                 bool ready=PrepareSelectedFont(binding,target,text);
                 if(ready)fontStatus="Custom font unavailable for this component; default translation font retained.";
                 return ready;
@@ -1624,6 +1641,7 @@ namespace Fusion.UnityEmbedded
                 // rejected write as a lease for the existing restore retry path.
                 if(!ready)RestoreFont(binding,target);
                 else {binding.FontFailureStage=null;binding.FontFailureReason=null;}
+                if(ready)binding.FontStatusSummary=null;
                 FontReady(binding,ready);binding.FontBlocked=!ready;binding.FontReason=ready?null:(binding.FontFailureReason??fontStatus);
             }
         }
@@ -1660,22 +1678,16 @@ namespace Fusion.UnityEmbedded
                 if(binding.AtlasStatus=="legacy-atlas-budget"&&binding.AtlasFontId==Id(existing)&&binding.AtlasText==text&&timer.ElapsedMilliseconds<binding.AtlasCheckAt){FontFailure(binding,"glyph-warmup-pending");return false;}
                 bool emptyHanPlaceholder=binding.AtlasStatus=="legacy-empty-han-placeholder";
                 if(acceptExisting&&Alive(binding.OwnedFont)&&SameUnityObject(existing,binding.OwnedFont)&&PopulateFont(existing,text)&&FontContains(existing,text,binding.Source)&&PrepareLegacyAtlas(binding,target,existing,text))return true;
-                if(timer.ElapsedMilliseconds<fontRetryAt||timer.ElapsedMilliseconds<binding.FontRetryAt)return false;
+                if(timer.ElapsedMilliseconds<binding.FontRetryAt)return false;
+                binding.FontStatusSummary=null;
                 if(!CustomFontSelected&&fontProperty.PropertyType.FullName=="TMPro.TMP_FontAsset")
                 {
-                    binding.FontStage="static-tmp";
-                    object staticFont=staticTmpFonts.Prepare(existing,text,binding.Source);
-                    binding.StaticFontStatus=staticTmpFonts.Status;
-                    if(Alive(staticFont)&&FontContains(staticFont,text,binding.Source))
-                    {
-                        if(SameUnityObject(existing,staticFont))return true;
-                        // This clone retains the original atlas, so preserve this
-                        // control's outline/glow preset for its original glyphs.
-                        if(!AssignFont(binding,target,fontProperty,existing,staticFont,true)){FontFailure(binding,"static-font-writeback-unconfirmed");return false;}
-                        binding.AtlasStatus="static-SDF-pages";fontStatus="static CJK fallback assigned; native glyph lookup confirmed";lastFontError=null;return true;
-                    }
+                    binding.FontStage="game-tmp";
+                    var gameFace=GameFont(fontProperty.PropertyType,existing,text,binding.Source);
+                    if(Alive(gameFace)&&AssignFont(binding,target,fontProperty,existing,gameFace,false))
+                    {fontStatus="game TMP font assigned; glyph coverage confirmed";return true;}
                 }
-                object replacement=null;var fontType=FindType("UnityEngine.Font");
+                string factoryDetail="system font factory unavailable";object replacement=null;var fontType=FindType("UnityEngine.Font");
                 binding.FontStage="fallback-font";
                 if(fontType!=null&&fontProperty.PropertyType==fontType)
                 {
@@ -1695,17 +1707,27 @@ namespace Fusion.UnityEmbedded
                 else
                 {
                     var assetType=fontProperty.PropertyType;
+                    string systemRequired=required;
+                    if(!CustomFontSelected&&gameTmpFonts.Count>0){
+                        var missing=new StringBuilder();
+                        foreach(int cp in FontGlyphs.Visible(required)){
+                            var glyph=char.ConvertFromUtf32(cp);
+                            if(!FontContains(existing,glyph)&&!gameTmpFonts.Any(f=>Alive(f)&&FontContains(f,glyph)))missing.Append(glyph);
+                        }
+                        systemRequired=missing.ToString();
+                    }
                     if(assetType.FullName!="TMPro.TMP_FontAsset"){FontFailure(binding,"unsupported-font-type");return false;}
-                    if(!tmpFonts.TryGetValue(assetType,out replacement)||!Alive(replacement))
+                    if(!tmpFonts.TryGetValue(assetType,out replacement)||!Alive(replacement)||
+                        (!FontContains(replacement,text,binding.Source)&&(!PopulateFont(replacement,required)||!FontContains(replacement,text,binding.Source))))
                     {
                         tmpFonts.Remove(assetType);replacement=null;
                         if(CustomFontSelected)replacement=CreateCustomTmpFont(assetType,fontType,required);
                         // TMP versions differ: try only available public factory overloads.
                         var factory=assetType.GetMethods(BindingFlags.Public|BindingFlags.Static).FirstOrDefault(m=>m.Name=="CreateFontAsset"&&m.GetParameters().Length==3&&m.GetParameters()[0].ParameterType==typeof(string)&&m.GetParameters()[1].ParameterType==typeof(string));
-                        if(!CustomFontSelected&&factory!=null&&factory.GetParameters()[2].ParameterType==typeof(int))try{replacement=factory.Invoke(null,new object[]{FontGlyphs.SystemNames(required)[0],"Regular",48});}catch{}
-                        if(!CustomFontSelected&&!Alive(replacement)&&fontType!=null)
+                        if(!CustomFontSelected&&systemRequired.Length>0&&factory!=null&&factory.GetParameters()[2].ParameterType==typeof(int))try{replacement=factory.Invoke(null,new object[]{FontGlyphs.SystemNames(systemRequired)[0],"Regular",48});}catch{}
+                        if(!CustomFontSelected&&systemRequired.Length>0&&!Alive(replacement)&&fontType!=null)
                         {
-                            if(!Alive(dynamicFont)||!FontContains(dynamicFont,required))dynamicFont=CreateSystemFont(fontType,false,required);
+                            if(!Alive(dynamicFont)||!FontContains(dynamicFont,systemRequired))dynamicFont=CreateSystemFont(fontType,false,systemRequired);
                             var legacy=assetType.GetMethods(BindingFlags.Public|BindingFlags.Static).FirstOrDefault(m=>m.Name=="CreateFontAsset"&&m.GetParameters().Length==1&&m.GetParameters()[0].ParameterType==fontType);
                             if(legacy!=null&&Alive(dynamicFont))try{replacement=legacy.Invoke(null,new[]{dynamicFont});}catch{}
                             // IL2CPP may expose the convenience overload as an
@@ -1713,14 +1735,32 @@ namespace Fusion.UnityEmbedded
                             // separate capability in TMP 2/3; never infer it failed.
                             if(!Alive(replacement)&&Alive(dynamicFont))replacement=CreateFullTmpFont(assetType,fontType,dynamicFont);
                             if(Alive(replacement)&&Alive(dynamicFont))customTmpSources[replacement]=dynamicFont;
-                            if(!Alive(replacement))fontStatus="TMP font creation returned no live asset; factory="+(legacy!=null)+", systemFont="+Alive(dynamicFont);
+                            if(!Alive(replacement))factoryDetail="TMP font creation returned no live asset; factory="+(legacy!=null)+", systemFont="+Alive(dynamicFont);
                         }
-                        if(Alive(replacement)){EnableMultiAtlas(replacement);tmpFonts[assetType]=replacement;}
+                        if(Alive(replacement)){EnableMultiAtlas(replacement);PopulateFont(replacement,CustomFontSelected?required:systemRequired);if(FontContains(replacement,text,binding.Source))tmpFonts[assetType]=replacement;}
                         else if(fontType==null)fontStatus="Unity Font type unavailable";
                     }
                 }
-                if(!Alive(replacement)){FontFailure(binding,"no-live-fallback",true);return false;}
-                if(!FontContains(replacement,text,binding.Source)){PopulateFont(replacement,text);if(!FontContains(replacement,text,binding.Source)){FontFailure(binding,"missing-glyphs");return false;}}
+                if(!CustomFontSelected&&fontProperty.PropertyType.FullName=="TMPro.TMP_FontAsset"&&
+                    (!Alive(replacement)||!FontContains(replacement,text,binding.Source)))
+                {
+                    var mixed=CombinedTmpFont(existing,replacement,required);
+                    if(Alive(mixed)&&FontContains(mixed,text,binding.Source)&&AssignFont(binding,target,fontProperty,existing,mixed,true))
+                    {fontStatus="game and system fallback glyphs verified";lastFontError=null;return true;}
+                    binding.FontStage="static-tmp";
+                    object staticFont=staticTmpFonts.Prepare(existing,text,binding.Source);
+                    binding.StaticFontStatus=staticTmpFonts.Status;
+                    if(Alive(staticFont)&&FontContains(staticFont,text,binding.Source))
+                    {
+                        if(SameUnityObject(existing,staticFont))return true;
+                        // This clone retains the original atlas, so preserve this
+                        // control's outline/glow preset for its original glyphs.
+                        if(!AssignFont(binding,target,fontProperty,existing,staticFont,true)){FontFailure(binding,"static-font-writeback-unconfirmed");return false;}
+                        binding.AtlasStatus="static-SDF-pages";fontStatus="static CJK fallback assigned; native glyph lookup confirmed";lastFontError=null;return true;
+                    }
+                }
+                if(!Alive(replacement)){SetFontStatus(binding,"font-load-unavailable",required,null);FontFailure(binding,factoryDetail+"; game TMP faces="+gameTmpFonts.Count+"; query="+bindingFontDiscoveryError);return false;}
+                if(!FontContains(replacement,text,binding.Source)){PopulateFont(replacement,text);if(!FontContains(replacement,text,binding.Source)){SetFontStatus(binding,"missing-glyphs",required,replacement);FontFailure(binding,"missing-glyphs");return false;}}
                 if(!PrepareLegacyAtlas(binding,target,replacement,text)){FontFailure(binding,"glyph-atlas-capacity-or-unavailable");return false;}
                 if(SameUnityObject(existing,replacement))return true;
                 if(!AssignFont(binding,target,fontProperty,existing,replacement,false)){FontFailure(binding,"font-writeback-unconfirmed");return false;}
@@ -1728,6 +1768,113 @@ namespace Fusion.UnityEmbedded
             }catch(Exception ex){FontFailure(binding,RootError(ex).GetType().Name);return false;}finally{writing=wasWriting;}
         }
 
+        readonly List<object> gameTmpFonts=new List<object>();
+        long nextGameFontScan;
+        object GameFont(Type assetType,object original,string text,string source)
+        {
+            if(timer.ElapsedMilliseconds>=nextGameFontScan)
+            {
+                nextGameFontScan=timer.ElapsedMilliseconds+10000;
+                gameTmpFonts.Clear();
+                bindingFontDiscoveryError="";
+                var resources=FindType("UnityEngine.Resources");
+                if(resources!=null)
+                {
+                    object resourceType=assetType;
+                    if(il2Cpp&&!nativeTypes.TryGetValue(assetType,out resourceType))
+                    {
+                        FindNativeSceneObjects(assetType);
+                        nativeTypes.TryGetValue(assetType,out resourceType);
+                    }
+                    var methods=resources.GetMethods(BindingFlags.Public|BindingFlags.Static);
+                    foreach(string query in new[]{"FindObjectsOfTypeAll","LoadAll"})
+                    {
+                        var load=query=="LoadAll";
+                        IEnumerable items=null;
+                        if(resourceType!=null)
+                        {
+                            var typed=methods.FirstOrDefault(m=>m.Name==query&&!m.IsGenericMethod&&m.GetParameters().Length==(load?2:1)
+                                &&m.GetParameters()[load?1:0].ParameterType.IsInstanceOfType(resourceType)
+                                &&(!load||m.GetParameters()[0].ParameterType==typeof(string)));
+                            try{if(typed!=null)items=typed.Invoke(null,load?new object[]{"",resourceType}:new[]{resourceType}) as IEnumerable;}
+                            catch(Exception ex){bindingFontDiscoveryError=RootError(ex).GetType().Name;}
+                        }
+                        if(items==null)
+                        {
+                            var generic=methods.FirstOrDefault(m=>m.Name==query&&m.IsGenericMethodDefinition&&m.GetParameters().Length==(load?1:0)
+                                &&(!load||m.GetParameters()[0].ParameterType==typeof(string)));
+                            try{if(generic!=null)items=generic.MakeGenericMethod(assetType).Invoke(null,load?new object[]{""}:null) as IEnumerable;}
+                            catch(Exception ex){bindingFontDiscoveryError=RootError(ex).GetType().Name;}
+                        }
+                        if(items==null)continue;
+                        foreach(var face in il2Cpp?CastNativeObjects(items,assetType,false):items)
+                            if(Alive(face)&&assetType.IsInstanceOfType(face)&&!customTmpSources.ContainsKey(face)&&!staticTmpFonts.IsClone(face)&&!gameTmpFonts.Contains(face))gameTmpFonts.Add(face);
+                    }
+                }
+            }
+            // Following serialized fallback references also materializes faces
+            // outside Resources (for example, a face held in sharedassets).
+            var inspect=new Queue<object>();
+            if(Alive(original))inspect.Enqueue(original);
+            foreach(var asset in gameTmpFonts)inspect.Enqueue(asset);
+            var visited=new HashSet<int>();
+            while(inspect.Count>0&&visited.Count<256){
+                var face=inspect.Dequeue();
+                if(!Alive(face)||!visited.Add(Id(face)))continue;
+                try{
+                    var property=assetType.GetProperty("fallbackFontAssetTable");
+                    var field=assetType.GetField("fallbackFontAssets");
+                    var list=property!=null?property.GetValue(face,null):field!=null?field.GetValue(face):null;
+                    if(list==null)continue;
+                    var items=list as IEnumerable;
+                    if(items!=null){foreach(var value in items)TrackGameFace(value,assetType,inspect);}
+                    else{
+                        var count=list.GetType().GetProperty("Count");
+                        var item=list.GetType().GetMethod("get_Item",new[]{typeof(int)});
+                        if(count==null||item==null)continue;
+                        int length=Math.Min(256,Convert.ToInt32(count.GetValue(list,null)));
+                        for(int j=0;j<length;j++)TrackGameFace(item.Invoke(list,new object[]{j}),assetType,inspect);
+                    }
+                }catch(Exception ex){bindingFontDiscoveryError=RootError(ex).GetType().Name;}
+            }
+            // Check the baked atlases first. Grow only dynamic faces and pass the
+            // newly introduced glyphs rather than tags or unsupported source symbols.
+            foreach(var face in gameTmpFonts)
+                if(Alive(face)&&FontContains(face,text,source))return face;
+            var required=RequiredFontText(text,source);
+            foreach(var face in gameTmpFonts)
+            {
+                if(!Alive(face))continue;
+                var mode=face.GetType().GetProperty("atlasPopulationMode");
+                if(mode!=null&&Convert.ToInt32(mode.GetValue(face,null))==0)continue;
+                PopulateFont(face,required);
+                if(FontContains(face,text,source))return face;
+            }
+            return null;
+        }
+        void TrackGameFace(object value,Type assetType,Queue<object> inspect)
+        {
+            if(!Alive(value)||!assetType.IsInstanceOfType(value)||customTmpSources.ContainsKey(value)||staticTmpFonts.IsClone(value))return;
+            if(!gameTmpFonts.Contains(value)&&gameTmpFonts.Count<256)gameTmpFonts.Add(value);
+            if(inspect.Count<256)inspect.Enqueue(value);
+        }
+        object CombinedTmpFont(object original,object systemFace,string required)
+        {
+            if(gameTmpFonts.Count==0)return null;
+            var candidates=new List<object>(gameTmpFonts);
+            if(Alive(systemFace)&&!candidates.Contains(systemFace))candidates.Add(systemFace);
+            var used=new List<object>();
+            foreach(int code in FontGlyphs.Visible(required))
+            {
+                var glyph=char.ConvertFromUtf32(code);
+                if(FontContains(original,glyph))continue;
+                var face=candidates.FirstOrDefault(f=>Alive(f)&&FontContains(f,glyph));
+                if(face==null)return null;
+                if(!used.Contains(face))used.Add(face);
+            }
+            return used.Count>0?staticTmpFonts.AttachFaces(original,used):null;
+        }
+        string bindingFontDiscoveryError="";
         void InstallFontAtlasCallback()
         {
             if(fontAtlasCallback!=null)return;
@@ -2173,8 +2320,39 @@ namespace Fusion.UnityEmbedded
             }catch{}
         }
 
-        void FontFailure(Binding binding,string reason,bool shared=false)
-        {bool pending=binding.AtlasStatus=="legacy-atlas-budget";binding.FontRetryAt=timer.ElapsedMilliseconds+(pending?16:1000);if(shared&&!pending)fontRetryAt=binding.FontRetryAt;fontStatus="original text retained; "+reason;binding.FontFailureReason=fontStatus;binding.FontFailureStage=binding.FontStage;if(!pending&&lastFontError!=reason){lastFontError=reason;log("Font fallback unavailable: "+reason+"; retry deferred");}}
+        string CurrentFontStatus()
+        {
+            var active=bindings.Values.FirstOrDefault(b=>b.FontBlocked&&Alive(b.Target)&&b.LastActive);
+            var blocked=active??bindings.Values.FirstOrDefault(b=>b.FontBlocked&&Alive(b.Target));
+            return blocked==null?fontStatus:(blocked.FontStatusSummary??ComponentFontStatus(blocked,"fallback-apply-failed"));
+        }
+        static string ComponentFontStatus(Binding binding,string reason)
+        {
+            var target=binding.Target;
+            return reason+" component="+(target==null?"unknown":target.GetType().FullName+"#"+Id(target));
+        }
+        void SetFontStatus(Binding binding,string reason,string required,object font)
+        {
+            var points=new List<string>();bool verified=false;
+            foreach(int code in FontGlyphs.Visible(required)){
+                string glyph=char.ConvertFromUtf32(code);
+                if(Alive(font)){
+                    if(FontContains(font,glyph))continue;
+                    var method=font.GetType().GetMethod("HasCharacters",new[]{typeof(string)});
+                    if(method!=null){
+                        try{verified=!(bool)method.Invoke(font,new object[]{glyph})||verified;}catch{}
+                    }else{
+                        method=font.GetType().GetMethod("HasCharacter",new[]{typeof(int)});
+                        if(method!=null)try{verified=!(bool)method.Invoke(font,new object[]{code})||verified;}catch{}
+                    }
+                }
+                points.Add("U+"+code.ToString("X4"));if(points.Count==4)break;
+            }
+            if(reason=="missing-glyphs"&&!verified)reason="font-coverage-unverified";
+            binding.FontStatusSummary=ComponentFontStatus(binding,reason)+(points.Count==0?"":" glyphs="+string.Join(",",points.ToArray()));
+        }
+        void FontFailure(Binding binding,string reason)
+        {bool pending=binding.AtlasStatus=="legacy-atlas-budget";binding.FontRetryAt=timer.ElapsedMilliseconds+(pending?16:1000);fontStatus="original text retained; "+reason;binding.FontFailureReason=fontStatus;binding.FontFailureStage=binding.FontStage;if(!pending&&lastFontError!=reason){lastFontError=reason;log("Font fallback unavailable: "+reason+"; retry deferred");}}
         bool FontContains(object font,string text,string source=null)
         {
             if(!Alive(font))return false;string needed;try{needed=RequiredFontText(text,source);}catch(FormatException){return false;}if(needed.Length==0)return true;
@@ -2566,7 +2744,7 @@ namespace Fusion.UnityEmbedded
             catch{if(loaded!=null&&!SameUnityObject(loaded,fontPreferenceProbe))DestroyOwnedFont(loaded);throw;}
             if(changed)
             {
-                CustomFontPath=path;CustomFontFamily=family;fontPreferenceRevision++;fontRetryAt=0;lastFontError=null;
+                CustomFontPath=path;CustomFontFamily=family;fontPreferenceRevision++;lastFontError=null;
                 // Existing leases keep old resources alive until each control
                 // restores them. Do not destroy a face that the game may hold.
                 RetireFontPools();uiFonts.Clear();tmpFonts.Clear();legacyAutoFonts.Clear();dynamicFont=loaded;
@@ -2622,7 +2800,7 @@ namespace Fusion.UnityEmbedded
                 if(!legacyDynamic&&constructor!=null&&File.Exists(fontPath))try
                 {
                     var selected=constructor.Invoke(new object[]{fontPath});
-                    if(FontFaceLoads(fontType,selected))return selected;
+                    if(FontFaceLoads(fontType,selected,requiredText))return selected;
                     if(AcceptCreatedFont(selected,false,requiredText))return selected;
                 }catch{}
                 // Legacy Font(path) is not a working glyph source on older
@@ -2636,17 +2814,25 @@ namespace Fusion.UnityEmbedded
             {
                 string directory=Path.Combine(Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.System)),"Fonts");
                 var paths=FontGlyphs.SystemNames(requiredText??"中")[0]=="Microsoft YaHei"?new[]{"msyh.ttc","msyh.ttf","simhei.ttf","Deng.ttf","segoeui.ttf","arial.ttf"}:new[]{"segoeui.ttf","arial.ttf","tahoma.ttf","Nirmala.ttf","msyh.ttc","Deng.ttf"};
-                foreach(string filename in paths)
+                var ranked=paths.Select(f=>Path.Combine(directory,f)).ToList();
+                if(installedFontPaths==null){
+                    try{
+                        var list=fontType.GetMethod("GetPathsToOSFonts",BindingFlags.Public|BindingFlags.Static);
+                        installedFontPaths=list==null?new string[0]:FontStrings(list.Invoke(null,null));
+                    }catch{installedFontPaths=new string[0];}
+                }
+                ranked.AddRange(installedFontPaths);
+                foreach(string path in ranked.Distinct(StringComparer.OrdinalIgnoreCase))
                 {
-                    string path=Path.Combine(directory,filename);
-                    if(File.Exists(path))try{var font=constructor.Invoke(new object[]{path});if(AcceptCreatedFont(font,legacyDynamic,requiredText))return font;}catch{}
+                    if(!PlausibleFontFile(path,requiredText))continue;
+                    if(File.Exists(path))try{var font=constructor.Invoke(new object[]{path});if((!legacyDynamic&&FontFaceLoads(fontType,font,requiredText))||AcceptCreatedFont(font,legacyDynamic,requiredText))return font;}catch{}
                 }
             }
             if(custom&&fontPath.Length==0)ValidateInstalledFont(fontType,"",fontFamily);
             string[] names=custom?(fontFamily.Length==0?new string[0]:new[]{fontFamily}):FontGlyphs.SystemNames(requiredText??"中");
             if(names.Length==0)return null;
             var create=fontType.GetMethod("CreateDynamicFontFromOSFont",new[]{typeof(string[]),typeof(int)});
-            if(create!=null)try{var font=create.Invoke(null,new object[]{names,24});if(AcceptCreatedFont(font,legacyDynamic,requiredText))return font;}catch{}
+            if(create!=null)try{var font=create.Invoke(null,new object[]{names,24});if((!legacyDynamic&&FontFaceLoads(fontType,font,requiredText))||AcceptCreatedFont(font,legacyDynamic,requiredText))return font;}catch{}
             // IL2CPP exposes native string[] as Il2CppStringArray. The generated
             // string-only helper can be an unstripping stub while this API works.
             create=fontType.GetMethods(BindingFlags.Public|BindingFlags.Static).FirstOrDefault(m=>m.Name=="CreateDynamicFontFromOSFont"&&m.GetParameters().Length==2&&m.GetParameters()[0].ParameterType.FullName=="Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStringArray"&&m.GetParameters()[1].ParameterType==typeof(int));
@@ -2661,15 +2847,68 @@ namespace Fusion.UnityEmbedded
 #endif
             return null;
         }
-        static bool FontFaceLoads(Type fontType,object font)
+        string[] installedFontPaths;
+        static bool PlausibleFontFile(string path,string text)
+        {
+            if(!File.Exists(path))return false;
+            var engine=FindType("UnityEngine.TextCore.LowLevel.FontEngine");
+            if(engine==null)return true;
+            try{
+                var load=engine.GetMethod("LoadFontFace",BindingFlags.Public|BindingFlags.Static,null,new[]{typeof(string),typeof(int)},null);
+                var glyph=engine.GetMethod("TryGetGlyphIndex",BindingFlags.Public|BindingFlags.Static,null,new[]{typeof(uint),typeof(uint).MakeByRefType()},null);
+                if(load==null||glyph==null)return true;
+                if(Convert.ToInt32(load.Invoke(null,new object[]{path,48}))!=0)return false;
+                return FaceCovers(glyph,text);
+            }catch{return true;}
+        }
+        static bool FaceCovers(MethodInfo glyph,string text)
+        {
+            foreach(int code in FontGlyphs.Visible(text??"")){
+                var args=new object[]{(uint)code,(uint)0};
+                if(!(bool)glyph.Invoke(null,args)||Convert.ToUInt32(args[1])==0)return false;
+            }
+            return true;
+        }
+        static bool FontFaceLoads(Type fontType,object font,string text)
         {
             try
             {
                 var engine=FindType("UnityEngine.TextCore.LowLevel.FontEngine");
                 var load=engine==null?null:engine.GetMethod("LoadFontFace",BindingFlags.Public|BindingFlags.Static,null,new[]{fontType,typeof(int)},null);
-                return load!=null&&Convert.ToInt32(load.Invoke(null,new object[]{font,48}))==0;
+                if(load==null||Convert.ToInt32(load.Invoke(null,new object[]{font,48}))!=0)return false;
+                var glyph=engine.GetMethod("TryGetGlyphIndex",BindingFlags.Public|BindingFlags.Static,null,new[]{typeof(uint),typeof(uint).MakeByRefType()},null);
+                return glyph!=null&&FaceCovers(glyph,text);
             }catch{return false;}
         }
+        string lastLocale="";
+        long localeNextRead;
+        string ActiveTextLanguage()
+        {
+            long now=DateTime.UtcNow.Ticks;
+            if(now<localeNextRead)return lastLocale;
+            localeNextRead=now+TimeSpan.TicksPerSecond;
+            lastLocale="";
+            try
+            {
+                Type settings=FindType("UnityEngine.Localization.Settings.LocalizationSettings");
+                if(settings==null)return "";
+                var has=settings.GetProperty("HasSettings",BindingFlags.Public|BindingFlags.Static);
+                if(has==null||!object.Equals(has.GetValue(null,null),true))return "";
+                var selection=settings.GetProperty("SelectedLocaleAsync",BindingFlags.Public|BindingFlags.Static);
+                object operation=selection==null?null:selection.GetValue(null,null);
+                if(operation==null)return "";
+                Type t=operation.GetType();
+                var done=t.GetProperty("IsDone");
+                if(done==null||!object.Equals(done.GetValue(operation,null),true))return "";
+                object locale=t.GetProperty("Result").GetValue(operation,null);
+                if(locale==null)return "";
+                object id=locale.GetType().GetProperty("Identifier").GetValue(locale,null);
+                if(id!=null)lastLocale=id.GetType().GetProperty("Code").GetValue(id,null) as string??"";
+            }
+            catch(Exception){lastLocale="";}
+            return lastLocale;
+        }
+
         static string ApplicationString(string name){try{var type=FindType("UnityEngine.Application");var property=type==null?null:type.GetProperty(name,BindingFlags.Public|BindingFlags.Static);return property==null?"":property.GetValue(null,null) as string??"";}catch{return "";}}
         static readonly HashSet<string> attemptedAssemblies=new HashSet<string>(StringComparer.Ordinal);
         public static Type FindType(string name)
@@ -2707,6 +2946,12 @@ namespace Fusion.UnityEmbedded
                         string line=ReadLine(reader);if(line==null){closeReason="server-eof";log("Unity bridge event=peer-closed");break;}
                         var body=BridgeJson.Parse(line) as Dictionary<string,object>;if(body==null)throw new IOException("Invalid request.");
                         operation=SafeOperation(String(body,"op"));requestStarted=timer.ElapsedMilliseconds;stage="main-thread-request";
+                        if(operation=="translationDisable")
+                        {
+                            object id;body.TryGetValue("id",out id);
+                            writer.WriteLine(BridgeJson.Write(Map("id",id,"ok",true,"result",ScheduleDisable())));
+                            continue;
+                        }
                         var request=new Request{Body=body};lock(requests){if(requests.Count>=16)throw new IOException("Too many requests.");requests.Enqueue(request);}
                         bool done=request.Done.WaitOne(2000);
                         if(!done&&TryCancelUnstarted(request))

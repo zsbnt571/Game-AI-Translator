@@ -8,6 +8,13 @@ internal static class Program
     {
         try
         {
+            var cleanup=ArgumentValue(args,"--finish-game-component=");
+            if(cleanup is not null)
+            {
+                try{AppDataPaths.Initialize(args);Environment.ExitCode=GameComponentSafety.Finish(cleanup);}
+                catch(Exception ex){if(AppDataPaths.IsInitialized)AppLog.Write("component-recovery",ex.GetType().Name);Environment.ExitCode=1;}
+                return;
+            }
             var noCredential=ArgumentValue(args,"--verify-api-no-credential=");
             if(noCredential is not null){ApplicationConfiguration.Initialize();Environment.ExitCode=ApiNoCredentialSelfTests.RunAsync(noCredential).GetAwaiter().GetResult();return;}
             var localModel=ArgumentValue(args,"--verify-local-model=");

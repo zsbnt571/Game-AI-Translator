@@ -1,9 +1,18 @@
 namespace ScreenshotTranslationUiTester;
 
-internal enum GameDetailAction { Back, Rename, Cover, Folder, Launch, Return, Restart, Toggle, TranslateLaunch, Install, Retry, PrepareText, Manage, Diagnostics, Report, Keys, Screen, Profile, Files, TranslationTab, ModificationTab, CaptureCover, Exit, Font, NotesTab, Relink, Media }
+internal enum GameDetailAction { Back, Rename, Cover, Folder, Launch, Return, Restart, Toggle, TranslateLaunch, Install, Retry, PrepareText, Manage, Diagnostics, Report, Keys, Screen, Profile, Files, TranslationTab, ModificationTab, CaptureCover, Exit, Font, NotesTab, Relink, Media, CompactTools, MissingText, TranslationEditions, MediaTab, FilesTab, ReportFolder, CharacterGender }
 
 public sealed partial class MainForm
 {
+    private void OpenGameGender(string? target=null)
+    {
+        var game=_selectedGame;
+        if(game==null&&_fusion?.State.LastGame is {} recent&&File.Exists(recent))game=GameDetector.Detect(recent);
+        if(game==null){AppDialog.Show(this,"角色性别","请先在游戏库选择游戏。",AppDialogKind.Information);return;}
+        var profile=GamePlaybackPlan.Resolve(_fusion!,UiSettings,game,create:false).Settings;
+        if(target!=null){profile.TargetLanguage=target;profile.CharacterGenderEnhancementEnabled=true;}
+        var window=new NativeCharacterWindow(game,profile);window.Show(this);
+    }
     internal async void NativeGameAction(GameDetailAction action)
     {
         try
@@ -14,6 +23,8 @@ public sealed partial class MainForm
                 case GameDetailAction.Rename: await EditLibraryNoteAsync(); break;
                 case GameDetailAction.Cover: await EditGameArtworkAsync(); break;
                 case GameDetailAction.CaptureCover: await EditGameArtworkAsync(capture:true); break;
+                case GameDetailAction.CharacterGender: OpenGameGender(); break;
+                case GameDetailAction.CompactTools: OpenCompactGameWindow(); break;
                 case GameDetailAction.Media: await OpenGameMediaAsync(); break;
                 case GameDetailAction.Relink: await RelocateSelectedLibraryGameAsync(); break;
                 case GameDetailAction.Folder: await OpenSelectedGameFolderAsync(); break;
@@ -32,6 +43,8 @@ public sealed partial class MainForm
                 case GameDetailAction.Install: await RunGameActionAsync("install"); break;
                 case GameDetailAction.Retry: RetrySessionTranslationFailures(); break;
                 case GameDetailAction.PrepareText: if(_selectedGame is {} game)OpenTextPreparation(game); break;
+                case GameDetailAction.MissingText: if(_selectedGame is {} missingGame)await OpenCurrentMissing(missingGame); break;
+                case GameDetailAction.TranslationEditions: if(_selectedGame is {} editionGame)OpenTranslationEditions(editionGame); break;
                 case GameDetailAction.Manage: OpenTranslationManager(); break;
                 case GameDetailAction.Diagnostics: ShowTranslationDiagnostics(); break;
                 case GameDetailAction.Report: ShowGameDiagnosticReport(); break;
@@ -43,6 +56,9 @@ public sealed partial class MainForm
                 case GameDetailAction.NotesTab: SelectGameSessionSection(0); break;
                 case GameDetailAction.TranslationTab: SelectGameSessionSection(1); break;
                 case GameDetailAction.ModificationTab: SelectGameSessionSection(2); break;
+                case GameDetailAction.MediaTab: SelectGameSessionSection(3); break;
+                case GameDetailAction.FilesTab: SelectGameSessionSection(4); break;
+                case GameDetailAction.ReportFolder: OpenGameDiagnosticsFolder(); break;
             }
         }
         catch(Exception ex){SetGameActionFeedback(SafeDiagnosticOutput.ExceptionSummary(ex));}
@@ -50,8 +66,7 @@ public sealed partial class MainForm
     }
     internal void NativeGameMenu(string menu,System.Windows.FrameworkElement anchor)
     {
-        if(menu=="launch")ShowGameLaunchMenu(null,anchor);
-        else ShowSessionMenu(null,anchor);
+        ShowSessionMenu(null,anchor);
     }
     internal string NativeGameProfileSummary => _fusion is null ? "" : EmbeddedSettings.Model+" · "+TargetLanguageDisplay.DisplayFromCode(EmbeddedSettings.TargetLanguage);
     private void SetGameActionFeedback(string text)

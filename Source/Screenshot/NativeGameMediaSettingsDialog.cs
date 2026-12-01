@@ -1,40 +1,130 @@
-using W=System.Windows;
-using WC=System.Windows.Controls;
-using WA=System.Windows.Automation;
+using W = System.Windows;
+using C = System.Windows.Controls;
+using I = System.Windows.Input;
+using A = System.Windows.Automation.AutomationProperties;
 
 namespace ScreenshotTranslationUiTester;
 
-internal sealed class NativeGameMediaSettingsDialog:NativeDialogWindow
+internal sealed class NativeGameMediaSettingsDialog : NativeDialogWindow
 {
-    private sealed class Editor
+    internal NativeGameMediaSettingsDialog(GameMediaPreferences current, Func<GameMediaPreferences,string?> save,
+        Action<bool>? capture = null) : base("快捷键设置", 560, 270)
     {
-        internal readonly WC.CheckBox Enabled=new(){Content="启用",Margin=new(0,7,12,8)};
-        internal readonly WC.CheckBox Ctrl=new(){Content="Ctrl",Margin=new(0,7,12,8)},Alt=new(){Content="Alt",Margin=new(0,7,12,8)},Shift=new(){Content="Shift",Margin=new(0,7,12,8)};
-        private readonly Keys[] keys=Enumerable.Range((int)Keys.F1,24).Concat(Enumerable.Range((int)Keys.A,26)).Concat(Enumerable.Range((int)Keys.D0,10)).Select(v=>(Keys)v).ToArray();
-        internal readonly WC.ComboBox Key;
-        internal Editor(InputBinding binding,string id)
-        {
-            Key=NativeDialogControls.Choice(keys.Select(k=>InputDisplayNameProvider.KeyboardName(k)));Key.Width=100;
-            WA.AutomationProperties.SetAutomationId(Key,id+"Key");WA.AutomationProperties.SetAutomationId(Enabled,id+"Enabled");
-            void Toggle(){bool on=Enabled.IsChecked==true;Ctrl.IsEnabled=Alt.IsEnabled=Shift.IsEnabled=Key.IsEnabled=on;}
-            Enabled.Checked+=(_,_)=>Toggle();Enabled.Unchecked+=(_,_)=>Toggle();Set(binding);Toggle();
-        }
-        internal void Set(InputBinding b){Enabled.IsChecked=!b.IsEmpty;Ctrl.IsChecked=b.Ctrl;Alt.IsChecked=b.Alt;Shift.IsChecked=b.Shift;Key.SelectedIndex=Math.Max(0,Array.IndexOf(keys,b.Key));}
-        internal InputBinding Value=>Enabled.IsChecked!=true?new():new(InputBindingKind.Keyboard,keys[Math.Max(0,Key.SelectedIndex)],Ctrl:Ctrl.IsChecked==true,Alt:Alt.IsChecked==true,Shift:Shift.IsChecked==true);
-        internal W.UIElement Row=>NativeDialogControls.Row(Enabled,Ctrl,Alt,Shift,Key);
+        var editor = new WpfMediaShortcutEditor(current, save, capture, saved =>
+            Finish(saved ? System.Windows.Forms.DialogResult.OK : System.Windows.Forms.DialogResult.Cancel));
+        Content = new C.ScrollViewer { Content = editor, Padding = new(20), VerticalScrollBarVisibility = C.ScrollBarVisibility.Auto };
     }
-    internal NativeGameMediaSettingsDialog(GameMediaPreferences current,Func<GameMediaPreferences,string?> save):base("快捷键设置",620,450)
+}
+
+internal sealed class WpfMediaShortcutEditor : C.StackPanel
+{
+    private readonly C.Button screenshot, recording;
+    private readonly C.TextBlock message = NativeDialogControls.Text("");
+    private readonly Action<bool>? capture;
+    private GameMediaPreferences draft;
+    private C.Button? listening;
+
+    internal WpfMediaShortcutEditor(GameMediaPreferences current, Func<GameMediaPreferences,string?> save,
+        Action<bool>? capture, Action<bool> finish)
     {
-        var shot=new Editor(current.Screenshot,"MediaScreenshot");var video=new Editor(current.Recording,"MediaRecording");
-        var message=NativeDialogControls.Text("");WA.AutomationProperties.SetAutomationId(message,"MediaSettingsStatus");
-        var body=NativeDialogControls.Column(NativeDialogControls.Text("截图",18),shot.Row,NativeDialogControls.Text("开始／停止录像",18),video.Row,
-            NativeDialogControls.Text("Fusion 运行时生效，无需打开媒体窗口。截图针对前台游戏；录像键再次按下会停止并保存。"),message);
-        var defaults=NativeDialogControls.Button("恢复默认",()=>{shot.Set(GameMediaPreferences.Default.Screenshot);video.Set(GameMediaPreferences.Default.Recording);message.Text="点击保存后生效。";});
-        var apply=NativeDialogControls.Button("保存",()=>
+        this.capture = capture;
+        draft = current;
+        screenshot = AddRow("截图", "MediaScreenshot", false);
+        recording = AddRow("开始／停止录像", "MediaRecording", true);
+        var defaults = NativeDialogControls.Button("恢复默认", () => { StopListening(); draft = GameMediaPreferences.Default; Refresh(); });
+        var cancel = NativeDialogControls.Button("取消", () => { StopListening(); finish(false); });
+        var apply = WpfThemeResources.Button("保存", "check", () =>
         {
-            try{var value=new GameMediaPreferences(shot.Value,video.Value);value.Validate();var error=save(value);if(error is not null){message.Text=error;return;}Finish(System.Windows.Forms.DialogResult.OK);}
-            catch(Exception ex){message.Text=UiOperationText.Error(ex);}
-        },true);WA.AutomationProperties.SetAutomationId(apply,"MediaSettingsSave");
-        Content=NativeDialogControls.Layout(body,NativeDialogControls.Row(defaults,ResultButton("取消",System.Windows.Forms.DialogResult.Cancel),apply));
+            StopListening();
+            try
+            {
+                draft.Validate();
+                if (save(draft) is { } error) { Status(error); return; }
+                finish(true);
+            }
+            catch (Exception ex) { Status(UiOperationText.Error(ex)); }
+        }, true);
+        A.SetAutomationId(apply, "MediaSettingsSave");
+        A.SetAutomationId(cancel, "MediaSettingsCancel");
+        A.SetAutomationId(defaults, "MediaSettingsDefaults");
+        A.SetAutomationId(message, "MediaSettingsStatus");
+        message.Margin = new(0, 3, 0, 6);
+        Children.Add(message);
+        Children.Add(WpfActionLayout.Row(apply, cancel, defaults));
+        Unloaded += (_, _) => StopListening();
+        Refresh();
+    }
+
+    private C.Button AddRow(string title, string id, bool video)
+    {
+        var label = NativeDialogControls.Text(title);
+        label.Width = 112;
+        var key = NativeDialogControls.Button("", () => Begin(video));
+        key.MinWidth = 170;
+        key.ToolTip = UiLanguage.Text("修改快捷键");
+        A.SetAutomationId(key, id + "Key");
+        I.Keyboard.AddLostKeyboardFocusHandler(key, (_, _) => { if (listening == key) StopListening(); });
+        key.PreviewKeyDown += (_, e) =>
+        {
+            if (listening != key) return;
+            e.Handled = true;
+            var pressed = e.Key == I.Key.System ? e.SystemKey : e.Key;
+            if (pressed == I.Key.Escape) { StopListening(); return; }
+            var vk = (Keys)I.KeyInterop.VirtualKeyFromKey(pressed);
+            if (e.IsRepeat || MainForm.IsModifierTrigger(vk)) return;
+            var value = GameMediaPreferences.FromKey(vk, I.Keyboard.Modifiers);
+            if (!GameMediaPreferences.ValidBinding(value)) { Status(GameMediaPreferences.KeyHint); return; }
+            Assign(video, value);
+        };
+        var clear = NativeDialogControls.Button("清除", () => Assign(video, new()));
+        A.SetAutomationId(clear, id + "Clear");
+        var row = WpfActionLayout.Row(label, key, clear);
+        row.Margin = new(0, 0, 0, 5);
+        Children.Add(row);
+        return key;
+    }
+
+    private void Begin(bool video)
+    {
+        var key = video ? recording : screenshot;
+        if (listening == key) return;
+        StopListening();
+        key.Focus();
+        listening = key;
+        capture?.Invoke(true);
+        Refresh();
+    }
+
+    private void Assign(bool video, InputBinding value)
+    {
+        StopListening();
+        draft = video ? draft with { Recording = value } : draft with { Screenshot = value };
+        Refresh();
+    }
+
+    private void StopListening()
+    {
+        if (listening is null) return;
+        listening = null;
+        capture?.Invoke(false);
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        void Show(C.Button key, InputBinding value)
+        {
+            string text = listening == key ? "按下快捷键，Esc 取消" : value.IsEmpty ? "已关闭" : value.DisplayName;
+            WpfUiLanguage.Property(key, C.ContentControl.ContentProperty, text);
+        }
+        Show(screenshot, draft.Screenshot);
+        Show(recording, draft.Recording);
+        Status("");
+    }
+
+    private void Status(string text)
+    {
+        message.Text = UiLanguage.Text(text);
+        message.Visibility = text.Length > 0 ? W.Visibility.Visible : W.Visibility.Collapsed;
     }
 }

@@ -4,6 +4,23 @@ namespace ScreenshotTranslationUiTester;
 // font names, paths, provider replies, or other unrecognized external text.
 internal static class GameFontRuntimeMessages
 {
+    internal static string? Coverage(string status)
+    {
+        var fields=status.Split(' ',StringSplitOptions.RemoveEmptyEntries);
+        if(fields.Length<2||!fields[1].StartsWith("component=",StringComparison.Ordinal))return null;
+        string? reason=fields[0] switch
+        {
+            "missing-glyphs"=>"游戏字体和系统字体缺少所需字形",
+            "font-load-unavailable"=>"未能载入可用字体",
+            "font-coverage-unverified"=>"游戏未能确认字体是否包含所需字形",
+            "fallback-apply-failed"=>"备用字体未能应用到此控件",
+            _=>null
+        };
+        if(reason==null)return null;
+        string component=fields[1]["component=".Length..];
+        string glyphs=fields.FirstOrDefault(s=>s.StartsWith("glyphs=",StringComparison.Ordinal))?[7..]??"";
+        return UiLanguage.Text(reason)+" · "+component+(glyphs.Length>0?" · "+glyphs:"");
+    }
     // Only replies which explicitly guarantee that the previous live preference
     // survived may trigger the host's separate, acknowledged default fallback.
     internal static bool PreferenceWasRetained(string? message) => message is

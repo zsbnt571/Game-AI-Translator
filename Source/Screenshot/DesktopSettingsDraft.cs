@@ -9,8 +9,9 @@ internal sealed class DesktopSettingsDraft
 {
     internal static readonly string[] Names =
     [
-        nameof(ApiSettings.InterfaceLanguage), nameof(ApiSettings.ThemeMode), nameof(ApiSettings.IconColorMode), nameof(ApiSettings.IconSize), nameof(ApiSettings.CloseMainWindowBehavior),
+        nameof(ApiSettings.SmoothScrolling), nameof(ApiSettings.InterfaceLanguage), nameof(ApiSettings.ThemeMode), nameof(ApiSettings.IconColorMode), nameof(ApiSettings.IconSize), nameof(ApiSettings.CloseMainWindowBehavior),
         nameof(ApiSettings.UiFontMode), nameof(ApiSettings.UiFontFamily), nameof(ApiSettings.UiFontSize),
+        nameof(ApiSettings.DayThemeProfile), nameof(ApiSettings.NightThemeProfile), nameof(ApiSettings.CustomThemeProfile),
         nameof(ApiSettings.OcrLanguage), nameof(ApiSettings.CleanupStrength), nameof(ApiSettings.OcrLoad),
         nameof(ApiSettings.OcrCacheEnabled), nameof(ApiSettings.TranslationCacheEnabled), nameof(ApiSettings.ImageTranslationEnabled),
         nameof(ApiSettings.BackgroundComputeDevice), nameof(ApiSettings.BackgroundTreatment),
@@ -29,6 +30,22 @@ internal sealed class DesktopSettingsDraft
         nameof(ApiSettings.CustomThemeText), nameof(ApiSettings.CustomThemeSecondaryText), nameof(ApiSettings.CustomThemeAccent), nameof(ApiSettings.CustomThemeBorder)
     ];
     private readonly Dictionary<string, SettingValue> fields = [];
+    internal AppearanceDraft170? PendingAppearance { get; private set; }
+    internal event Action? AppearanceSaved;
+    internal void StageAppearance(LibraryPreferences preferences, ThemeColorProfile custom, ApplicationThemeMode mode)
+    {
+        PendingAppearance = new(preferences, custom, mode);
+        Changed?.Invoke(nameof(PendingAppearance));
+    }
+    internal void DiscardAppearance() { PendingAppearance = null; Changed?.Invoke(nameof(PendingAppearance)); }
+    internal void CompleteAppearance(ApiSettings saved)
+    {
+        if (PendingAppearance is null) return;
+        PendingAppearance = null;
+        fields[nameof(ApiSettings.CustomThemeProfile)].Load(saved.CustomThemeProfile);
+        fields[nameof(ApiSettings.ThemeMode)].Load(saved.ThemeMode);
+        AppearanceSaved?.Invoke();
+    }
     internal event Action<string>? Changed;
     internal DesktopSettingsDraft()
     {
@@ -45,8 +62,17 @@ internal sealed class DesktopSettingsDraft
     internal void Load(ApiSettings settings)
     { foreach (var field in fields.Values) field.Load(field.Property.GetValue(settings)); }
     internal void ApplyTo(ApiSettings settings)
-    { foreach (var field in fields.Values) field.Property.SetValue(settings, field.Value); }
+    {
+        foreach (var field in fields.Values) field.Property.SetValue(settings, field.Value);
+        if (PendingAppearance is { } appearance)
+        {
+            settings.CustomThemeProfile = AppearanceThemeProfiles.Normalize(appearance.Custom, ApplicationThemeMode.Custom) with {Enabled=true};
+            settings.ThemeMode = appearance.Mode;
+        }
+    }
 }
+
+internal sealed record AppearanceDraft170(LibraryPreferences Preferences, ThemeColorProfile Custom, ApplicationThemeMode Mode);
 
 internal sealed class SettingValue(PropertyInfo property, object? initialValue, Action changed) : INotifyPropertyChanged
 {

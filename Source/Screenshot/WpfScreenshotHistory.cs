@@ -1,6 +1,7 @@
 using W = System.Windows;
 using WC = System.Windows.Controls;
 using WM = System.Windows.Media;
+using WI = System.Windows.Input;
 
 namespace ScreenshotTranslationUiTester;
 
@@ -16,21 +17,44 @@ internal sealed class WpfScreenshotHistory : WC.ListBox, IDisposable
         WC.ScrollViewer.SetHorizontalScrollBarVisibility(this, WC.ScrollBarVisibility.Disabled);
         WC.VirtualizingPanel.SetIsVirtualizing(this, true); WC.VirtualizingPanel.SetVirtualizationMode(this, WC.VirtualizationMode.Recycling);
         SelectionChanged += (_, _) => { if (!updating) model.SelectedIndex = SelectedIndex; };
-        MouseDoubleClick += (_, _) => edit();
-        PreviewKeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) { edit(); e.Handled = true; } };
+        MouseDoubleClick += (_, e) =>
+        {
+            if (e.ChangedButton != WI.MouseButton.Left || !SelectHit(e.OriginalSource)) return;
+            edit();
+            e.Handled = true;
+        };
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != WI.Key.Enter || model.SelectedRecord is null) return;
+            edit();
+            e.Handled = true;
+        };
         ContextMenu = new WC.ContextMenu();
         ContextMenuOpening += (_, e) =>
         {
-            if (model.SelectedRecord is null) { e.Handled = true; return; }
+            bool fromPointer = e.CursorLeft >= 0 && e.CursorTop >= 0;
+            if ((fromPointer && !SelectHit(e.OriginalSource)) || model.SelectedRecord is null)
+            {
+                e.Handled = true;
+                return;
+            }
             ContextMenu.Items.Clear();
-            var retry = new WC.MenuItem { Header = UiLanguage.Text("重新翻译"), IsEnabled = canRetranslate() };
+            var retry = WpfUiLanguage.MenuItem("重新翻译", canRetranslate());
             retry.Click += (_, _) => retranslate(); ContextMenu.Items.Add(retry);
-            var open = new WC.MenuItem { Header = UiLanguage.Text("详细编辑") };
+            var open = WpfUiLanguage.MenuItem("详细编辑");
             open.Click += (_, _) => edit(); ContextMenu.Items.Add(open);
         };
         model.NativeRecordsChanged += Refresh; model.SelectionChanged += Selected;
         W.Automation.AutomationProperties.SetName(this, UiLanguage.Text("截图历史记录")); Refresh();
     }
+    private bool SelectHit(object? source)
+    {
+        if (source is not W.DependencyObject hit || ContainerFromElement(this, hit) is not WC.ListBoxItem row)
+            return false;
+        SelectedItem = row;
+        return model.SelectedRecord is not null;
+    }
+
     private void Selected(object? sender, EventArgs e) { if (updating) return; updating = true; SelectedIndex = model.SelectedIndex; updating = false; }
     internal void Refresh()
     {

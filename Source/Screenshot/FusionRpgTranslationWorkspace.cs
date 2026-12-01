@@ -2,19 +2,32 @@
 
 public sealed partial class MainForm
 {
+    internal int NativeReconnectSeconds=>Math.Clamp(_fusion?.State.TranslationReconnectSeconds??10,1,120);
+    internal void NativeSetReconnectSeconds(int seconds)=>_fusion!.Change(s=>s.TranslationReconnectSeconds=Math.Clamp(seconds,1,120));
     private Func<GameInfo,GameDataSession,ApiSettings,RpgTranslationSession>? _gameTranslationSessionFactory;
-    private RpgTranslationSession CreateCurrentGameTranslationSession(GameInfo game,GameDataSession data)
+    private RpgTranslationSession CreateCurrentGameTranslationSession(GameInfo game,GameDataSession data,GamePlaybackPlan? playback=null)
     {
-        _fusion!.RequireGameReady(game.ExePath);
-        var settings=_fusion.GameSettings(UiSettings,game.ExePath);
-        return _gameTranslationSessionFactory?.Invoke(game,data,settings)
-            ??new(data.Connection,game.ExePath,settings,async(text,profile,token)=>(await _translationService.TranslatePlainAsync(text,profile,token)).Text,data.TranslationOptions);
+        playback??=TranslationPlayback(game);
+        var session=_gameTranslationSessionFactory?.Invoke(game,data,playback.Settings)
+            ??new(data.Connection,game.ExePath,playback.Settings,
+                async(text,profile,token)=>(await _translationService.TranslatePlainAsync(text,profile,token)).Text,playback.Options(game,data));
+        session.ReconnectInterval=()=>NativeReconnectSeconds;
+        if(OfflineTranslationCapabilities.Inspect(game).CanPrepare)
+        {
+            var loader=new CatalogPreviewLoader(cache:(target,settings)=>CatalogPreviewLoader.Saved(target,settings,playback.Edition));
+            session.ReadAheadCatalog=token=>loader.LoadAsync(game,playback.Settings,token:token);
+        }
+        string name=playback.Edition?.Label??_fusion!.Name(_fusion.GameProfileId(game.ExePath));
+        session.PublishTranslationFile=()=>GameTranslationFiles.AfterSave(game.ExePath,game.Name,playback.Settings,name);
+        return session;
     }
     private void RetrySessionTranslationFailures()
     {
+        if(TranslationQuota.Resume()){RenderGameSessionState();return;}
         if(_selectedGame is not { } game||SelectedTranslationSession() is not { } data||!data.Connection.Connected||
             data.Translation is not {Enabled:true,RestorePending:false} translation||translation.FailedCount<=0)return;
         var session=_gameSessions.Get(game);if(session.Busy)return;
+        if(translation.Reconnecting){translation.StopReconnect();RenderGameSessionState();return;}
         translation.RetryFailures();
         session.TrackTranslationRetry(translation);
         RenderGameSessionState();
@@ -26,16 +39,26 @@ public sealed partial class MainForm
         var session=_gameSessions.Get(game);if(session.Busy)return;session.Busy=true;session.Feedback="";RenderGameSessionState();
         try
         {
-            string fontWarning="";
+            Task<string>? fontWork=null;
             if(data.Translation is not {Enabled:true} and not {RestorePending:true})
             {
-                _fusion!.RequireGameReady(game.ExePath);
-                fontWarning=await GameFontLive.ApplyIfSupportedAsync(game,data.Connection);
+                TranslationPlayback(game);
+                fontWork=GameFontLive.ApplyIfSupportedAsync(game,data.Connection);
             }
             // Resolve after the asynchronous preparation, and on every new
             // enable: ordinary launch never freezes a stale profile snapshot.
             session.Feedback=await TranslationToggleDispatcher.ToggleAsync(data,()=>CreateCurrentGameTranslationSession(game,data));
-            if(fontWarning.Length>0)session.Feedback=fontWarning+(session.Feedback.Length==0?"":" · "+session.Feedback);
+            if(fontWork is not null)_=ShowFontResultAsync(fontWork,data.Translation);
+
+            async Task ShowFontResultAsync(Task<string> receipt,RpgTranslationSession? started)
+            {
+                string warning;
+                try{warning=await receipt;}
+                catch(Exception ex){warning=SafeDiagnosticOutput.ExceptionSummary(ex);}
+                if(warning.Length==0||IsDisposed||started is null||!ReferenceEquals(data.Translation,started))return;
+                session.Feedback=warning+(session.Feedback.Length==0?"":" · "+session.Feedback);
+                RenderGameSessionState();
+            }
         }
         catch(Exception ex)
         {

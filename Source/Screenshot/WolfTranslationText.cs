@@ -7,12 +7,30 @@ namespace ScreenshotTranslationUiTester;
 // substitutions can be nested; preserve the entire expression without eval.
 internal static class WolfTranslationText
 {
+    private static readonly Regex EventLine = new(
+        @"^[ \t]*(?://[^\r\n]*|/(?:[\p{L}\p{N}_]+)(?:(?:[,，+\-＝=：:])[^\r\n]*)?|[\p{L}][\p{L}\p{N} _・.\-]{0,46}：[ \t]*[0-9０-９]{0,5})[ \t]*$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    internal static bool IsEventLine(string line, bool script)
+    {
+        if(WolfInterpreterRules.Protects(line))return true;
+        if(!EventLine.IsMatch(line))return false;
+        string field=line.Trim();
+        return script || field.StartsWith('/') || (char.IsAsciiLetter(field[0]) && !field.EndsWith('：'));
+    }
+
     internal static (string Text,string[] Codes) Protect(string source,bool lineBreaks=false)
     {
         var text=new StringBuilder();var codes=new List<string>();
+        bool script=Regex.IsMatch(source,@"(?:^|[\r\n])[ \t]*(?:/(?:/|[\p{L}\p{N}_])|[A-Za-z][A-Za-z ._\-]{0,46}：[ \t]*[0-9０-９]{1,5}[ \t]*(?=[\r\n]|$))");
         for(int i=0;i<source.Length;)
         {
             int end=i;
+            if((i==0||source[i-1] is '\r' or '\n') && source[i] is not ('\r' or '\n'))
+            {
+                int next=source.IndexOfAny(['\r','\n'],i);
+                if(next<0)next=source.Length;
+                if(IsEventLine(source[i..next],script))end=next;
+            }
             if(lineBreaks&&source[i] is '\r' or '\n')
                 end=source[i]=='\r'&&i+1<source.Length&&source[i+1]=='\n'?i+2:i+1;
             if(source[i]=='\\')

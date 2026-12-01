@@ -21,6 +21,7 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
     private readonly WC.TextBlock layoutStatus = NativeDialogControls.Text("");
     private readonly WC.TextBlock missingHint = NativeDialogControls.Text("缺字用 □ 标记，展开可查看详情。");
     private bool loadingSample;
+    private double? sizeBeforeSmallSample;
     private string customText="";
     private readonly WC.Grid fontSelectionGroup=new(),previewLayout=new();
     private readonly WC.WrapPanel fontActions=new();
@@ -58,33 +59,44 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
 
     private readonly WC.StackPanel fontPage=new(),diagnosticPage=new(),enginePage=new(),characterPage=new();
     private readonly WpfTranslationTrialPanel trial;
+    private readonly WpfGameTextSamples gameSamples;
+    private readonly WC.StackPanel sampleArea=new();
     private readonly WpfMediaSelfTestPanel media=new();
-    private readonly WC.WrapPanel navigation=new(),diagnosticNavigation=new();
+    private readonly TestControlGrid navigation=new(145,4),diagnosticNavigation=new(155,3);
+    private readonly WC.ScrollViewer pageScroll=new(){VerticalScrollBarVisibility=WC.ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=WC.ScrollBarVisibility.Disabled};
     private readonly WC.Slider frameWidth=new(){Minimum=180,Maximum=720,Value=440,TickFrequency=10,IsSnapToTickEnabled=true};
     private readonly WC.ComboBox layoutStyle=NativeDialogControls.Choice(["对白框","选项","字幕"]);
     private readonly WC.Border previewFrame=new();
-    private string mainPage="trial",diagnostic="character";
-    private bool diagnosticsOpen;
+    private string mainPage="game",diagnostic="engine";
 
     internal WpfTestWorkspace():this(()=>new(new(),new())){}
-    internal WpfTestWorkspace(Func<TranslationTrialConfiguration> configuration)
+    internal WpfTestWorkspace(Func<TranslationTrialConfiguration> configuration, Func<Task<RecentGame[]>>? library=null,
+        Func<string,ApiSettings>? gameSettings=null, Func<string?>? currentGame=null,
+        Func<GameInfo,ApiSettings,string[],bool>? prepareMissing=null, Action? showTasks=null,Action<string>? inspectRuntime=null)
     {
         W.Automation.AutomationProperties.SetAutomationId(this,"FusionTestArea");
         SetResourceReference(BackgroundProperty,"Fusion.Main");
-        var content=new WC.StackPanel{Margin=new(28,24,28,28),MaxWidth=1240,HorizontalAlignment=W.HorizontalAlignment.Stretch};
-        Content=new WC.ScrollViewer{Content=content,VerticalScrollBarVisibility=WC.ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=WC.ScrollBarVisibility.Disabled};
-        content.Children.Add(Label("诊断与预览",28,true));
+        SetResourceReference(ForegroundProperty,"Fusion.Text"); FontSize=14;
+        var content=new WC.StackPanel{Margin=new(24,18,24,24),MaxWidth=1480,HorizontalAlignment=W.HorizontalAlignment.Stretch};
+        pageScroll.Content=content; Content=pageScroll;
+        content.Children.Add(Label("测试区",26,true));
         trial=new(configuration);content.Children.Add(navigation);
-        void Tab(string title,string id,Action action){var button=NativeDialogControls.Button(title,action);W.Automation.AutomationProperties.SetAutomationId(button,id);navigation.Children.Add(button);}
-        Tab("翻译试用","TestTrialTab",()=>SelectPage("trial"));Tab("字体预览","TestFontTab",()=>SelectPage("font"));
-        Tab("高级诊断","TestAdvancedTab",()=>{diagnosticsOpen=!diagnosticsOpen;RenderPages();});
+        void Tab(string title,string id,Action action){var button=NativeDialogControls.Button(title,action);W.Automation.AutomationProperties.SetAutomationId(button,id);button.Margin=new(0);navigation.Children.Add(button);}
+        Tab("游戏画面核对","TestGameTab",()=>SelectPage("game")); Tab("字体预览","TestFontTab",()=>SelectPage("font"));
+        Tab("翻译试用","TestTrialTab",()=>SelectPage("trial")); Tab("工具自检","TestAdvancedTab",()=>SelectPage("diagnostics"));
+        gameSamples = new(library ?? (() => Task.FromResult(Array.Empty<RecentGame>())), gameSettings ?? (_ => new ApiSettings()), currentGame ?? (()=>null),
+            (text, preference) => { SelectPage("font"); PreviewGameLine(text, preference); },
+            text => { SelectPage("trial"); trial.UseGameSource(text); }, prepareMissing, showTasks, checkDisplay:true,inspect:inspectRuntime);
+        Card(sampleArea,"核对游戏里的文字").Children.Add(gameSamples);content.Children.Add(sampleArea);
         foreach(var page in new W.UIElement[]{trial,fontPage,diagnosticPage})content.Children.Add(page);
-        diagnosticPage.Children.Add(diagnosticNavigation);
+        diagnosticNavigation.Margin=new(0,12,0,4);diagnosticPage.Children.Add(diagnosticNavigation);
         foreach(var item in new[]{("截图录像自检","media"),("引擎检查","engine"),("角色与缓存","character")})
-        {var button=NativeDialogControls.Button(item.Item1,()=>{diagnostic=item.Item2;RenderPages();});W.Automation.AutomationProperties.SetAutomationId(button,"Diagnostic_"+item.Item2);diagnosticNavigation.Children.Add(button);}
-        foreach(var page in new W.UIElement[]{media,enginePage,characterPage})diagnosticPage.Children.Add(page);
-        fontPage.Children.Add(Label("预览字体与对白排版；游戏中的实际显示仍需在对应游戏确认。"));
-        var fonts=Card(fontPage,"选择字体");
+        {var button=NativeDialogControls.Button(item.Item1,()=>{diagnostic=item.Item2;RenderPages();});W.Automation.AutomationProperties.SetAutomationId(button,"Diagnostic_"+item.Item2);button.Margin=new(0);diagnosticNavigation.Children.Add(button);}
+        var mediaPage=new WC.StackPanel();Card(mediaPage,"截图与录制").Children.Add(media);mediaPage.SetBinding(VisibilityProperty,new System.Windows.Data.Binding("Visibility"){Source=media});
+        foreach(var page in new W.UIElement[]{mediaPage,enginePage,characterPage})diagnosticPage.Children.Add(page);
+
+        var fonts=Card(fontPage,"桌面字体预览");
+        fonts.Children.Add(Label("这里检查字体文件和桌面排版。游戏中的实际显示请到“游戏画面核对”查看。"));
         mode=NativeDialogControls.Choice(["默认补字方案","自定义字体"]);mode.MinWidth=230;mode.HorizontalAlignment=W.HorizontalAlignment.Left;mode.Margin=new(0,0,0,16);fonts.Children.Add(mode);
         family=NativeDialogControls.Choice(GameFontSettings.Families());family.ItemTemplate=null;family.IsEditable=true;family.IsReadOnly=true;family.MinWidth=180;family.Margin=new(0);family.HorizontalAlignment=W.HorizontalAlignment.Stretch;
         var selected=FontManager.ProductDefaultFamily; if(family.Items.Contains(selected))family.SelectedItem=selected;
@@ -104,13 +116,12 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
         var previewBody=Card(fontPage,"显示效果");
         scenario=NativeDialogControls.Choice(FontTestScenarios.Names);scenario.Width=210;scenario.Margin=new(0,0,0,0);
         sampleLanguage=NativeDialogControls.Choice(Languages.Select(x=>x.Name));sampleLanguage.ItemTemplate=null;sampleLanguage.Width=210;sampleLanguage.Margin=new(0);
-        var sampleFields=new WC.WrapPanel{Margin=new(0,0,0,14)};
-        foreach(var field in new[]{("显示场景",scenario),("样文语言",sampleLanguage)})
+        var sampleFields=new TestControlGrid(170,3){Margin=new(0,0,0,14)};
+        foreach(var field in new[]{("显示场景",scenario),("样文语言",sampleLanguage),("文字框样式",layoutStyle)})
         {
-            var group=new WC.StackPanel{Margin=new(0,0,20,8)};var label=Label(field.Item1,null,true);label.Margin=new(0,0,0,8);group.Children.Add(label);group.Children.Add(field.Item2);sampleFields.Children.Add(group);
+            field.Item2.Width=double.NaN;field.Item2.Margin=new(0);var group=new WC.StackPanel();var label=Label(field.Item1,null,true);label.Margin=new(0,0,0,8);group.Children.Add(label);group.Children.Add(field.Item2);sampleFields.Children.Add(group);
         }
         previewBody.Children.Add(sampleFields);
-        layoutStyle.Width=210;layoutStyle.Margin=new(0,0,0,12);previewBody.Children.Add(layoutStyle);
         previewBody.Children.Add(SliderField("文字框宽度",frameWidth,"0","TestFrameWidth"));
         W.Automation.AutomationProperties.SetAutomationId(layoutStyle,"TestLayoutStyle");
         frameWidth.ValueChanged+=(_,_)=>ArrangePreviewFrame();layoutStyle.SelectionChanged+=(_,_)=>ArrangePreviewFrame();
@@ -127,7 +138,7 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
         animate=NativeDialogControls.Button("预览打字效果",StartTyping);
         animate.HorizontalAlignment=W.HorizontalAlignment.Left;animate.Margin=new(0,12,0,0);previewPane.Children.Add(animate);
         Place(previewLayout,inputPane,0,0);Place(previewLayout,previewPane,0,2);previewBody.Children.Add(previewLayout);previewLayout.SizeChanged+=(_,_)=>ArrangePreview();
-        inputCoverage.Margin=new(0,14,0,6);inputCoverage.FontWeight=W.FontWeights.SemiBold;inputCoverage.SetResourceReference(WC.TextBlock.ForegroundProperty,"Fusion.Text");previewBody.Children.Add(inputCoverage);
+        inputCoverage.Margin=new(0,14,0,6);inputCoverage.FontWeight=W.FontWeights.SemiBold;inputCoverage.SetResourceReference(WC.TextBlock.ForegroundProperty,"Fusion.Text");fonts.Children.Add(inputCoverage);
         layoutStatus.Margin=new(0,0,0,6);layoutStatus.SetResourceReference(WC.TextBlock.ForegroundProperty,"Fusion.Text");previewBody.Children.Add(layoutStatus);
         ConfigureDetails(coverageDetails,"缺字详情",coverageDetailText);previewBody.Children.Add(coverageDetails);
         missingHint.SetResourceReference(WC.TextBlock.ForegroundProperty,"Fusion.Text");previewBody.Children.Add(missingHint);
@@ -163,7 +174,7 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
         defaultFont.SelectionChanged+=(_,_)=>{if(!updating&&mode.SelectedIndex==0)LoadSelected();};
         customText=input.Text;
         scenario.SelectionChanged+=(_,_)=>LoadSample();sampleLanguage.SelectionChanged+=(_,_)=>{if(scenario.SelectedIndex!=0)LoadSample();};
-        input.TextChanged+=(_,_)=>{if(!loadingSample){customText=input.Text;loadingSample=true;scenario.SelectedIndex=0;loadingSample=false;}StopTyping();Render();};
+        input.TextChanged+=(_,_)=>{if(!loadingSample){customText=input.Text;loadingSample=true;scenario.SelectedIndex=0;RestoreSampleSize();loadingSample=false;}StopTyping();Render();};
         preview.SizeChanged+=(_,_)=>RenderLayoutStatus();
         size.ValueChanged+=(_,_)=>Render();spacing.ValueChanged+=(_,_)=>Render();wrap.Checked+=(_,_)=>Render();wrap.Unchecked+=(_,_)=>Render();
         engine.SelectionChanged+=(_,_)=>RenderEngines();
@@ -171,16 +182,31 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
         UiLanguage.LanguageChanged+=LanguageChanged;
         WpfUiLanguage.Dialog(this);LoadSelected();RefreshLabels();RenderPages();
     }
-    private void SelectPage(string page){mainPage=page;diagnosticsOpen=false;RenderPages();}
+    private void PreviewGameLine(string text, GameFontPreference preference)
+    {
+        updating=true;
+        mode.SelectedIndex=preference.Custom?1:0;
+        selectedFile=preference.Custom&&!string.IsNullOrWhiteSpace(preference.Path);
+        customPath=selectedFile?preference.Path:"";
+        path.Text=customPath;
+        if(preference.Custom&&!selectedFile)family.SelectedIndex=family.Items.IndexOf(preference.Family);
+        if(!preference.Custom)defaultFont.SelectedIndex=0;
+        updating=false;
+        input.Text=text;LoadSelected();input.BringIntoView();
+    }
+    private void SelectPage(string page){mainPage=page;RenderPages();pageScroll.ScrollToTop();}
     private void RenderPages()
     {
+        bool diagnosticsOpen=mainPage=="diagnostics";
+        sampleArea.Visibility=mainPage=="game"?W.Visibility.Visible:W.Visibility.Collapsed;
+        if(mainPage!="game")gameSamples.Cancel();
         trial.Visibility=!diagnosticsOpen&&mainPage=="trial"?W.Visibility.Visible:W.Visibility.Collapsed;
         fontPage.Visibility=!diagnosticsOpen&&mainPage=="font"?W.Visibility.Visible:W.Visibility.Collapsed;
         diagnosticPage.Visibility=diagnosticsOpen?W.Visibility.Visible:W.Visibility.Collapsed;
         media.Visibility=diagnostic=="media"?W.Visibility.Visible:W.Visibility.Collapsed;
         enginePage.Visibility=diagnostic=="engine"?W.Visibility.Visible:W.Visibility.Collapsed;
         characterPage.Visibility=diagnostic=="character"?W.Visibility.Visible:W.Visibility.Collapsed;
-        int i=0;foreach(WC.Button button in navigation.Children){WpfThemeResources.SetButton(button,new[]{"翻译试用","字体预览","高级诊断"}[i],null,diagnosticsOpen?i==2:i==(mainPage=="trial"?0:1));i++;}
+        int i=0;foreach(WC.Button button in navigation.Children){WpfThemeResources.SetButton(button,new[]{"游戏画面核对","字体预览","翻译试用","工具自检"}[i],null,new[]{"game","font","trial","diagnostics"}[i]==mainPage);i++;}
         i=0;foreach(WC.Button button in diagnosticNavigation.Children){WpfThemeResources.SetButton(button,new[]{"截图录像自检","引擎检查","角色与缓存"}[i],null,new[]{"media","engine","character"}[i]==diagnostic);i++;}
         if(trial.Visibility==W.Visibility.Visible)trial.Reload();else trial.Cancel();
         if(!diagnosticsOpen||diagnostic!="engine")engineTestPanel.Cancel();
@@ -196,6 +222,13 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
         preview.TextAlignment=layoutStyle.SelectedIndex==2?W.TextAlignment.Center:W.TextAlignment.Left;
         RenderLayoutStatus();
     }
+    private void RestoreSampleSize()
+    {
+        if (sizeBeforeSmallSample is not double previousSize) return;
+        sizeBeforeSmallSample = null;
+        size.Value = previousSize;
+    }
+
     private void LoadSample()
     {
         if(loadingSample||disposed)return;
@@ -203,7 +236,12 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
         try
         {
             input.Text=scenario.SelectedIndex==0?customText:FontTestScenarios.Text(scenario.SelectedIndex,Languages[Math.Clamp(sampleLanguage.SelectedIndex,0,Languages.Length-1)].Code);
-            if(scenario.SelectedIndex==5)size.Value=14;
+            if (scenario.SelectedIndex != 5) RestoreSampleSize();
+            else if (sizeBeforeSmallSample is null)
+            {
+                sizeBeforeSmallSample = size.Value;
+                size.Value = 14;
+            }
         }
         finally{loadingSample=false;}
         StopTyping();Render();
@@ -244,7 +282,9 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
     }
     private WC.StackPanel Card(WC.Panel parent,string title)
     {
-        var body=new WC.StackPanel();body.Children.Add(Label(title,18,true));
+        var body=new WC.StackPanel();
+        body.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty,"Fusion.Text");
+        body.Children.Add(Label(title,18,true));
         var border=new WC.Border{Child=body,Padding=new(20),Margin=new(0,16,0,0),BorderThickness=new(1),CornerRadius=new(8)};
         border.SetResourceReference(WC.Border.BorderBrushProperty,"Fusion.Border");border.SetResourceReference(WC.Border.BackgroundProperty,"Fusion.Secondary");parent.Children.Add(border);return body;
     }
@@ -272,6 +312,7 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
     }
     private void Reset()
     {
+        if (sizeBeforeSmallSample.HasValue) sizeBeforeSmallSample = 24;
         updating=true;mode.SelectedIndex=0;defaultFont.SelectedIndex=0;family.SelectedItem=FontManager.ProductDefaultFamily;customPath="";selectedFile=true;path.Text="";size.Value=24;spacing.Value=1.5;wrap.IsChecked=true;updating=false;LoadSelected();
     }
     private void LoadSelected()
@@ -294,7 +335,7 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
                 fontBytes=File.ReadAllBytes(file);loadedFamily=info.Family;
                 chosen=new WM.FontFamily(new Uri(Path.GetDirectoryName(Path.GetFullPath(file))!+Path.DirectorySeparatorChar),"./"+Uri.EscapeDataString(Path.GetFileName(file))+"#"+loadedFamily);
             }
-            else{loadedFamily=family.SelectedItem?.ToString()??"";chosen=new(loadedFamily);}
+            else{loadedFamily=family.SelectedItem?.ToString()??throw new IOException(UiLanguage.Text("所选系统字体未安装。"));chosen=new(loadedFamily);}
             var face=new WM.Typeface(chosen,W.FontStyles.Normal,W.FontWeights.Normal,W.FontStretches.Normal);
             // Never label a substituted face as the selected font having loaded.
             if(!face.TryGetGlyphTypeface(out var glyph)||!glyph.FontUri.IsFile||(selectedFile&&!Path.GetFullPath(glyph.FontUri.LocalPath).Equals(Path.GetFullPath(file),StringComparison.OrdinalIgnoreCase)))
@@ -337,7 +378,9 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
         try{result=MeasureCoverage(text);}
         catch(Exception ex) when(ex is IOException or ArgumentException){return UiLanguage.Text(SafeDiagnosticOutput.ExceptionSummary(ex));}
         if(result.Checked==0)return UiLanguage.Text("输入预览文字可检查所选字体是否缺字。");
-        if(result.Missing.Length==0)return UiLanguage.Text("样文无缺字");
+        if(text.Contains('\uFFFD'))return UiLanguage.Text("输入文字已含替换符号（�），更换字体无法恢复原字。");
+        if(result.Truncated)return string.Format(UiLanguage.Text("仅检查了前 {0} 个不同字符，已发现缺字 {1} 个。"),result.Checked,result.Missing.Length);
+        if(result.Missing.Length==0)return string.Format(UiLanguage.Text("字体文件含所查的 {0} 个不同字符。"),result.Checked);
         if(!detail)return string.Format(UiLanguage.Text("缺少 {0} 个字符"),result.Missing.Length);
         var missing=string.Join(" ",result.Missing.Take(8).Select(cp=>char.ConvertFromUtf32(cp)+" (U+"+cp.ToString("X4",CultureInfo.InvariantCulture)+")"));
         if(result.Missing.Length>8)missing+=" …";
@@ -377,7 +420,7 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
             var text=new WM.FormattedText(DisplayText(input.Text),CultureInfo.CurrentUICulture,preview.FlowDirection,new WM.Typeface(chosen,W.FontStyles.Normal,W.FontWeights.Normal,W.FontStretches.Normal),size.Value,WM.Brushes.Black,WM.VisualTreeHelper.GetDpi(preview).PixelsPerDip){LineHeight=size.Value*spacing.Value};
             if(wrap.IsChecked==true)text.MaxTextWidth=Math.Max(1,preview.ActualWidth-24);
             bool overflow=text.WidthIncludingTrailingWhitespace>preview.ActualWidth-23||text.Height>preview.MaxHeight-23;
-            layoutStatus.Text=UiLanguage.Text(overflow?"文字超出预览范围，可调整字号或换行。":"文字可在预览范围内显示。");
+            layoutStatus.Text=UiLanguage.Text(overflow?"文字超出预览范围，可调整字号或换行。":"此段文字可放入当前桌面预览框。");
         }
         catch(ArgumentException){layoutStatus.Text=UiLanguage.Text("暂时无法检查排版。");}
     }
@@ -394,7 +437,7 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
         if(position>=textStarts.Length)StopTyping();
     }
     private void StopTyping(){typing.Stop();if(animate is not null)WpfUiLanguage.Property(animate,WC.ContentControl.ContentProperty,"预览打字效果");}
-    internal void SetActive(bool active){if(active&&!this.active)trial.Reload();if(!active){trial.Cancel();media.Cancel();engineTestPanel.Cancel();characterTestPanel.Cancel();}if(this.active==active&&!typing.IsEnabled)return;this.active=active;if(!active){StopTyping();Render();}}
+    internal void SetActive(bool active){if(active&&!this.active)trial.Reload();if(!active){gameSamples.Cancel();trial.Cancel();media.Cancel();engineTestPanel.Cancel();characterTestPanel.Cancel();}if(this.active==active&&!typing.IsEnabled)return;this.active=active;if(!active){StopTyping();Render();}}
     private void LanguageChanged(object? sender,EventArgs e){if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(RefreshLabels);return;}RefreshLabels();}
     private void RefreshLabels(){foreach(var action in refresh)action();Render();RenderEngines();if(loadedFamily.Length>0)status.Text=string.Format(UiLanguage.Text("已载入字体：{0}"),loadedFamily);}
     private void RenderEngines()
@@ -409,14 +452,14 @@ internal sealed class WpfTestWorkspace : WC.UserControl, IDisposable
             var roles=Label(UiLanguage.Text("角色应用")+"："+UiLanguage.Text(sources is null?"尚无可靠台词绑定":"可应用于已识别的角色台词"),14);
             roles.Margin=new(0,0,0,8);body.Children.Add(roles);
             if(sources is not null){var detail=Label(sources,14);detail.Margin=new(0,0,0,8);body.Children.Add(detail);}
-            var fonts=Label(UiLanguage.Text("字体应用")+"："+UiLanguage.Text(!capability.Custom?"自定义字体适配尚未完成。":capability.Live&&capability.Restore?"可预先选择、实时应用和恢复默认":"可预先选择，下次启动时应用"),14);
+            var fonts=Label(UiLanguage.Text("字体应用")+"："+UiLanguage.Text(item.Id=="unreal"?"按游戏版本检查字体":!capability.Custom?"自定义字体适配尚未完成。":capability.Live&&capability.Restore?"可预先选择、实时应用和恢复默认":"可预先选择，下次启动时应用"),14);
             fonts.Margin=new(0,0,0,8);body.Children.Add(fonts);
-            var limits=Label(capability.Limitation.Length>0?capability.Limitation:item.Requirement,14);body.Children.Add(limits);
+            var limits=Label(item.Id=="unreal"?"Unreal 4.23 的标准字体需重启，4.27 取决于原生字体接口。请在游戏画面核对页选择具体游戏。":capability.Limitation.Length>0?capability.Limitation:item.Requirement,14);body.Children.Add(limits);
             if(mode.SelectedIndex==1){var selected=Label(FontTestEngines.Check(item.Id,path.Text,!selectedFile,loadedFamily.Length>0,selectedFace,loadedBytes),14);selected.Margin=new(0,8,0,0);body.Children.Add(selected);}
             var row=new WC.Border{Child=body,BorderThickness=new(0,0,0,1)};row.SetResourceReference(WC.Border.BorderBrushProperty,"Fusion.Border");engineRows.Children.Add(row);
         }
     }
-    public void Dispose(){if(disposed)return;disposed=true;trial.Dispose();media.Dispose();engineTestPanel.Dispose();characterTestPanel.Dispose();typing.Stop();typing.Tick-=Tick;UiLanguage.LanguageChanged-=LanguageChanged;fontBytes=null;}
+    public void Dispose(){if(disposed)return;disposed=true;gameSamples.Dispose();trial.Dispose();media.Dispose();engineTestPanel.Dispose();characterTestPanel.Dispose();typing.Stop();typing.Tick-=Tick;UiLanguage.LanguageChanged-=LanguageChanged;fontBytes=null;}
 }
 
 // Native speaker contracts, not a claim that arbitrary text widgets contain

@@ -38,6 +38,7 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
                 lines.Add(UiLanguage.Format($"等待前台调度：{Math.Max(0,latency.WaitingForeground)}；最久 {Milliseconds(latency.OldestForegroundMs)}。未纳入追踪：{Math.Max(0,latency.UntrackedForeground)}。"));
             }
             else lines.Add(UiLanguage.Text("分阶段耗时：暂无采样。"));
+            lines.Add("");lines.AddRange(SourceDiagnostics179.Summary(s.SourceDiagnostics));
         }
         else lines.Add(UiLanguage.Text(Connected?"连接已建立。点击“开启翻译”后，在游戏中进入菜单或对话页面。":"尚无翻译采样。选择已配置的翻译方案，点击“翻译并启动”，再进入菜单或对话页面。"));
         lines.Add("");lines.Add(UiLanguage.Text("反馈漏翻时，请一并提供当时的画面。此报告不含原文、译文、密钥、游戏路径或存档。"));
@@ -49,7 +50,7 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
         object? counters=s is null?null:new
         {
             s.DirectoryTexts,s.DirectoryCachedTexts,s.RuntimeCapturedTexts,s.RuntimeEligibleTexts,s.RuntimeCachedTexts,
-            s.CatalogDiscoveredTexts,s.CatalogDeferredTexts,s.CatalogLocaleUnconfirmed,
+            s.CatalogDiscoveredTexts,s.CatalogDeferredTexts,s.ResourcePreparationPending,s.CatalogLocaleUnconfirmed,
             s.RuntimeOutsideDirectory,s.RuntimeOutsideDirectoryCached,s.RuntimeExcludedTexts,s.RuntimeNonTextTexts,
             s.CatalogExcludedTexts,s.ReadOnlyTexts,s.ActiveRequests,s.RetryScheduledTexts,s.RetryStoppedTexts,
             s.BridgeStoredTexts,s.PendingBridgeEntries,s.ActiveRenderedBindings,s.ActiveCachedWaitingBindings,
@@ -61,7 +62,7 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
             FailureReasons=(s.FailureCodes??[]).Select(TranslationAttemptStatus.Reason).Distinct().ToArray()
         };
         return JsonSerializer.Serialize(new{Schema=2,CapturedAt,Version,Engine,Connected,Enabled,RestorePending,MissingProfileFields,
-            SampleIsCurrent=Connected&&Enabled,Counts=counters,Latency=LatencyExport(s?.Latency),Scope="observed-text-only; cache-and-control-receipts-are-not-pixel-proof"},new JsonSerializerOptions{WriteIndented=true});
+            SampleIsCurrent=Connected&&Enabled,Counts=counters,SourceDiagnostics=SourceDiagnostics179.Export(s?.SourceDiagnostics),Latency=LatencyExport(s?.Latency),Scope="observed-text-only; cache-and-control-receipts-are-not-pixel-proof"},new JsonSerializerOptions{WriteIndented=true});
     }
     private static double? SafeMilliseconds(double value)=>double.IsFinite(value)&&value>=0?value:null;
     private static string OptionalMilliseconds(double? value)=>value is {} number?Milliseconds(number):UiLanguage.Text("未知");

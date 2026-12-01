@@ -15,7 +15,7 @@ internal sealed record GameCharacterAgreement(string CharacterId,string Scope,st
     internal static GameDialogueContext? Resolve(GameCharacterProfiles profiles,ApiSettings settings,string source,GameDialogueContext? legacy,bool allowCatalog=false)
     {
         if(!GameDialogueRoles.Applies(settings)||!profiles.TryResolve(source,out var role,allowCatalog)
-            ||role.Selection==CharacterGenderSelection.Auto&&role.EffectiveGender=="unknown")return legacy;
+            ||role.Selection is not (CharacterGenderSelection.Male or CharacterGenderSelection.Female))return legacy;
         // Keep 129's proved automatic context and identity byte-for-byte. The
         // profile panel observes it, but does not need to re-key that result.
         if(role.Selection==CharacterGenderSelection.Auto&&(legacy?.Roles is not null||AutomaticGenderAgreement.BlocksInheritedEvidence(source)))return legacy;

@@ -7,6 +7,7 @@ namespace ScreenshotTranslationUiTester;
 // The view coordinates explicit actions only. Conversation text is never executed.
 internal sealed partial class WpfAiToolsWorkspace : C.Grid, IDisposable
 {
+    private const double ConversationWidth=1040;
     private readonly AiToolsController controller;
     private readonly bool ownsController;
     private readonly List<Action> bindings = [];
@@ -111,18 +112,18 @@ internal sealed partial class WpfAiToolsWorkspace : C.Grid, IDisposable
         tasks.SelectionChanged+=(_,_)=>{if(syncing)return;if(controller.Busy||operationBusy||taskActionNavigation146){syncing=true;try{tasks.SelectedItem=tasks.Items.OfType<TaskRow>().FirstOrDefault(x=>x.Task.Id==controller.Current?.Id);}finally{syncing=false;}return;}if(tasks.SelectedItem is TaskRow row)Run(()=>{ClosePopups(false);query="";controller.SelectTask(row.Task.Id);showMods=false;modIntent=false;viewingHistory=true;});};
         var body=new C.Grid();body.Children.Add(chat);body.Children.Add(modPage);bodyViewport.Content=body;C.Grid.SetRow(bodyViewport,3);C.Grid.SetColumn(bodyViewport,1);Children.Add(bodyViewport);
         for(int n=0;n<4;n++)chat.RowDefinitions.Add(new(){Height=n==0?new(1,W.GridUnitType.Star):W.GridLength.Auto});
-        var content=new C.Grid{MaxWidth=860};Id(content,"AiConversationArea");content.Children.Add(welcomeCard);content.Children.Add(conversationCard);chat.Children.Add(content);
+        var content=new C.Grid{MaxWidth=ConversationWidth};Id(content,"AiConversationArea");content.Children.Add(welcomeCard);content.Children.Add(conversationCard);chat.Children.Add(content);
         welcomeCard.MaxWidth=820;welcomeCard.HorizontalAlignment=W.HorizontalAlignment.Stretch;welcomeCard.VerticalAlignment=W.VerticalAlignment.Center;welcomeCard.Padding=new(12);welcomeCard.BorderThickness=new(0);welcomeCard.Background=System.Windows.Media.Brushes.Transparent;var welcome=new C.StackPanel();welcomeTitle.Margin=new(0,0,0,12);welcomeBody.Margin=new(0,0,0,16);welcome.Children.Add(welcomeTitle);welcome.Children.Add(welcomeBody);
         welcomeAction=Button("OpenAiSettings",ConfigureProfile,"AiWelcomeAction",true);welcomeAction.HorizontalAlignment=W.HorizontalAlignment.Left;welcome.Children.Add(welcomeAction);
         examples.Orientation=C.Orientation.Horizontal;examples.Children.Add(Button("NumericExample",()=>FillPrompt("NumericPrompt",false),"AiNumericExample"));examples.Children.Add(Button("ModExample",()=>FillPrompt("ModPrompt",true),"AiModExample"));welcome.Children.Add(examples);welcomeCard.Child=new C.ScrollViewer{Content=welcome,VerticalScrollBarVisibility=C.ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=C.ScrollBarVisibility.Disabled};
-        messages.MaxWidth=double.PositiveInfinity;messages.HorizontalAlignment=W.HorizontalAlignment.Stretch;conversation.HorizontalContentAlignment=W.HorizontalAlignment.Stretch;conversationCard.MaxWidth=860;var conversationBody=new C.StackPanel();conversationBody.Children.Add(messages);nativeActivity.Padding=new(12);nativeActivity.Margin=new(0,0,0,16);nativeActivity.BorderThickness=new(0);nativeActivity.Visibility=W.Visibility.Collapsed;var nativeBody=new C.StackPanel();nativeState.Margin=new(0,0,0,6);Id(nativeState,"AiNativeState");nativeBody.Children.Add(nativeState);nativeOutput.MaxHeight=260;nativeOutput.Background=System.Windows.Media.Brushes.Transparent;Id(nativeOutput,"AiNativeOutput");nativeBody.Children.Add(nativeOutput);nativeActivity.Child=nativeBody;conversationBody.Children.Add(nativeActivity);conversation.Content=conversationBody;Id(conversation,"AiConversation");conversationCard.Padding=new(8,4,8,4);conversationCard.BorderThickness=new(0);conversationCard.Background=System.Windows.Media.Brushes.Transparent;conversationCard.Child=conversation;conversationCard.MinHeight=65;
+        messages.MaxWidth=double.PositiveInfinity;messages.HorizontalAlignment=W.HorizontalAlignment.Stretch;conversation.HorizontalContentAlignment=W.HorizontalAlignment.Stretch;conversationCard.MaxWidth=ConversationWidth;var conversationBody=new C.StackPanel();conversationBody.Children.Add(messages);nativeActivity.Padding=new(12);nativeActivity.Margin=new(0,0,0,16);nativeActivity.BorderThickness=new(0);nativeActivity.Visibility=W.Visibility.Collapsed;var nativeBody=new C.StackPanel();nativeState.Margin=new(0,0,0,6);Id(nativeState,"AiNativeState");nativeBody.Children.Add(nativeState);nativeOutput.MaxHeight=260;nativeOutput.Background=System.Windows.Media.Brushes.Transparent;Id(nativeOutput,"AiNativeOutput");nativeBody.Children.Add(nativeOutput);nativeActivity.Child=nativeBody;conversationBody.Children.Add(nativeActivity);conversation.Content=conversationBody;Id(conversation,"AiConversation");conversationCard.Padding=new(8,4,8,4);conversationCard.BorderThickness=new(0);conversationCard.Background=System.Windows.Media.Brushes.Transparent;conversationCard.Child=conversation;conversationCard.MinHeight=65;
         var decisions=new C.StackPanel();C.Grid.SetRow(decisions,1);chat.Children.Add(decisions);var proposalPanel=new C.StackPanel();proposalPanel.Children.Add(Text("Pending",15,true));proposalPanel.Children.Add(proposal);var proposalActions=new C.WrapPanel();confirm=Button("Confirm",()=>_=RunAsync(controller.ConfirmAsync),"AiConfirmChange",true);cancelProposal=Button("CancelProposal",()=>Run(controller.CancelProposal),"AiCancelChange");proposalActions.Children.Add(confirm);proposalActions.Children.Add(cancelProposal);proposalPanel.Children.Add(proposalActions);proposalCard.Child=proposalPanel;proposalCard.Margin=new(0,10,0,0);decisions.Children.Add(proposalCard);
-        nativeApprovalCard.MaxWidth=860;nativeQuestionCard.MaxWidth=860;proposalCard.MaxWidth=860;nativeApprovalCard.Margin=new(0,8,0,0);nativeApprovalCard.Visibility=W.Visibility.Collapsed;Id(nativeApprovalCard,"AiNativeApproval");
+        nativeApprovalCard.MaxWidth=ConversationWidth;nativeQuestionCard.MaxWidth=ConversationWidth;proposalCard.MaxWidth=ConversationWidth;nativeApprovalCard.Margin=new(0,8,0,0);nativeApprovalCard.Visibility=W.Visibility.Collapsed;Id(nativeApprovalCard,"AiNativeApproval");
         var approvalBody=new C.StackPanel();approvalBody.Children.Add(Text("NativeApproval",14,true));approvalBody.Children.Add(approvalTitle);
         approvalDetails.MaxHeight=130;approvalDetails.Background=System.Windows.Media.Brushes.Transparent;Id(approvalDetails,"AiNativeApprovalDetails");approvalBody.Children.Add(approvalDetails);approvalBody.Children.Add(approvalActions);nativeApprovalCard.Child=approvalBody;decisions.Children.Add(nativeApprovalCard);
         nativeQuestionCard.Margin=new(0,8,0,0);nativeQuestionCard.Visibility=W.Visibility.Collapsed;Id(nativeQuestionCard,"AiNativeQuestion");
         nativeQuestionCard.Child=new C.ScrollViewer{Content=questionBody,MaxHeight=240,VerticalScrollBarVisibility=C.ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=C.ScrollBarVisibility.Disabled};decisions.Children.Add(nativeQuestionCard);
-        composer.Margin=new(0,10,0,0);composer.Padding=new(12,10,12,10);composer.CornerRadius=new(18);composer.MaxWidth=860;Id(composer,"AiComposer");var composerBody=new C.StackPanel();composer.Child=composerBody;Id(input,"AiInput");input.BorderThickness=new(0);input.Background=System.Windows.Media.Brushes.Transparent;input.Padding=new(4,2,4,2);input.VerticalContentAlignment=W.VerticalAlignment.Top;var inputArea=new C.Grid{MaxHeight=112};inputArea.Children.Add(input);inputPlaceholder.IsHitTestVisible=false;inputPlaceholder.VerticalAlignment=W.VerticalAlignment.Top;inputPlaceholder.Margin=new(4,2,4,2);inputPlaceholder.SetResourceReference(C.TextBlock.ForegroundProperty,"Fusion.Muted");bindings.Add(()=>inputPlaceholder.Text=AiToolsText.Text("ComposerHint"));Id(inputPlaceholder,"AiInputPlaceholder");inputArea.Children.Add(inputPlaceholder);composerBody.Children.Add(inputArea);input.PreviewKeyDown+=(_,e)=>{if(e.Key==I.Key.Enter && !I.Keyboard.Modifiers.HasFlag(I.ModifierKeys.Shift)){e.Handled=true;_=Send();}};
+        composer.Margin=new(0,10,0,0);composer.Padding=new(12,10,12,10);composer.CornerRadius=new(18);composer.MaxWidth=ConversationWidth;Id(composer,"AiComposer");var composerBody=new C.StackPanel();composer.Child=composerBody;Id(input,"AiInput");input.BorderThickness=new(0);input.Background=System.Windows.Media.Brushes.Transparent;input.Padding=new(4,2,4,2);input.VerticalContentAlignment=W.VerticalAlignment.Top;var inputArea=new C.Grid{MaxHeight=112};inputArea.Children.Add(input);inputPlaceholder.IsHitTestVisible=false;inputPlaceholder.VerticalAlignment=W.VerticalAlignment.Top;inputPlaceholder.Margin=new(4,2,4,2);inputPlaceholder.SetResourceReference(C.TextBlock.ForegroundProperty,"Fusion.Muted");bindings.Add(()=>inputPlaceholder.Text=AiToolsText.Text("ComposerHint"));Id(inputPlaceholder,"AiInputPlaceholder");inputArea.Children.Add(inputPlaceholder);composerBody.Children.Add(inputArea);input.PreviewKeyDown+=(_,e)=>{if(e.Key==I.Key.Enter && !I.Keyboard.Modifiers.HasFlag(I.ModifierKeys.Shift)){e.Handled=true;_=Send();}};
         composerActions.Margin=new(0,6,0,0);composerActions.Height=36;Id(composerActions,"AiComposerActions");foreach(var width in new[]{W.GridLength.Auto,W.GridLength.Auto,new W.GridLength(1,W.GridUnitType.Star),W.GridLength.Auto,W.GridLength.Auto})composerActions.ColumnDefinitions.Add(new(){Width=width});
         attach=Button("AttachCompact",()=>_=AddFiles144(),"AiAttachText");attach.Margin=new(0,0,8,0);composerActions.Children.Add(attach);
         permissionButton=Button("PermissionAsk",()=>TogglePopup(permissionPopup,permissionButton!),"AiPermissionMenu");permissionButton.Margin=new(0,0,8,0);permissionButton.MaxWidth=150;C.Grid.SetColumn(permissionButton,1);composerActions.Children.Add(permissionButton);
@@ -232,7 +233,25 @@ internal sealed partial class WpfAiToolsWorkspace : C.Grid, IDisposable
         }
         if(modGameId is {} running)games.SelectedValue=running;FillPrompt("ModPrompt",true);
     }
-    private void FillPrompt(string key,bool mod){modIntent=mod;input.Text=AiToolsText.Text(key);Refresh();input.Focus();input.CaretIndex=input.Text.Length;}
+    private void FillPrompt(string key, bool mod)
+    {
+        string example = AiToolsText.Text(key);
+        string draft = input.Text;
+        modIntent = mod;
+        if (!draft.EndsWith(example, StringComparison.Ordinal))
+        {
+            input.BeginChange();
+            try
+            {
+                input.Select(draft.Length, 0);
+                input.SelectedText = draft.Length == 0 ? example : Environment.NewLine + Environment.NewLine + example;
+            }
+            finally { input.EndChange(); }
+        }
+        Refresh();
+        input.Focus();
+        input.CaretIndex = input.Text.Length;
+    }
     private void FilterChanged(){if(syncing)return;gamesSignature="\0";Refresh();}
     private void GameSelected()
     {

@@ -16,10 +16,29 @@ internal sealed class WolfTranslationConnection : IEmbeddedTranslationConnection
     private Process? peer,launcher;private int id;private bool ready,disposed;
     internal WolfTranslationConnection(string exe){this.exe=Path.GetFullPath(exe);folder=NativeGameSessionFiles.Create(exe,"wolf");}
     public bool Connected=>ready&&!disposed&&peer is not null&&!peer.HasExited;
+    private IReadOnlySet<char> displaySeparators = new HashSet<char>();
+    private TranslationWorkspaceStore? displayStore;
+    private IReadOnlyDictionary<string,string> speakerCache = new Dictionary<string,string>();
+    internal void ConfigureDisplay(ApiSettings settings)
+    {
+        displayStore=TranslationWorkspaceStore.For(exe,settings);
+        var display=RpgTranslationCache.LoadDisplay(exe,settings);
+        var labels=CatalogPersistence182.Read<Dictionary<string,string>>(display.Path+".wolf-speakers.json")
+            ?? new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(var pair in GameSpeakerLabels.Roles(displayStore))labels.TryAdd(pair.Key,pair.Value);
+        foreach(var pair in display.Entries)labels[pair.Key]=pair.Value;
+        foreach(var pair in displayStore.Snapshot().Manual)labels[pair.Key]=pair.Value;
+        speakerCache=labels;
+        using var scope=GameTranslationLiterals.ForGame(exe);
+        displaySeparators=WolfInterpreterRules.ActiveSeparators;
+        if(displaySeparators.Count>0 && WolfSentenceProfile.Read(exe,"") is not null)displaySeparators=new HashSet<char>();
+    }
+    private string Render(string text)=>displayStore is null ? text :
+        WolfInterpreterRules.RenderHeaders(text,displaySeparators,displayStore.Snapshot().Terms,speakerCache);
     public void PrimeStartup(IReadOnlyDictionary<string,string> entries)
     {
         var accepted=new Dictionary<string,string>(StringComparer.Ordinal);long bytes=1024;
-        foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0')||!RpgTranslationText.ValidCachedPair(p.Key,p.Value,EmbeddedTextSyntax.Wolf))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>30L*1024*1024||accepted.Count>=100000)break;accepted[p.Key]=WolfDisplayWrapping.Fit(p.Key,p.Value);bytes+=cost;}
+        foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0')||!RpgTranslationText.ValidCachedPair(p.Key,p.Value,EmbeddedTextSyntax.Wolf))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>30L*1024*1024||accepted.Count>=100000)break;accepted[p.Key]=Render(WolfDisplayWrapping.Fit(p.Key,p.Value));bytes+=cost;}
         File.WriteAllText(Path.Combine(folder,"startup.json"),JsonSerializer.Serialize(new{secret,entries=accepted}),new UTF8Encoding(false));
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true)
@@ -77,11 +96,20 @@ internal sealed class WolfTranslationConnection : IEmbeddedTranslationConnection
     }
     public async Task<JsonElement> RequestAsync(JsonObject request,CancellationToken cancellation=default)
     {
-        using var ct=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);ct.CancelAfter(15000);bool entered=false;
+        using var ct=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);if(!TranslationFrameCommands.WaitForFrame(request))ct.CancelAfter(15000);bool entered=false;
+        if(request["op"]?.GetValue<string>()=="translationDisable"&&Connected)
+        {
+            await TranslationFrameCommands.PublishRestoreIntentAsync(folder,secret,ct.Token);
+        }
         try
         {
             await gate.WaitAsync(ct.Token);entered=true;
-            if(!Connected)throw new IOException("游戏连接已关闭。");int current=++id;var q=PrepareFontRequest(exe,request);q["id"]=current;q["secret"]=secret;
+            if(!Connected)throw new IOException("游戏连接已关闭。");int current=++id;var q=PrepareFontRequest(exe,request);
+            if(q["op"]?.GetValue<string>()=="translationApply" && q["entries"] is JsonArray rows && displayStore is not null){
+                q=(JsonObject)q.DeepClone();
+                foreach(var row in (JsonArray)q["entries"]!)if(row is JsonObject entry && entry["text"]?.GetValue<string>() is {} textValue)entry["text"]=Render(textValue);
+            }
+            q["id"]=current;q["secret"]=secret;
             string text=q.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
             await GodotFileTransport.PublishAsync(Path.Combine(folder,"request.json"),text,ct.Token);string response=Path.Combine(folder,"response-"+current+".json");
             while(true)

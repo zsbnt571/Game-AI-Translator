@@ -9,14 +9,10 @@ internal sealed class NativeRpgCommonBoard : NativeRpgElement
 {
     private readonly Dictionary<string, Card> cards = [];
     private readonly Dictionary<string, Section> sections=[];
+    private readonly ResponsiveEqualColumnsPanel frequent=new(430,2);
     private readonly WC.StackPanel grouped=new();
     private readonly WC.StackPanel attributes=new();
     private readonly Dictionary<string,WC.StackPanel> attributePanels=[];
-    private readonly WpfGameSpeedControl speed=new(){Visibility=W.Visibility.Collapsed,Margin=new(0,8,0,12)};
-    private JsonElement? speedRow;
-    private string speedContextKey="";
-    private bool speedBusy;
-    internal void SetSpeedContext(string contextKey,bool busy){if(speedContextKey==contextKey&&speedBusy==busy)return;speedContextKey=contextKey;speedBusy=busy;RefreshSpeed();}
     private readonly ResponsiveEqualColumnsPanel numbers = new(420, 2), switches = new(280, 3);
     private readonly NativeLocalizedTextBlock numbersTitle = new() { Text = "数值调整", FontWeight = W.FontWeights.SemiBold, Margin = new(0, 8, 0, 12) }, switchesTitle = new() { Text = "常用开关", FontWeight = W.FontWeights.SemiBold, Margin = new(0, 18, 0, 12) };
     private bool available;
@@ -27,18 +23,16 @@ internal sealed class NativeRpgCommonBoard : NativeRpgElement
     internal NativeRpgCommonBoard(bool showTitles=true,bool fieldLayout=false) : base(new WC.StackPanel())
     {
         this.showTitles=showTitles;this.fieldLayout=fieldLayout;numbersTitle.SetResourceReference(WC.TextBlock.ForegroundProperty,"Fusion.Text");switchesTitle.SetResourceReference(WC.TextBlock.ForegroundProperty,"Fusion.Text");
-        var panel = (WC.StackPanel)View; panel.Children.Add(numbersTitle); panel.Children.Add(numbers); panel.Children.Add(switchesTitle); panel.Children.Add(switches);panel.Children.Add(attributes);panel.Children.Add(grouped);
-        speed.Commit=async rate=>{if(available&&speedRow is not null&&Execute is not null)await Execute(new(){["op"]="set",["key"]="option:speed",["value"]=rate});};
+        var panel = (WC.StackPanel)View; panel.Children.Add(frequent); panel.Children.Add(numbersTitle); panel.Children.Add(numbers); panel.Children.Add(switchesTitle); panel.Children.Add(switches);panel.Children.Add(attributes);panel.Children.Add(grouped);
         UiLanguage.LanguageChanged+=RefreshLanguage;
     }
     private sealed record SectionPosition(string Selected,bool Expanded,double ListOffset,double DetailOffset);
     private readonly Dictionary<string,SectionPosition> sectionPositions=[];
-    internal void ClearRows() { foreach (var card in cards.Values) card.Dispose(); cards.Clear(); numbers.Children.Clear(); switches.Children.Clear();attributePanels.Clear();attributes.Children.Clear();foreach(var section in sections.Values)section.Dispose();sections.Clear();sectionPositions.Clear();grouped.Children.Clear();speedRow=null;RefreshSpeed(); Arrange(); }
+    internal void ClearRows() { foreach (var card in cards.Values) card.Dispose(); cards.Clear(); frequent.Children.Clear();numbers.Children.Clear(); switches.Children.Clear();attributePanels.Clear();attributes.Children.Clear();foreach(var section in sections.Values)section.Dispose();sections.Clear();sectionPositions.Clear();grouped.Children.Clear();Arrange(); }
     internal bool SetRows(JsonElement[] rows)
     {
         bool added = false;
-        speedRow=rows.FirstOrDefault(row=>Field(row,"key")=="option:speed") is {ValueKind:JsonValueKind.Object} speedValue?speedValue:null;
-        RefreshSpeed();rows=rows.Where(row=>Field(row,"key")!="option:speed").ToArray();
+        rows=rows.Where(row=>Field(row,"key")!="option:speed").ToArray();
         var sectionRows=rows.Where(row=>Field(row,"sectionKey").Length>0).GroupBy(row=>Field(row,"sectionKey")).ToArray();
         var sectionKeys=sectionRows.Select(section=>section.Key).ToHashSet();
         foreach(var key in sections.Keys.Where(key=>!sectionKeys.Contains(key)).ToArray()){sectionPositions[key]=sections[key].CapturePosition();grouped.Children.Remove(sections[key].View);sections[key].Dispose();sections.Remove(key);}
@@ -79,7 +73,8 @@ internal sealed class NativeRpgCommonBoard : NativeRpgElement
                 if(!host.Children.Contains(card.View)){RemoveFromParent(card.View);host.Children.Add(card.View);}
                 continue;
             }
-            var target = card.IsBoolean ? switches : numbers; var previous = card.IsBoolean ? numbers : switches; previous.Children.Remove(card.View); if (!target.Children.Contains(card.View)) target.Children.Add(card.View);
+            var target = key is "gold" or "option:move" or "option:gallery" ? frequent : card.IsBoolean ? switches : numbers;
+            if(!target.Children.Contains(card.View)){RemoveFromParent(card.View);target.Children.Add(card.View);}
         }
         if(fieldLayout)
         {
@@ -100,7 +95,7 @@ internal sealed class NativeRpgCommonBoard : NativeRpgElement
         }
         Arrange(); return added;
     }
-    internal void SetAvailability(bool enabled, string message) { available = enabled; View.ToolTip = message;WpfUiLanguage.Property(View,W.FrameworkElement.ToolTipProperty); foreach (var card in cards.Values) card.SetAvailability(enabled);foreach(var section in sections.Values)section.SetAvailability(enabled);RefreshSpeed(); }
+    internal void SetAvailability(bool enabled, string message) { available = enabled; View.ToolTip = message;WpfUiLanguage.Property(View,W.FrameworkElement.ToolTipProperty); foreach (var card in cards.Values) card.SetAvailability(enabled);foreach(var section in sections.Values)section.SetAvailability(enabled); }
     private void RefreshLanguage(object? sender,EventArgs e)
     {
         if(IsDisposed)return;
@@ -113,11 +108,6 @@ internal sealed class NativeRpgCommonBoard : NativeRpgElement
     {
         if(IsDisposed)return;
         UiLanguage.LanguageChanged-=RefreshLanguage;ClearRows();base.Dispose();
-    }
-    private void RefreshSpeed()
-    {
-        speed.Visibility=speedRow is null?W.Visibility.Collapsed:W.Visibility.Visible;
-        speed.SetState(speedRow is {} row?ModificationSpeedState.FromRpgRow(row,available,speedBusy,speedContextKey):new ModificationSpeedState(false,false,false,1,1,4,1,[1,2,3,4],"",speedContextKey,true));
     }
     private void Arrange()
     {
@@ -287,14 +277,22 @@ internal sealed class NativeRpgCommonBoard : NativeRpgElement
             }
             apply = new("应用", "check", async (_, _) => await Apply(), !fieldLayout);
             lockButton = new("锁定", "", async (_, _) => { if (editable && canLock) await Send(locked ? "unlock" : "lock", JsonNode.Parse(row.GetProperty("value").GetRawText())!); });
+            number.EnableDraftHint();
             W.Automation.AutomationProperties.SetLabeledBy(toggle.View,title);
             foreach(var input in ((WC.Grid)number.View).Children.OfType<WC.TextBox>())
                 W.Automation.AutomationProperties.SetLabeledBy(input,title);
             foreach (var control in new NativeRpgElement[] { toggle, lockButton, number, apply }) { control.Margin = new(0, 2, 6, 2); actions.Children.Add(control.View); }
             toggle.CheckedChanged += async (_, _) => { if (!updating && editable) await Send("set", JsonValue.Create(toggle.Checked)!); };
-            number.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await Apply(); } };
+            number.KeyDown += async (_, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await Apply(); }
+                else if (e.KeyCode == Keys.Escape && number.HasDraft)
+                {
+                    e.SuppressKeyPress = true; number.Value = row.GetProperty("value").GetDecimal(); number.FocusEditor();
+                }
+            };
         }
-        private Task Apply() => editable ? Send("set", JsonValue.Create(number.Value)!) : Task.CompletedTask;
+        private Task Apply() => editable && number.CommitInput() ? Send("set", JsonValue.Create(number.Value)!) : Task.CompletedTask;
         private Task Send(string operation, JsonNode value) => send(new() { ["op"] = operation, ["key"] = key, ["value"] = value });
         internal void Update(JsonElement value)
         {
@@ -304,7 +302,7 @@ internal sealed class NativeRpgCommonBoard : NativeRpgElement
                 string full = row.GetProperty("name").GetString() ?? key;
                 bool productCaption=row.TryGetProperty("caption",out var caption);
                 title.Localize=productCaption||key is "gold"||key.StartsWith("option:",StringComparison.Ordinal);
-                title.Text=productCaption?caption.GetString()??full:full.Split(" / ", 2)[0];title.ToolTip=full;
+                title.Text=key=="option:gallery"?"本次开启 CG / 回想画廊":key=="option:move"?"角色移速加值":productCaption?caption.GetString()??full:full.Split(" / ", 2)[0];title.ToolTip=key=="option:gallery"?"在游戏自己的画廊或回想屋开启。地图中的小人仍使用原有的对话和播放事件。":full;
                 source.Text=row.TryGetProperty("source",out var original)?original.GetString()??"":"";
                 string raw=Field(row,"original") is {Length:>0} originalName?originalName:full;
                 if(fieldLayout)
@@ -328,7 +326,8 @@ internal sealed class NativeRpgCommonBoard : NativeRpgElement
                     // must not erase an in-progress "-" or decimal separator.
                     if(number.Minimum!=minimum||number.Maximum!=maximum)
                     {number.Minimum=decimal.MinValue;number.Maximum=decimal.MaxValue;number.Minimum=minimum;number.Maximum=maximum;}
-                    if(!number.ContainsFocus)number.Value=Math.Clamp(row.GetProperty("value").GetDecimal(),number.Minimum,number.Maximum);
+                    number.RequiresWholeNumber=key=="gold";
+                    if(!number.HasDraft && !number.ContainsFocus)number.Value=Math.Clamp(row.GetProperty("value").GetDecimal(),number.Minimum,number.Maximum);
                 }
                 lockButton.Text = locked ? "解锁" : "锁定"; lockButton.Primary = locked;
             }

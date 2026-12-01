@@ -3,7 +3,7 @@ local factory=assert(load(RUNTIME_SOURCE))()
 local tests={}
 local function test(name,run) tests[#tests+1]={name=name,run=run} end
 local function setup(count)
- local f={now=10,blocks={},registry={},resolves=0,accepted=0,writeCalls=0}
+ local f={now=10,blocks={},choices={},registry={},resolves=0,accepted=0,writeCalls=0}
  function f.widget(index,text)
   local path='/Fixture/Screen_'..index
   local b={text=text or 'Visible '..index,valid=true,visible=true,path=path,address=index}
@@ -23,7 +23,7 @@ local function setup(count)
   local b=f.widget(index);f.blocks[index]=b;f.registry[b.path]=b
  end
  f.runtime=factory.new({clock=function()return f.now end,snapshotClock=function()return f.now end,
-  find=function(class)return class=='TextBlock' and f.blocks or {} end,
+  find=function(class)return class=='TextBlock' and f.blocks or class=='ComboBoxString' and f.choices or {} end,
   resolve=function(path)
    f.resolves=f.resolves+1;f.now=f.now+(f.resolveCost or 0)
    if f.resolveError then error('synthetic missing object resolver') end
@@ -55,6 +55,26 @@ test('lost_identity_does_not_block_current_display_capture',function()
  local s=f.runtime.status()
  assert(s.identityDetail=='identity-not-returned' and not s.identityReplacement,'identity guard weakened')
  assert(s.visibleRead and f.accepted==0 and f.writeCalls==0,'read-only capture took replacement ownership')
+end)
+test('selected_option_uses_current_visible_value_without_writing_game_state',function()
+ local f=setup(0)
+ local choice=f.widget(1,'unused')
+ local owner=f.widget(2)
+ choice.parent=f.widget(3)
+ choice.selected='Fullscreen'
+ function choice:GetFullName() return 'ComboBoxString '..self.path end
+ function choice:GetOwningPlayer() return owner end
+ function choice:GetSelectedOption() return self.selected end
+ function choice:GetText() error('selected option is not a TextBlock') end
+ f.choices={choice};f.registry[choice.path]=choice
+ f.runtime.scan()
+ local row=only(f,'Fullscreen')[1].observations[1]
+ assert(row.sourceKind=='umg-selected-option' and not row.key)
+ choice.selected='Windowed';only(f,'Windowed')
+ owner.valid=false;none(f);owner.valid=true
+ f.runtime.scan();only(f,'Windowed')
+ choice.visible=false;none(f)
+ assert(f.accepted==0 and f.writeCalls==0)
 end)
 test('destroyed_widget_is_removed_before_five_second_ttl',function()
  local f=setup(1);only(f,'Visible 1');f.registry['/Fixture/Screen_1']=nil
@@ -153,6 +173,29 @@ test('reset_clears_actual_capture_status',function()
  local f=setup(1);only(f,'Visible 1');f.runtime.reset();none(f)
 end)
 local result={}
+test('duplicate_strings_keep_distinct_live_control_provenance',function()
+ local f=setup(2);f.blocks[2].text='Visible 1'
+ local rows=only(f,'Visible 1');assert(#rows[1].observations==2,'deduplication discarded a live control')
+ local paths={};for _,row in ipairs(rows[1].observations)do
+  paths[row.path]=true;assert(row.sourceKind=='umg-visible' and row.culture=='' and row.cultureEvidence=='unknown','unknown culture was invented')
+  assert(not row.ns and not row.key and not row.identitySource,'missing identity was invented')
+ end
+ assert(paths['/Fixture/Screen_1'] and paths['/Fixture/Screen_2'],'control paths do not match current instances')
+ f.blocks[1].visible=false;rows=only(f,'Visible 1')
+ assert(#rows[1].observations==1 and rows[1].observations[1].path=='/Fixture/Screen_2','hidden instance retained provenance')
+ assert(f.writeCalls==0 and f.accepted==0,'diagnostics granted write ownership')
+end)
+test('diagnostic_metadata_is_bounded_by_control_budget',function()
+ local f=setup(128);for _,b in ipairs(f.blocks)do b.text='Same visible label'end
+ local rows=only(f,'Same visible label');assert(#rows[1].observations==32,'metadata exceeded capture budget')
+ assert(f.runtime.status().snapshotPartial,'bounded diagnostic sample advertised full coverage')
+end)
+test('source_path_reuse_keeps_fresh_content_not_cached_text',function()
+ local f=setup(1);local first=only(f,'Visible 1')[1]
+ f.registry['/Fixture/Screen_1']=f.widget(1,'Different content')
+ local next=only(f,'Different content')[1]
+ assert(first.text~=next.text and first.observations[1].path==next.observations[1].path,'source metadata retained stale display')
+end)
 for _,case in ipairs(tests)do
  local ok,err=pcall(case.run);result[#result+1]={name=case.name,passed=ok,detail=ok and '' or tostring(err)}
 end

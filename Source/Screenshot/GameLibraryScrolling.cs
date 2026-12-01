@@ -36,7 +36,7 @@ internal sealed partial class GameLibraryGrid
     private void SetScrollValue(int value, bool animated = false)
     {
         resizeAnchor=null;
-        if (!animated) wpfCanvas?.StopWheelMotion();
+        if (!animated) { wpfCanvas?.StopWheelMotion(); legacyWheel?.Stop(); }
         value=Math.Clamp(value,0,scrollMaximum);var next=ShelfMode?new Point(value,0):new Point(0,value);
         if(next==scrollOffset)return;scrollOffset=next;hover=-1;Invalidate();
     }
@@ -112,15 +112,17 @@ internal sealed partial class GameLibraryGrid
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         if(e is HandledMouseEventArgs h)h.Handled=true;if(!HasScrollBar)return;
-        SetScrollValue(WheelTarget(e.Delta, ScrollValue));
+        if (wpfCanvas is not null) wpfCanvas.ScrollWheel(e.Delta);
+        else (legacyWheel ??= new(() => ScrollValue, () => scrollMaximum,
+            offset => SetScrollValue((int)Math.Round(offset), animated: true))).Wheel(e.Delta, WheelNotch());
         if(e is HandledMouseEventArgs handled)handled.Handled=true;
     }
-    private int WheelTarget(int delta, int current)
+    private WpfWheelMotion? legacyWheel;
+    private double WheelNotch()
     {
-        int lines=SystemInformation.MouseWheelScrollLines;
-        if(lines==0)return current;
-        int step=lines<0?(ShelfMode?ContentViewport.Width:ContentViewport.Height):Math.Max(S(24),Font.Height)*lines;
-        return Math.Clamp(current-(int)Math.Round((double)delta/120*step),0,scrollMaximum);
+        int lines = SystemInformation.MouseWheelScrollLines;
+        return lines < 0 ? (ShelfMode ? ContentViewport.Width : ContentViewport.Height)
+            : Math.Max(S(24), Font.Height) * lines;
     }
     protected override void WndProc(ref Message message)
     {

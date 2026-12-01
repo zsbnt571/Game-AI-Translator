@@ -4,6 +4,7 @@
 *.pdb
 *.zip
 *.gz
+!Source/Plugin/UnityEmbedded/FontAssets/page-*.sdf.gz
 *.tpk
 *.ttf
 *.otf

@@ -50,10 +50,7 @@ public sealed partial class MainForm
         _interfaceLanguageBox.SelectedIndexChanged+=SettingsControlChanged;
         AddSettingRow(table,"界面语言",_interfaceLanguageBox);
         AddSettingRow(table,"",Info(UiLanguage.SelectionHelp));
-        var launch=new CheckBox{Text="默认翻译并启动游戏",AutoSize=true,Checked=_fusion?.State.DefaultGameLaunchWithTranslation==true};
-        launch.CheckedChanged+=(_,_)=>{if(_fusion is null)return;_fusion.Change(next=>next.DefaultGameLaunchWithTranslation=launch.Checked);RenderGameState();UpdateSettingsSaveState("启动方式已保存");};
-        AddSettingRow(table,"游戏启动方式",launch);AddSettingRow(table,"关闭主窗口时",_closeBehaviorBox);
-        AddSettingRow(table,"",Info("启动方式立即保存。切换游戏时，已经运行的游戏会继续运行。"));return table;
+        AddSettingRow(table,"关闭主窗口时",_closeBehaviorBox);return table;
     }
 
     private SettingsContent ComposeSettingsPage(TableLayoutPanel original,string title,int index)

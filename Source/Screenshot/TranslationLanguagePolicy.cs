@@ -27,16 +27,14 @@ internal static class TranslationLanguagePolicy
         "the a an you your yours are is this that these those with have from what where who should would could new game load save settings options continue back exit yes no language volume controls quality window resolution start resume quit cancel confirm accept apply audio music sound voice full screen fullscreen on off enable disabled enabled pause paused select selected level inventory equipment item items skill skills attack defend player character quest map health mana experience welcome please press click open close return next previous left right up down not and or to in of for at it its be been was were i we he she they my our his her their can will do does did don't cannot now here there all none change read write reset restart chapter warning error failed success completed minutes seconds today tomorrow bring find take use talk enter leave go get help thank thanks hello goodbye adventure begins village forest house town yes no continue battle change resolution display graphics subtitles controller keyboard mouse master mute voices difficulty easy normal hard language english japanese chinese french german spanish russian portuguese korean exit saving loading delete copy rename folder file files name description choose switch enable disable speed text dialogue message messages unread unlocked locked victory defeat hp mp exp fps gpu cpu menu world story voices expression armor armors reward weekday outfit magic jobs pleasure spirit cost current event requirements details lust shame".Split(' '), StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> OtherLatinWords = new(
         "bonjour merci jouer sauvegarder charger quitter paramètres français espagnol deutsch speichern einstellungen zurück spiel laden französisch hola guardar cargar juego ajustes salir idioma español português você não salvar carregar configurações obrigado guten bitte dans avec pour mais und nicht der die das les une los las una el".Split(' '), StringComparer.OrdinalIgnoreCase);
-    private static readonly HashSet<string> LanguageNames = new(
-        ["English", "日本語", "にほんご", "日本语", "日语", "日語", "英语", "英語", "Japanese", "中文", "汉语", "漢語", "中国語", "简体中文", "簡體中文", "繁体中文", "繁體中文", "简体", "繁體", "简体汉语", "繁體漢語", "Chinese", "Simplified Chinese", "Traditional Chinese", "한국어", "조선말", "Korean", "韩语", "韓語", "Français", "French", "法语", "法語", "Deutsch", "German", "德语", "德語", "Español", "Spanish", "西班牙语", "西班牙語", "Português", "Portuguese", "葡萄牙语", "葡萄牙語", "Русский", "Russian", "俄语", "俄語", "Italiano", "Italian", "العربية", "ไทย", "Tiếng Việt"], StringComparer.OrdinalIgnoreCase);
     private static readonly Regex Words = new(@"[\p{L}]+(?:['’][\p{L}]+)?", RegexOptions.Compiled);
+    private static readonly Regex OtherScriptWords = new(
+        @"[\p{L}-[A-Za-z\u00c0-\u024f\u3040-\u30ff\uff66-\uff9d\u3400-\u9fff\uac00-\ud7af\u0400-\u052f]]+",
+        RegexOptions.Compiled);
     // Common visible ending labels are prose, not IDs. Match the whole Latin
     // passage so identifier fragments and arbitrary uppercase tokens stay out.
     internal static bool IsOrdinaryEndingLabel(string source)=>Regex.IsMatch(source.Trim(),
         @"^(?:good|bad|true|normal|secret) end(?:ing)?$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
-    private static readonly Regex MenuOptionNames = new(@"(?<![\p{L}\p{N}])(?:"+
-        string.Join("|",LanguageNames.OrderByDescending(n=>n.Length).Select(Regex.Escape))+@")(?!(?:[\p{L}\p{N}]))",
-        RegexOptions.IgnoreCase|RegexOptions.Compiled);
     private static bool IsLanguageMenu(string plain) => Regex.IsMatch(plain,
         @"^(?:(?:voice|audio|text|subtitles?|interface)(?:\s+language)?|language|(?:配音|语音|字幕|界面|文本|文字)?语言|配音|语音|音声言語|言語)\s*[:：\r\n]",
         RegexOptions.IgnoreCase|RegexOptions.Multiline);
@@ -106,25 +104,12 @@ internal static class TranslationLanguagePolicy
         if(analysis is not null&&analysis.Plain.Count<TranslationAnalysisScope.Limit)analysis.Plain[source]=result;
         return result;
     }
-    internal static bool IsLanguageChoice(string source)
+    internal static bool IsLanguageChoice(string source) => LanguageOptionNames.IsChoice(Plain(source));
+    internal static bool MenuNamesPreserved(string source,string translated)
     {
-        var value = Plain(source).Normalize(NormalizationForm.FormKC).Trim();
-        if (value.Length == 0 || value.Length > 180) return false;
-        if (LanguageNames.Contains(value)) return true;
-        var parts = Regex.Split(value, @"\s*[/|,，;；\r\n]+\s*").Where(p => p.Length > 0).ToArray();
-        return parts.Length > 1 && parts.All(LanguageNames.Contains);
-    }
-    internal static bool MenuNamesPreserved(string source, string translated)
-    {
-        string plain = Plain(source);
-        if (!IsLanguageMenu(plain)) return true;
-        foreach (string name in LanguageNames)
-        {
-            string expression = @"(?<![\p{L}\p{N}])" + Regex.Escape(name) + @"(?![\p{L}\p{N}])";
-            int count = Regex.Matches(plain, expression).Count;
-            if (count > 0 && Regex.Matches(Plain(translated), expression).Count != count) return false;
-        }
-        return true;
+        string plain=Plain(source);
+        if(IsLanguageChoice(source))return string.Equals(plain,Plain(translated),StringComparison.Ordinal);
+        return !IsLanguageMenu(plain)||LanguageOptionNames.Preserved(plain,Plain(translated));
     }
 
     // Script presence is used to avoid dropping a foreign clause. A Latin
@@ -137,7 +122,7 @@ internal static class TranslationLanguagePolicy
         string text = Plain(source);
         // Autonyms describe choices, not the language of the menu itself.
         // An English menu containing a Japanese option remains English.
-        if(IsLanguageMenu(text))text=MenuOptionNames.Replace(text," ");
+        if(IsLanguageMenu(text))text=LanguageOptionNames.WithoutNames(text);
         var found = new HashSet<string>(StringComparer.Ordinal);
         // Kana in one clause is not evidence about a separate Han-only clause.
         // Keep that clause ambiguous instead of incorrectly treating a Chinese
@@ -198,6 +183,11 @@ internal static class TranslationLanguagePolicy
         // Unknown tokens beside positive evidence are often names, not a grant
         // to override a known French/Portuguese clause with English-only mode.
         if(found.Overlaps(LatinLanguages))found.Remove("latin");
+        foreach (Match word in OtherScriptWords.Matches(text))
+        {
+            string language = EmbeddedSourceLanguagePolicy.Identify(word.Value);
+            found.Add(language.Length == 0 ? "und" : language);
+        }
         if (found.Count == 0 && text.Any(char.IsLetter))
         {
             var identified = EmbeddedSourceLanguagePolicy.Identify(text);
@@ -240,6 +230,7 @@ internal static class TranslationLanguagePolicy
     }
     internal static string PreserveReason(string source, ApiSettings settings)
     {
+        if (GameResourcePath.IsFile(source)) return "RESOURCE_PATH";
         if (GameTerminologyPolicy.InputCharacter(source)) return "CHARACTER_INPUT_OR_KEY";
         if (IsLanguageChoice(source)) return "LANGUAGE_OPTION_NAME";
         if (AlreadyTarget(source, settings)) return "ALREADY_TARGET_LANGUAGE";
@@ -254,6 +245,38 @@ internal static class TranslationLanguagePolicy
         return languages.Any(Allowed) ? "" : "SOURCE_LANGUAGE_EXCLUDED";
     }
     internal static bool ShouldTranslate(string source, ApiSettings settings) => PreserveReason(source, settings).Length == 0;
+
+    // Provider admission is separate from lookup. An exact manual edit or an
+    // existing game cache remains available for a label that is already Chinese.
+    private const string HansSpelling = "档过载帮赞雾锁键这们说吗请读译设选语续历显页购储栏账删钱货览";
+    private const string HantSpelling = "檔們嗎這說譯";
+    private const string AdditionalTraditional = "檔過載幫贊讚霧鎖續歷顯頁購儲欄賬帳覽";
+    private static readonly Regex HanRuns = new(@"[\u3400-\u9fff]+", RegexOptions.Compiled);
+
+    internal static bool NeedsProvider(string source, ApiSettings settings, string? visible = null,
+        IReadOnlyDictionary<string,string>? terms = null)
+    {
+        if (GameBrandNames.Keep(source,settings) || !ShouldTranslate(source, settings)) return false;
+        string script = ChineseTargetScript(settings.TargetLanguage);
+        if (script.Length == 0) return true;
+        string evidence = script == "Hans" ? HansSpelling : HantSpelling;
+        if (!source.Any(evidence.Contains)) return true;
+
+        string plain = Plain(visible ?? source);
+        foreach (Rune letter in plain.EnumerateRunes())
+            if (Rune.IsLetter(letter) && letter.Value is < 0x3400 or > 0x9fff) return true;
+        bool opposite = script == "Hans"
+            ? plain.Any(c => TraditionalForms.Contains(c) || AdditionalTraditional.Contains(c))
+            : plain.Any(c => SimplifiedForms.Contains(c) || HansSpelling.Contains(c));
+        if (opposite) return true;
+
+        // Require positive spelling in every remaining Han passage. A single
+        // glyph, a shared kanji label, or a foreign clause still needs review.
+        var runs = HanRuns.Matches(plain);
+        if (runs.Count == 0 || runs.Any(run => run.Length < 2 || !run.Value.Any(evidence.Contains))) return true;
+        return (terms ?? settings.RequestTerms)?.Any(term => term.Key.Length > 0 &&
+            term.Key != term.Value && source.Contains(term.Key, StringComparison.Ordinal)) == true;
+    }
     internal static string Prompt(ApiSettings settings) =>
         (settings.SourceLanguage == SourceLanguageMode.Auto ? "Automatic source selection: translate EVERY foreign language into the target, not only English or Japanese. Detect all languages within each item, including a foreign clause next to a target-language clause. " :
          "Selected source languages: " + string.Join(", ", Selected(settings)) + ". Translate only content in these languages; preserve other-language content. ") +

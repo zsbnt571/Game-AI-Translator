@@ -59,7 +59,8 @@ internal static partial class Program
             using(winrt)
             {
                 var item=Item(target.Window);var size=item.Size;
-                if(!IsCaptureSizeAllowed(size.Width,size.Height,true))throw new IOException("Window size unsupported");
+                if(!IsCaptureSizeAllowed(size.Width,size.Height,true))
+                    return new("no-video-frame","当前桌面未提供可录制的游戏画面，请在游戏窗口可见时重试。",size.Width,size.Height);
                 // Even output dimensions are required by H.264; trim at most one
                 // edge pixel. WGC window content includes its native border.
                 int width=size.Width&~1,height=size.Height&~1;

@@ -20,7 +20,20 @@ static class Program
   bridge=new UnityBridgeRuntime(_=>{},scenario!="first-layout-query");Call("LoadStartup");Call("InstallHooks");
   try
   {
-   if(scenario=="tmp-material-restore")
+   if(scenario=="r30-paused-frame")
+   {
+    var labels=new List<Text>();for(int i=0;i<170;i++)labels.Add(Label("Quest"));
+    Pump(1700);
+    Check("all visible labels show translations before pause",labels.TrueForAll(x=>x.text=="任务"));
+    Dictionary<string,object> receipt=null;
+    var client=new Thread(()=>{receipt=(Dictionary<string,object>)Call("ScheduleDisable");});client.Start();
+    Check("disable accepted while main thread is paused",client.Join(1000)&&!(bool)receipt["enabled"]&&(bool)receipt["restoreScheduled"]);
+    Check("worker did not touch the scene",labels.TrueForAll(x=>x.text=="任务"));
+    Call("BeforeCanvasRender");
+    Check("first resumed canvas sees all originals",labels.TrueForAll(x=>x.text=="Quest"));
+    Pump(100);Check("later ticks do not reapply stale translations",labels.TrueForAll(x=>x.text=="Quest"));
+   }
+   else if(scenario=="tmp-material-restore")
    {
     var text=new TMPro.TextMeshProUGUI();var original=text.font;var preset=new UnityEngine.Material{Label="authored outline"};text.fontSharedMaterial=preset;
     var binding=TestBinding(text,"Russian text.");

@@ -67,10 +67,11 @@ public sealed partial class MainForm
     { _nativeEmbeddedShortcut = GameShortcut.Normalize(value); _nativeGameKeyCapturing = false; _nativeGameKeyHint = null; _settingsDirty = true; UpdateSettingsSaveState(); NativeShortcutsChanged?.Invoke(); }
     internal bool NativeBindingKey(WI.Key key, WI.ModifierKeys modifiers)
     {
-        if (_nativeBindingBounds is null && !_nativeGameKeyCapturing) return false;
+        if (_nativeBindingBounds is null && !_nativeGameKeyCapturing && _nativeMediaCapture is null) return false;
         var windowsKey = (Keys)WI.KeyInterop.VirtualKeyFromKey(key);
         if (windowsKey == Keys.Escape) { CancelBindingCapture("NativeEscape"); return true; }
         if (IsModifierTrigger(windowsKey)) return true;
+        if (_nativeMediaCapture is {} media) { NativeCommitMediaBinding(media,GameMediaPreferences.FromKey(windowsKey,modifiers));return true; }
         if (_nativeGameKeyCapturing)
         {
             var name = windowsKey switch { >= Keys.D0 and <= Keys.D9 => ((int)windowsKey - (int)Keys.D0).ToString(), Keys.Back => "Backspace", Keys.Prior => "PageUp", Keys.Next => "PageDown", _ => windowsKey.ToString() };
@@ -85,7 +86,7 @@ public sealed partial class MainForm
     }
     internal bool NativeBindingMouse(WI.MouseButton? button, int wheel, WI.ModifierKeys modifiers, System.Windows.Point screen)
     {
-        if (_nativeGameKeyCapturing) { CancelBindingCapture("GameKeyOutsideClick"); return false; }
+        if (_nativeGameKeyCapturing || _nativeMediaCapture is not null) { CancelBindingCapture("GameKeyOutsideClick"); return false; }
         if (_nativeBindingBounds is null) return false;
         if (_bindingCaptureState != BindingCaptureState.Capturing) return true;
         if (button is WI.MouseButton.Left or WI.MouseButton.Right && !_nativeBindingBounds().Contains((int)screen.X, (int)screen.Y))
@@ -99,6 +100,7 @@ public sealed partial class MainForm
     { if (_nativeRecordedMouseButton != button) return false; _nativeRecordedMouseButton = null; return true; }
     private void CancelNativeBinding()
     {
+        if(_nativeMediaCapture is not null){_nativeMediaCapture=null;_mediaController?.SuspendKeys(false);ApplyHotKey(false);}
         _nativeBindingArmTimer?.Stop(); _nativeBindingBounds = null; _nativeGameKeyCapturing = false; _nativeGameKeyHint = null;
         var refresh = _nativeBindingRefresh; _nativeBindingRefresh = null; refresh?.Invoke(); NativeShortcutsChanged?.Invoke();
     }

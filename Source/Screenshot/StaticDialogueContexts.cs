@@ -10,8 +10,10 @@ internal sealed class StaticDialogueContexts
     private readonly Dictionary<string,GameDialogueContext?> candidates=new(StringComparer.Ordinal);
     private readonly Dictionary<string,GameCharacterBinding?> characterCandidates=new(StringComparer.Ordinal);
     private readonly Dictionary<string,string> actorNames=new(StringComparer.Ordinal);
+    internal void ActorName182(string id,string name){Journal?.Invoke(new("dialogue-actor",[id,name]));actorNames[id]=name;}
     private readonly List<(string Text,string Speaker)> previous=[];
-    internal void Boundary()=>previous.Clear();
+    internal Action<UnityScanCheckpoint182.Event>? Journal {get;set;}
+    internal void Boundary(){Journal?.Invoke(new("dialogue-boundary",[]));previous.Clear();}
     // A graph/database entry establishes its own actor, not traversal order.
     // Keep these identities available for manual choices, without carrying a
     // preceding node's self-statement across branches or unrelated resources.
@@ -19,6 +21,7 @@ internal sealed class StaticDialogueContexts
     {Boundary();Line(text,id,id,displayName,catalogOnly:true);Boundary();}
     internal void Line(string text,string speaker,string characterId="",string displayName="",bool catalogOnly=false)
     {
+        Journal?.Invoke(new("dialogue-line",[text,speaker,characterId,displayName],catalogOnly));
         if(string.IsNullOrWhiteSpace(text)||text.Length>600||text.Any(char.IsControl)||speaker.Length==0)
         {Boundary();return;}
         GameDialogueContext? context=null;
@@ -140,7 +143,7 @@ internal sealed class StaticDialogueContexts
             foreach(var actor in root.EnumerateArray())
             {
                 check();if(actor.ValueKind==JsonValueKind.Object&&actor.TryGetProperty("id",out var id)&&id.ValueKind==JsonValueKind.Number&&id.TryGetInt32(out int number)&&number>0
-                    &&actor.TryGetProperty("name",out var name)&&name.ValueKind==JsonValueKind.String&&name.GetString() is {Length:>0 and <=200} label&&!label.Any(char.IsControl))actorNames["actor:"+number]=label;
+                    &&actor.TryGetProperty("name",out var name)&&name.ValueKind==JsonValueKind.String&&name.GetString() is {Length:>0 and <=200} label&&!label.Any(char.IsControl))ActorName182("actor:"+number,label);
             }
         void List(JsonElement owner)
         {check();if(owner.ValueKind==JsonValueKind.Object&&owner.TryGetProperty("list",out var list)&&list.ValueKind==JsonValueKind.Array)RpgMakerMessages(list,check);}

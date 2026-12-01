@@ -56,7 +56,7 @@ internal static class PortableDataStorage
             var receiptPath=System.IO.Path.Combine(target,receiptName);
             if(new FileInfo(receiptPath).Length<16384)
             {
-                var receipt=JsonSerializer.Deserialize<Receipt>(File.ReadAllText(receiptPath));
+                var receipt=JsonSerializer.Deserialize<Receipt>(AtomicDataRead.Text(receiptPath));
                 if(receipt?.MigrationId==migrationId&&Same(receipt.Source,source))return;
             }
         }
@@ -92,6 +92,7 @@ internal static class PortableDataStorage
     internal static void WriteJson<T>(string path,T value)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+        AtomicDataRead.VerifyWritable(path);
         var temp=path+"."+Guid.NewGuid().ToString("N")+".pending";
         try
         {

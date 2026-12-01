@@ -17,7 +17,7 @@ internal sealed class RenpyVariableRow(JsonElement source, string label) : INoti
 internal sealed class NativeRenpyWorkspaceState
 {
     internal string Search = "", Value = "", Note = "", Status = "", Hint = "", NamesStatus = "", SortStatus = "名称 · 自然顺序", FinderStatus = "先开始查找，再回到游戏让数值变化，然后继续筛选。留空初值可记录全部数值。", FinderInput = "", Selection = "请选择一项";
-    internal int Scope=5, Comparison;
+    internal int Scope=5, Comparison, GalleryRecords, GalleryLocked;
     internal bool Boolean, ChangedOnly, FinderVisible, NotesVisible, ValueEnabled, ValueVisible, BooleanVisible, FinderEnabled;
     internal RenpyVariableRow[] Rows = [], Selected = [];
     internal readonly DesktopActionState Launch = new("修改并启动"), Toggle = new("开启修改"), Refresh = new("刷新数据"), Apply = new("应用修改"), Undo = new("撤销上次修改"), Backup = new("打开存档备份"), Favorite = new("加入常用"), SaveNote = new("保存备注"), FinderBegin = new("开始查找"), FinderNarrow = new("继续筛选"), FinderReset = new("清除查找"), FinderToggle = new("数值查找");
@@ -122,6 +122,7 @@ public sealed partial class MainForm
             case "reset": _renpyNumericFinder.Reset(); RenpyFinderStatus = "已清除查找，可重新填写数值或留空开始。"; FilterRenpyData(); break;
             case "selectAll": NativeRenpySelect(NativeRenpy.Rows); break;
             case "clearSelection": NativeRenpySelect([]); break;
+            case "galleryAll": await WriteRenpyBatchAsync(true,gallery:true); break;
             case "enableMany": await WriteRenpyBatchAsync(true); break;
             case "disableMany": await WriteRenpyBatchAsync(false); break;
             case "cancelEdit": SelectRenpyData(); break;

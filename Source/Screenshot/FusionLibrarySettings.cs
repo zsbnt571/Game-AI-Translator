@@ -42,8 +42,21 @@ public sealed partial class MainForm
     }
     private void SaveLibraryPreferences(LibraryPreferences value)
     {
-        try{LibraryPreferencesStore.Save(value);if(value.IconSource!=_libraryPreferences.IconSource||value.CoverSource!=_libraryPreferences.CoverSource)_artworkAttempted.Clear();_libraryPreferences=value;_libraryGrid.Portrait=value.Portrait;_libraryGrid.CoverWidth=_recentShelf.CoverWidth=value.CoverWidth;_libraryGrid.SetListMode(_libraryGrid.ListMode);_recentShelf.SetListMode(false);SizeRecentShelf();ScheduleLibraryRefresh();DesktopStatus="游戏库设置已保存。";UpdateSettingsSaveState("游戏库设置已保存。");}
-        catch(Exception ex){ShowFusionError(ex);}
+        try { SaveLibraryPreferencesCore(value); }
+        catch(Exception ex) { ShowFusionError(ex); }
+    }
+    private void SaveLibraryPreferencesCore(LibraryPreferences value)
+    {
+        LibraryPreferencesStore.Save(value);
+        if(value.IconSource!=_libraryPreferences.IconSource||value.CoverSource!=_libraryPreferences.CoverSource)_artworkAttempted.Clear();
+        bool detailChanged=value.LargeDetailCover!=_libraryPreferences.LargeDetailCover ||
+            value.StackDetailTranslationCards!=_libraryPreferences.StackDetailTranslationCards;
+        _libraryPreferences=value;
+        if(detailChanged)NotifyNativeGameDetailChanged();
+        _libraryGrid.Portrait=value.Portrait;_libraryGrid.CoverWidth=_recentShelf.CoverWidth=value.CoverWidth;
+        foreach(var native in new[]{_libraryGrid,_recentShelf}.OfType<NativeGameLibraryGrid>())native.ApplyAppearance(value);
+        _libraryGrid.SetListMode(_libraryGrid.ListMode);_recentShelf.SetListMode(false);
+        SizeRecentShelf();ScheduleLibraryRefresh();DesktopStatus="游戏库设置已保存。";UpdateSettingsSaveState("游戏库设置已保存。");
     }
     private TableLayoutPanel BuildArtworkSettings()
     {

@@ -34,8 +34,8 @@ function M.new(options)
    tableCalls=0,lastTableMs=0,maxTableMs=0,tableRetries=0,
   currentObserved=0,snapshotChecks=0,snapshotInvalidated=0,snapshotPartial=false,
   lastSnapshotMs=0,maxSnapshotMs=0,unverifiablePaths=0}
- local cursors={TextBlock=1,RichTextBlock=1}
- local classes={'TextBlock','RichTextBlock'}
+ local cursors={TextBlock=1,RichTextBlock=1,ComboBoxString=1}
+ local classes={'TextBlock','RichTextBlock','ComboBoxString'}
  local nextClass=1
  local tableCursor=1
  local tableQueue,tableSeen={},{}
@@ -88,6 +88,33 @@ function M.new(options)
    current=parent
   end
   return nil
+ end
+ -- Blueprint strings may be identifiers. Require an attached UMG viewport
+ -- instance and visible parent/switcher ancestry before changing its label.
+ function self.displayedWidget(widget)
+  local ok,displayed=pcall(function()
+   local current=widget
+   for _=1,48 do
+    if not current or not current:IsValid() or not current:IsVisible() then return false end
+    if current:IsA('/Script/UMG.UserWidget') and current:IsInViewport() then return true end
+    local parent=current:GetParent()
+    if parent and parent:IsValid() then
+     if parent:IsA('/Script/UMG.WidgetSwitcher') then
+      local selected=parent:GetActiveWidget()
+      if not selected or not selected:IsValid() or selected:GetAddress()~=current:GetAddress() then return false end
+     end
+     current=parent
+    else
+     -- GetParent() stops at each widget tree root, including nested blueprints.
+     local tree=current:GetOuter()
+     if not tree or not tree:IsValid() or not tree:IsA('/Script/UMG.WidgetTree') then return false end
+     current=tree:GetOuter()
+     if not current or not current:IsValid() or not current:IsA('/Script/UMG.UserWidget') then return false end
+    end
+   end
+   return false
+  end)
+  return ok and displayed==true
  end
  local function inspect(text)
   if options.inspect then return options.inspect(text) end
@@ -155,11 +182,11 @@ function M.new(options)
   if options.textapi then options.textapi.probeResult(diagnostic.identity) end
   return true
  end
- function self.scan()
+ function self.scan(readOnly)
   local started=clock();local attempts=0;diagnostic.scanCalls=diagnostic.scanCalls+1
-  local first=nextClass;nextClass=3-nextClass
-  for offset=0,1 do
-   local class=classes[(first+offset-1)%2+1]
+  local first=nextClass;nextClass=first%#classes+1
+  for offset=0,#classes-1 do
+   local class=classes[(first+offset-1)%#classes+1]
    local began=clock();local ok,blocks=pcall(find,class)
    diagnostic.enumerations=diagnostic.enumerations+1
    diagnostic.lastEnumerationMs=math.max(0,(clock()-began)*1000)
@@ -178,7 +205,7 @@ function M.new(options)
       -- Typed serialized text is safe to prepare even in a hidden/template
       -- control. Read only its property, never invoke an off-screen binding.
       -- Preparation creates no identity or permission to write an asset.
-      if options.prepare then
+      if not readOnly and class~='ComboBoxString' and options.prepare then
        pcall(function()
         local source=stringValue(b.Text)
         if bounded(source,6000,false) then options.prepare(source) end
@@ -193,10 +220,20 @@ function M.new(options)
        else diagnostic.visibilityUnknown=diagnostic.visibilityUnknown+1 end
        forget(key);return
       end
+      if readOnly and not self.displayedWidget(b) then forget(key);return end
+      if class=='ComboBoxString' then
+       -- The original option stays intact. Its visible label is handled during validated publication.
+       local parent=b:GetParent();local owner=b:GetOwningPlayer()
+       if not parent or not parent:IsValid() or not owner or not owner:IsValid() then forget(key);return end
+       local value=stringValue(b:GetSelectedOption())
+       if bounded(value,6000,false) then observe(value,class,key);diagnostic.visibleSeen=diagnostic.visibleSeen+1 else forget(key) end
+       return
+      end
       local text=b:GetText();local display=stringValue(text)
       if not bounded(display,6000,false) then forget(key);return end
       diagnostic.visibleSeen=diagnostic.visibleSeen+1
       observe(display,class,key)
+      if readOnly then return end
       if options.onWidget and key then
        local hinted=pcall(function()
         local objectPath=key:match('%s(.+)$')
@@ -230,7 +267,7 @@ function M.new(options)
   diagnostic.lastScanMs=math.max(0,(clock()-started)*1000)
   diagnostic.maxScanMs=math.max(diagnostic.maxScanMs,diagnostic.lastScanMs)
  end
- function self.observed(maintenance)
+ function self.observed(maintenance,readOnly)
   local result,unique={},{}
   local started=clock()
   local now=snapshotClock()
@@ -254,13 +291,32 @@ function M.new(options)
    local key=keys[(first+offset-1)%count+1];local item=observed[key]
    checked=checked+1;diagnostic.snapshotChecks=diagnostic.snapshotChecks+1
    walked=offset+1
-   local ok,display=pcall(function()
+    local ok,display,identity,presentation=pcall(function()
     local objectPath=key:match('%s(.+)$')
     local widget=resolve and resolve(objectPath)
     if not widget or not widget:IsValid() or widget:GetFullName()~=key then return end
-    if visibleParents(widget,clock())~=true then return end
-    local value=stringValue(widget:GetText())
-    if bounded(value,6000,false) then return value end
+    if visibleParents(widget,clock())~=true or readOnly and not self.displayedWidget(widget) then return end
+     if item.class=='ComboBoxString' then
+      local parent=widget:GetParent();local owner=widget:GetOwningPlayer()
+      if not parent or not parent:IsValid() or not owner or not owner:IsValid() then return end
+      local selected=stringValue(widget:GetSelectedOption())
+      if bounded(selected,6000,false) then
+       local state
+       if not readOnly and options.optionLabel then
+        local eligible,stage=options.optionLabel(widget,objectPath,selected)
+        if eligible then state=stage;if options.prepare then options.prepare(selected) end end
+       end
+       return selected,nil,state
+      end
+      return
+     end
+     local text=widget:GetText();local value=stringValue(text)
+     local identity
+     if not readOnly and identityReady then
+      local good,e=pcall(inspect,text)
+      if good and valid(e) then identity={ns=e.ns,key=e.key,source=e.source} end
+     end
+     if bounded(value,6000,false) then return value,identity end
    end)
    if not ok or not display then
     forget(key);diagnostic.snapshotInvalidated=diagnostic.snapshotInvalidated+1
@@ -274,8 +330,14 @@ function M.new(options)
      -- would permanently skip the last long labels in each rotating page.
      if bytes+#display>65536 then walked=offset;break end
      bytes=bytes+#display
-     result[#result+1]={text=display,class=item.class};unique[display]=true
+      result[#result+1]={text=display,class=item.class,observations={}};unique[display]=result[#result]
     end
+     -- Observation metadata never grants write authority. Keep distinct live
+     -- controls even when the translation string is shared; no pointer escapes.
+     local row={path=key:match('%s(.+)$'),class=item.class,sourceKind=item.class=='ComboBoxString' and 'umg-selected-option' or 'umg-visible',culture='',cultureEvidence='unknown',evidenceStage='same-callback-parent-flags'}
+     if presentation then row.optionLabel=presentation end
+     if identity then row.ns=identity.ns;row.key=identity.key;row.identitySource=identity.source end
+     table.insert(unique[display].observations,row)
    end
   end
   observationCursors[consumer]=1

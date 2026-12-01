@@ -18,7 +18,24 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
     private readonly string runtime,folder,secret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly UnrealEngine engine;
     private readonly string executable;
-    private bool deferredCatalog;
+    private readonly bool deferredCatalog;
+    private bool engineSpeed;
+    private Task? catalogPublication;
+    private void BeginCatalogPublication()
+    {
+        lock(stateGate)catalogPublication??=Task.Run(()=>{
+            var token=lifetime.Token;
+            string catalog=UnrealGameAdapter.PrepareCatalog(executable,engine,token);
+            token.ThrowIfCancellationRequested();
+            string dest=Path.Combine(folder,"catalog.json");
+            File.Copy(catalog,dest+".tmp",true);
+            token.ThrowIfCancellationRequested();
+            File.Move(dest+".tmp",dest,true);
+        },lifetime.Token);
+    }
+    private string rememberedResourceLocale="";
+    private UnrealLegacyFontPack? startupFont;
+    private Task? fontCleanup;
     private readonly SemaphoreSlim gate=new(1,1);
     private readonly CancellationTokenSource lifetime=new();
     private readonly object stateGate=new();
@@ -35,6 +52,41 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
     internal static bool ValidPair(string source,string text)=>!string.IsNullOrWhiteSpace(source)&&!string.IsNullOrWhiteSpace(text)&&source.Length is >=1 and <=6000&&text.Length is >=1 and <=12000
         &&!source.Contains('\0')&&!text.Contains('\0')
         &&EmbeddedTranslationText.Protect(source).Codes.Order(StringComparer.Ordinal).SequenceEqual(EmbeddedTranslationText.Protect(text).Codes.Order(StringComparer.Ordinal));
+    internal static HashSet<string> BlueprintSources(string exe,ApiSettings settings)=>
+        (TranslationOriginIndex.ReadSaved(exe,settings)?.Entries??[])
+        .Where(e=>e.Kind=="unreal-blueprint-candidate").Select(e=>e.Source).ToHashSet(StringComparer.Ordinal);
+
+    internal void PrimeGameStartup(string exe,ApiSettings settings,Dictionary<string,string> entries,Dictionary<string,string> display)
+    {
+        RouteBlueprintText(exe,settings,entries,display);
+        PrimeStartup(entries,display);
+    }
+    internal static void RouteBlueprintText(string exe,ApiSettings settings,Dictionary<string,string> entries,Dictionary<string,string> display)
+    {
+        var origins=TranslationOriginIndex.ReadSaved(exe,settings)?.Entries??[];
+        var candidates=origins.Where(e=>e.Kind=="unreal-blueprint-candidate").Select(e=>e.Source).Distinct(StringComparer.Ordinal);
+        var registered=origins.Where(e=>e.Kind is "unreal-serialized-ftext" or "unreal-native-locres" or "unreal-localized-locres").Select(e=>e.Source).ToHashSet(StringComparer.Ordinal);
+        var prepared=CatalogTranslationPreparation.Read(exe,settings);
+        var workspace=TranslationWorkspaceStore.For(exe,settings).Snapshot();
+        foreach(var source in candidates)
+        {
+            entries.TryGetValue(source,out var native);
+            // Keep the original native cache: the bridge can already prove some
+            // candidate identities with a read-only lookup on supported engines.
+            // Only additional translations below take the widget-only route.
+            var manual=TranslationWorkspaceStore.Manual(workspace,source,EmbeddedTextSyntax.Generic,true);
+            var value=manual??native??display.GetValueOrDefault(source)??prepared?.Entries.GetValueOrDefault(source)?.Translation;
+            if(value!=null && ValidPair(source,value) && !GameResourcePath.IsFile(source) &&
+                (manual!=null||TranslationLanguagePolicy.ShouldTranslate(source,settings)&&
+                AutomaticTranslationQuality.Displayable(source,value,settings,workspace.Terms,EmbeddedTextSyntax.Generic)))
+            {
+                if(native!=null && registered.Contains(source))entries[source]=value;
+                else { entries.Remove(source);display[source]=value; }
+            }
+            else { entries.Remove(source);display.Remove(source); }
+        }
+    }
+
     public void PrimeStartup(IReadOnlyDictionary<string,string> entries)
         =>PrimeStartup(entries,null);
     internal void PrimeStartup(IReadOnlyDictionary<string,string> entries,IReadOnlyDictionary<string,string>? displayEntries)
@@ -64,12 +116,26 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
         var info=new ProcessStartInfo(runtime){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(runtime)};
         GameLaunchEnvironment.ClearSession(info);
         foreach(string argument in engine.LaunchArguments)info.ArgumentList.Add(argument);
-        info.Environment["FUSION_UNREAL_SESSION"]=folder;info.Environment["FUSION_UNREAL_SECRET"]=secret;
-        info.Environment["FUSION_UNREAL_TRANSLATION"]=translationAtStartup?"1":"0";
+        var relativeSession=Path.GetRelativePath(info.WorkingDirectory!,folder);
+        info.Environment["FUSION_UNREAL_SESSION"]=!Path.IsPathRooted(relativeSession)&&relativeSession.All(char.IsAscii)?relativeSession:folder;
+        info.Environment["FUSION_UNREAL_SCRIPTS"]=Path.Combine(info.WorkingDirectory!,"ue4ss","Mods","FusionTranslation","Scripts")+Path.DirectorySeparatorChar;
+        info.Environment["FUSION_UNREAL_SECRET"]=secret;
+        if(translationAtStartup&&deferredCatalog)BeginCatalogPublication();
+        info.Environment["FUSION_UNREAL_TRANSLATION"]=translationAtStartup&&(!deferredCatalog||catalogPublication?.IsCompletedSuccessfully==true)?"1":"0";
         // Diagnostic version metadata only: Lua never chooses native offsets or
         // FText storage sizes. The pinned loader retains that responsibility.
         info.Environment["FUSION_UNREAL_ENGINE"]=engine.Version;
-        GameTestCopyEnvironment.Apply(info);return info;
+        GameTestCopyEnvironment.Apply(info);
+        if(UnrealLegacyFontPack.Supports(engine))
+        {
+            lock(stateGate)
+            {
+                ObjectDisposedException.ThrowIf(disposed,this);
+                if(startupFont is not null)throw new InvalidOperationException("已准备虚幻启动字体。");
+                startupFont=UnrealLegacyFontPack.Prepare(executable,engine);
+            }
+        }
+        return info;
     }
     public void Launched(int pid)
     {
@@ -84,9 +150,24 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
                 ObjectDisposedException.ThrowIf(disposed,this);
                 if(peer is not null)throw new IOException("虚幻翻译连接已绑定游戏进程。");
                 peer=launched;
+                if(startupFont is not null)
+                {
+                    var monitor=Process.GetProcessById(pid);
+                    var font=startupFont;startupFont=null;
+                    fontCleanup=ReleaseFontOnExit(monitor,font);
+                }
             }
         }
         catch{launched.Dispose();throw;}
+    }
+    private async Task ReleaseFontOnExit(Process game,UnrealLegacyFontPack font)
+    {
+        using(game)
+        {
+            try { await game.WaitForExitAsync().ConfigureAwait(false); }
+            catch(InvalidOperationException) { }
+            finally { font.Finish(engine); }
+        }
     }
     private bool PeerRunning()
     {
@@ -133,13 +214,13 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
                         if(!StringProperty(hello,"error",out var error))throw new IOException("虚幻翻译连接回包格式无效。");
                         throw new IOException("虚幻运行时接入检查未通过："+SafeDiagnosticOutput.Summary(error));
                     }
-                    lock(stateGate){if(disposed)throw new OperationCanceledException(lifetime.Token);accepted=true;}return;
+                    lock(stateGate){if(disposed)throw new OperationCanceledException(lifetime.Token);engineSpeed=hello.TryGetProperty("engineSpeed",out var clock)&&clock.ValueKind==JsonValueKind.True;accepted=true;}return;
                 }
                 await Task.Delay(50,timeout.Token);
             }
         }
         catch(OperationCanceledException)when(!cancellation.IsCancellationRequested&&!lifetime.IsCancellationRequested)
-        {throw new IOException("虚幻翻译组件未能在 60 秒内连接；此构建的运行时接入未通过。可退出后选择“仅启动”恢复原游戏。");}
+        {throw new IOException("虚幻翻译组件未能在 60 秒内连接；此构建的运行时接入未通过。可退出后选择“普通启动”。");}
     }
     public async Task<JsonElement> RequestAsync(JsonObject request,CancellationToken cancellation=default)
     {
@@ -153,15 +234,16 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
             // Session credentials and filtering must never mutate the caller's object.
             var outgoing=request.DeepClone().AsObject();
             if(outgoing["op"] is not JsonValue operation||!operation.TryGetValue<string>(out var op))throw new IOException("虚幻翻译请求格式无效。");
-            if(deferredCatalog&&op is "translationPrepare" or "translationEnable")
+            if(op=="speedEnable"&&!engineSpeed)
+                return JsonSerializer.SerializeToElement(new {enabled=false,supported=false,fallbackSafe=true});
+            if(deferredCatalog&&op.StartsWith("translation",StringComparison.Ordinal))
             {
-                // Ordinary startup supplies only the dormant transport. Catalog
-                // extraction and publication belong to the first explicit enable.
-                await Task.Run(()=>UnrealGameAdapter.PrepareCatalog(executable,engine,waiting.Token),waiting.Token);
-                waiting.Token.ThrowIfCancellationRequested();
-                string staged=Path.Combine(folder,"catalog.json.tmp");
-                File.Copy(Path.Combine(UnrealGameAdapter.Storage(executable),"catalog.json"),staged,true);
-                File.Move(staged,Path.Combine(folder,"catalog.json"),true);deferredCatalog=false;
+                if(op is "translationPrepare" or "translationEnable")BeginCatalogPublication();
+                if(catalogPublication is {} publication)
+                {
+                    outgoing["catalogPhase"]=publication.IsCompletedSuccessfully?"ready":publication.IsCompleted?"unavailable":"reading";
+                    if(publication.IsFaulted)_=publication.Exception;
+                }
             }
             if(op=="translationPrepare")
             {lock(stateGate)outgoing["retainStartup"]=retainStartup;}
@@ -180,7 +262,7 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
             cancellation.ThrowIfCancellationRequested();
             // Once publication starts, drain its reply before allowing the next single-file
             // request. Caller cancellation cannot safely retract an observed game command.
-            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);timeout.CancelAfter(20000);
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);if(!TranslationFrameCommands.WaitForFrame(request))timeout.CancelAfter(20000);
             publicationAttempted=true;
             await GodotFileTransport.PublishAsync(Path.Combine(folder,"request.json"),value,timeout.Token);
             string responsePath=Path.Combine(folder,$"response-{current}.json");
@@ -212,6 +294,12 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
                     }
                     if(op=="translationPrepare"){lock(stateGate)retainStartup=false;}
                     cancellation.ThrowIfCancellationRequested();
+                    if(op=="translationCatalog" && result.ValueKind==JsonValueKind.Object &&
+                        result.TryGetProperty("cacheableResourceTexts",out var resources) && resources.ValueKind==JsonValueKind.Array && resources.GetArrayLength()>0 &&
+                        StringProperty(result,"resourceCulture",out var locale) && locale!=rememberedResourceLocale)
+                    {
+                        UnrealPreparationCatalog.RememberLocale(executable,locale);rememberedResourceLocale=locale;
+                    }
                     return result.Clone();
                 }
                 await Task.Delay(20,timeout.Token);
@@ -237,9 +325,15 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
     {
         Process? closed;
         lock(stateGate){if(disposed)return;disposed=true;accepted=false;closed=peer;peer=null;}
+        Interlocked.Exchange(ref startupFont,null)?.Finish(engine);
         lifetime.Cancel();
         try{File.WriteAllText(Path.Combine(folder,"stop"),secret);}catch(IOException){}catch(UnauthorizedAccessException){}
-        closed?.Dispose();
+        if(closed is not null)
+        {
+            try { if(closed.HasExited)fontCleanup?.Wait(TimeSpan.FromSeconds(3)); }
+            catch(InvalidOperationException) { }
+            finally { closed.Dispose(); }
+        }
         // Active waiters still use these objects until their finally blocks release gate.
     }
 }

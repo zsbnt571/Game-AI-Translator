@@ -1,4 +1,4 @@
-﻿using W = System.Windows;
+using W = System.Windows;
 using WC = System.Windows.Controls;
 using WM = System.Windows.Media;
 
@@ -10,6 +10,8 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
     private readonly WC.TextBlock heading=new(),count=new(),status=new(),navigationTitle=new(),placeholder=new(){IsHitTestVisible=false,VerticalAlignment=W.VerticalAlignment.Center,Margin=new W.Thickness(34,0,10,0)};
     private readonly WC.TextBox search=new(){Height=34,MaxWidth=430,HorizontalAlignment=W.HorizontalAlignment.Stretch};
     private readonly WC.ComboBox filter=new(){Width=125,Height=34};
+    private readonly WC.CheckBox showNames=new(){VerticalAlignment=W.VerticalAlignment.Center,Margin=new(12,3,0,3)},showFrames=new(){VerticalAlignment=W.VerticalAlignment.Center,Margin=new(12,3,0,3)};
+    private readonly WC.CheckBox showTags=new(){VerticalAlignment=W.VerticalAlignment.Center,Margin=new(12,3,0,3)};
     private readonly WC.Button import,importMenu,covers,list,upperTitle,lowerTitle,retention;
     private readonly WC.Grid body=new(),shelf=new();
     private readonly WC.ColumnDefinition sidebarColumn;
@@ -37,7 +39,17 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
             classificationSettings.HorizontalContentAlignment=W.HorizontalAlignment.Left;classificationSettings.BorderThickness=new(0);classificationSettings.MinHeight=32;
             classificationSettings.Padding=new(8,3,8,3);classificationSettings.FontSize=12;
             W.Automation.AutomationProperties.SetAutomationId(classificationSettings,"LibraryClassificationSettings");
-            var footer=new WC.Border{Child=classificationSettings,Padding=new(8,4,8,4),BorderThickness=new(0,1,0,0)};
+            var sidebarActions=new WC.StackPanel();
+            if (host is MainForm offlineHost)
+            {
+                var offline=WpfThemeResources.Button("离线预译","translate",()=>{_=offlineHost.OpenCatalogJobs182();});
+                offline.HorizontalContentAlignment=W.HorizontalAlignment.Left;
+                offline.BorderThickness=new(0);offline.MinHeight=32;offline.Padding=new(8,3,8,3);
+                W.Automation.AutomationProperties.SetAutomationId(offline,"LibraryOfflineTranslation");
+                sidebarActions.Children.Add(offline);
+            }
+            sidebarActions.Children.Add(classificationSettings);
+            var footer=new WC.Border{Child=sidebarActions,Padding=new(8,4,8,4),BorderThickness=new(0,1,0,0)};
             footer.SetResourceReference(WC.Border.BorderBrushProperty,"Fusion.Border");
             W.Automation.AutomationProperties.SetAutomationId(footer,"LibrarySidebarFooter");WC.Grid.SetRow(footer,2);side.Children.Add(footer);
         }
@@ -52,7 +64,7 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
           """);
         split.DragCompleted+=(_,_)=>host.WpfSaveSidebar((int)Math.Round(sidebarColumn.ActualWidth));WC.Grid.SetColumn(split,1);Children.Add(split);
         right=new WC.Grid();right.RowDefinitions.Add(new(){Height=new W.GridLength(1,W.GridUnitType.Star)});right.RowDefinitions.Add(new(){Height=W.GridLength.Auto});WC.Grid.SetColumn(right,2);Children.Add(right);
-        foreach(var height in new[]{78d,56d,-1d,-1d,42d})body.RowDefinitions.Add(new(){Height=height>=0?new W.GridLength(height):W.GridLength.Auto});
+        foreach(var height in new[]{78d,-1d,-1d,-1d,-1d})body.RowDefinitions.Add(new(){Height=height>=0?new W.GridLength(height):W.GridLength.Auto});
         var top=new WC.Grid{Margin=new W.Thickness(0,18,0,12)};top.ColumnDefinitions.Add(new(){Width=new W.GridLength(1,W.GridUnitType.Star)});top.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});
         var title=new WC.StackPanel{Orientation=WC.Orientation.Horizontal,VerticalAlignment=W.VerticalAlignment.Center};heading.FontSize=26.667;heading.FontWeight=W.FontWeights.Bold;count.Margin=new W.Thickness(20,0,0,0);count.VerticalAlignment=W.VerticalAlignment.Center;title.Children.Add(heading);title.Children.Add(count);top.Children.Add(title);
         var actions=new WC.StackPanel{Orientation=WC.Orientation.Horizontal,VerticalAlignment=W.VerticalAlignment.Center};
@@ -64,13 +76,54 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
             tags.LibraryTagBatchChanged+=RefreshBatch;
         }
         import=WpfThemeResources.Button("导入游戏","plus",host.WpfImport,true);importMenu=WpfThemeResources.Button("","down",host.WpfImportMenu,true);importMenu.Margin=new W.Thickness(8,0,0,0);importMenu.Padding=new W.Thickness(7);
-        actions.Children.Add(import);actions.Children.Add(importMenu);WC.Grid.SetColumn(actions,1);top.Children.Add(actions);body.Children.Add(top);
+        if(host is MainForm main182)
+        {
+            var tasks182=WpfThemeResources.Button("后台任务","list",()=>{_=main182.OpenCatalogJobs182(showRecords:true);});
+            W.Automation.AutomationProperties.SetAutomationId(tasks182,"LibraryCatalogJobs182");actions.Children.Add(tasks182);
+        }
+        actions.Children.Add(import);actions.Children.Add(importMenu);
+        foreach(var button in actions.Children.OfType<WC.Button>())
+        {
+            button.Height=WpfActionLayout.ControlHeight;
+            button.Margin=new(button==actions.Children[0]?0:WpfActionLayout.Gap,0,0,0);
+            WpfActionLayout.CenterRowItem(button);
+        }
+        WC.Grid.SetColumn(actions,1);top.Children.Add(actions);body.Children.Add(top);
         var filters=new WC.Grid{Margin=new W.Thickness(0,0,0,12)};filters.ColumnDefinitions.Add(new(){Width=new W.GridLength(1,W.GridUnitType.Star)});filters.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});
-        var searchFrame=new WC.Grid{MaxWidth=430,HorizontalAlignment=W.HorizontalAlignment.Left,MinWidth=180};
+        var searchAndDisplay=new WC.WrapPanel{VerticalAlignment=W.VerticalAlignment.Center,Margin=new(0,0,10,0)};filters.Children.Add(searchAndDisplay);
+        var searchFrame=new WC.Grid{MaxWidth=430,HorizontalAlignment=W.HorizontalAlignment.Left,MinWidth=140};
         searchFrame.SetBinding(WidthProperty,new System.Windows.Data.Binding("ActualWidth"){Source=filters,Converter=new SearchWidthConverter()});
         searchFrame.Children.Add(search);search.Padding=new W.Thickness(34,6,10,6);
         searchFrame.Children.Add(placeholder);
-        var searchIcon=new WC.Image{Source=WpfDrawing.Icon("search",UiTheme.Current.SecondaryText),Width=18,Height=18,HorizontalAlignment=W.HorizontalAlignment.Left,Margin=new W.Thickness(10,0,0,0),IsHitTestVisible=false};searchFrame.Children.Add(searchIcon);filters.Children.Add(searchFrame);
+        W.Automation.AutomationProperties.SetAutomationId(search, "LibrarySearch");
+        WpfSearchInteraction.AddClearButton(searchFrame, search);
+        WpfSearchInteraction.EnableFind(this, search);
+        var searchIcon=new WC.Image{Source=WpfDrawing.Icon("search",UiTheme.Current.SecondaryText),Width=18,Height=18,HorizontalAlignment=W.HorizontalAlignment.Left,Margin=new W.Thickness(10,0,0,0),IsHitTestVisible=false};searchFrame.Children.Add(searchIcon);searchFrame.Margin=new(0,3,0,3);searchAndDisplay.Children.Add(searchFrame);
+        filters.RowDefinitions.Add(new(){Height=W.GridLength.Auto});filters.RowDefinitions.Add(new(){Height=W.GridLength.Auto});
+        var displayOptions=new WC.WrapPanel();searchAndDisplay.Children.Add(displayOptions);
+        foreach(var toggle in new[]{showNames,showFrames,showTags})
+        {
+            toggle.MinHeight=34;toggle.Content=new WC.TextBlock{TextWrapping=W.TextWrapping.Wrap};displayOptions.Children.Add(toggle);
+        }
+        var displayMenu=new WC.ContextMenu();
+        var displayButton=WpfThemeResources.Button("显示选项","down",()=>{displayMenu.IsOpen=true;});
+        displayButton.Height=34;displayButton.Margin=new(8,0,0,0);
+        W.Automation.AutomationProperties.SetAutomationId(displayButton,"LibraryDisplayOptions");
+        displayMenu.PlacementTarget=displayButton;displayMenu.Placement=WC.Primitives.PlacementMode.Bottom;
+        foreach(var (toggle,caption,save) in new (WC.CheckBox,string,Action<bool>)[]{(showNames,"显示游戏名称",host.WpfSetShowGameNames),(showFrames,"显示卡片外框",host.WpfSetShowCardFrames),(showTags,"显示标签",host.WpfSetShowGameTags)})
+        {
+            var choice=new WC.MenuItem{Header=UiLanguage.Text(caption),IsCheckable=true,StaysOpenOnClick=true};
+            WpfUiLanguage.Property(choice,WC.HeaderedItemsControl.HeaderProperty,caption);
+            choice.Click+=(_,_)=>{save(choice.IsChecked);Refresh();};
+            displayMenu.Opened+=(_,_)=>choice.IsChecked=toggle.IsChecked==true;
+            displayMenu.Items.Add(choice);
+        }
+        searchAndDisplay.Children.Add(displayButton);
+        filters.SizeChanged+=(_,_)=>{
+            bool compact=filters.ActualWidth<1150;
+            displayOptions.Visibility=compact?W.Visibility.Collapsed:W.Visibility.Visible;
+            displayButton.Visibility=compact?W.Visibility.Visible:W.Visibility.Collapsed;
+        };
         W.Automation.AutomationProperties.SetName(search,UiLanguage.Text("搜索名称、标签或便签"));search.ToolTip=UiLanguage.Text("搜索名称、标签或便签");
         WpfUiLanguage.Property(search,W.Automation.AutomationProperties.NameProperty,"搜索名称、标签或便签");WpfUiLanguage.Property(search,W.FrameworkElement.ToolTipProperty,"搜索名称、标签或便签");
         var view=new WC.StackPanel{Orientation=WC.Orientation.Horizontal,VerticalAlignment=W.VerticalAlignment.Center};
@@ -78,10 +131,19 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
         covers.Margin=list.Margin=new W.Thickness(10,0,0,0);covers.Padding=list.Padding=new W.Thickness(7);view.Children.Add(covers);view.Children.Add(list);WC.Grid.SetColumn(view,1);filters.Children.Add(view);WC.Grid.SetRow(filters,1);body.Children.Add(filters);
         shelf.RowDefinitions.Add(new(){Height=new W.GridLength(40)});shelf.RowDefinitions.Add(new(){Height=W.GridLength.Auto});shelf.Margin=new W.Thickness(0,0,0,12);
         upperTitle=WpfThemeResources.Button("我的游戏","down",()=>host.WpfSectionMenu(true));upperTitle.HorizontalAlignment=W.HorizontalAlignment.Left;upperTitle.BorderThickness=new W.Thickness(0);upperTitle.Padding=new W.Thickness(0,4,8,4);shelf.Children.Add(upperTitle);
-        var recent=host.WpfRecentGrid;WC.Grid.SetRow(recent,1);shelf.Children.Add(recent);WC.Grid.SetRow(shelf,3);body.Children.Add(shelf);
-        lowerTitle=WpfThemeResources.Button("我的游戏","down",()=>host.WpfSectionMenu(false));lowerTitle.HorizontalAlignment=W.HorizontalAlignment.Left;lowerTitle.BorderThickness=new W.Thickness(0);lowerTitle.Padding=new W.Thickness(0,4,8,4);WC.Grid.SetRow(lowerTitle,4);body.Children.Add(lowerTitle);
+        var recent=host.WpfRecentGrid;recent.Margin=new W.Thickness(-24,0,-24,0);NativeGameLibraryGrid.GridFromNativeView(recent)?.SetHorizontalInset(24);WC.Grid.SetRow(recent,1);shelf.Children.Add(recent);WC.Grid.SetRow(shelf,3);body.Children.Add(shelf);
+        lowerTitle=WpfThemeResources.Button("我的游戏","down",()=>host.WpfSectionMenu(false));lowerTitle.HorizontalAlignment=W.HorizontalAlignment.Left;lowerTitle.BorderThickness=new W.Thickness(0);lowerTitle.Padding=new W.Thickness(0,4,8,4);
+        var lowerHeading=new WC.Grid();lowerHeading.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});lowerHeading.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});lowerHeading.Children.Add(lowerTitle);var lowerBoundary=new WC.Border{Child=lowerHeading,BorderThickness=new W.Thickness(0,1,0,0),Padding=new W.Thickness(0,10,0,0)};lowerBoundary.SetResourceReference(WC.Border.BorderBrushProperty,"Fusion.Border");WC.Grid.SetRow(lowerBoundary,4);body.Children.Add(lowerBoundary);
+        W.Automation.AutomationProperties.SetAutomationId(showNames,"LibraryShowGameNames");
+        W.Automation.AutomationProperties.SetAutomationId(showFrames,"LibraryShowCardFrames");
+        showNames.Click+=(_,_)=>{if(!refreshing){host.WpfSetShowGameNames(showNames.IsChecked==true);Refresh();}};
+        showFrames.Click+=(_,_)=>{if(!refreshing){host.WpfSetShowCardFrames(showFrames.IsChecked==true);Refresh();}};
+        W.Automation.AutomationProperties.SetAutomationId(showTags,"LibraryShowGameTags");
+        showTags.Click+=(_,_)=>{if(!refreshing){host.WpfSetShowGameTags(showTags.IsChecked==true);Refresh();}};
         retention=WpfThemeResources.Button("保留数量",null,host.WpfEditRetention);retention.HorizontalAlignment=W.HorizontalAlignment.Left;
-        page=new(host.WpfMainGrid,body,retention){Margin=new W.Thickness(24,0,24,0)};right.Children.Add(page);
+        body.Margin=new W.Thickness(24,0,24,0);retention.Margin=new W.Thickness(24,0,24,0);NativeGameLibraryGrid.GridFromNativeView(host.WpfMainGrid)?.SetHorizontalInset(24);
+        page=new(host.WpfMainGrid,body,retention);page.SetShelf(host.WpfRecentGrid);right.Children.Add(page);
+        NativeGameLibraryGrid.AddHoverOverlay(right,host.WpfMainGrid,host.WpfRecentGrid);
         status.FontSize=10.667;status.MinHeight=22;status.Visibility=W.Visibility.Collapsed;status.VerticalAlignment=W.VerticalAlignment.Center;status.Margin=new W.Thickness(4,0,0,0);WC.Grid.SetRow(status,1);right.Children.Add(status);
         host.WpfUpperHeader=upperTitle;host.WpfLowerHeader=lowerTitle;
         search.TextChanged+=(_,_)=>{placeholder.Visibility=search.Text.Length==0?W.Visibility.Visible:W.Visibility.Collapsed;if(!refreshing)host.WpfSearchText=search.Text;};
@@ -94,7 +156,7 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
     }
     private sealed class SearchWidthConverter:System.Windows.Data.IValueConverter
     {
-        public object Convert(object value,Type targetType,object parameter,System.Globalization.CultureInfo culture)=>Math.Clamp((double)value-250,180,430);
+        public object Convert(object value,Type targetType,object parameter,System.Globalization.CultureInfo culture)=>Math.Clamp((double)value-415,140,430);
         public object ConvertBack(object value,Type targetType,object parameter,System.Globalization.CultureInfo culture)=>W.DependencyProperty.UnsetValue;
     }
     private void RefreshStatus()
@@ -122,11 +184,15 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
             placeholder.Text=UiLanguage.Text("搜索名称、标签或便签");placeholder.Foreground=WpfDrawing.Brush(p.SecondaryText);placeholder.Visibility=search.Text.Length==0?W.Visibility.Visible:W.Visibility.Collapsed;
             var items=host.WpfFilterItems.Select(UiLanguage.Text).ToArray();if(!filter.Items.Cast<string>().SequenceEqual(items)){filter.Items.Clear();foreach(var item in items)filter.Items.Add(item);}filter.SelectedIndex=host.WpfFilterIndex;
             shelf.Visibility=host.WpfShowShelf?W.Visibility.Visible:W.Visibility.Collapsed;
+            ((WC.TextBlock)showNames.Content).Text=UiLanguage.Text("显示游戏名称");W.Automation.AutomationProperties.SetName(showNames,UiLanguage.Text("显示游戏名称"));showNames.IsChecked=host.WpfShowGameNames;showNames.Foreground=WpfDrawing.Brush(p.Text);
+            ((WC.TextBlock)showFrames.Content).Text=UiLanguage.Text("显示卡片外框");W.Automation.AutomationProperties.SetName(showFrames,UiLanguage.Text("显示卡片外框"));showFrames.IsChecked=host.WpfShowCardFrames;showFrames.Foreground=WpfDrawing.Brush(p.Text);
+            ((WC.TextBlock)showTags.Content).Text=UiLanguage.Text("显示标签");W.Automation.AutomationProperties.SetName(showTags,UiLanguage.Text("显示标签"));showTags.IsChecked=host.WpfShowGameTags;showTags.Foreground=WpfDrawing.Brush(p.Text);
+            W.Automation.AutomationProperties.SetName(showTags,UiLanguage.Text("显示标签"));
             tagPanel?.Refresh();
             RefreshBatch();
             if(classificationSettings is not null){WpfThemeResources.SetButton(classificationSettings,"分类显示设置","settings",compact:true);classificationSettings.Background=WpfDrawing.Brush(UiTheme.Sidebar);}
             WpfThemeResources.SetButton(import,"导入游戏","plus",true);WpfThemeResources.SetButton(importMenu,"","down",true);
-            WpfThemeResources.SetButton(upperTitle,host.WpfUpperSection,"down",trailingIcon:true);WpfThemeResources.SetButton(lowerTitle,host.LibraryTags?.TagUi.Browser==true?host.WpfLibraryCount:host.WpfLowerSection,"down",trailingIcon:true);
+            WpfThemeResources.SetButton(upperTitle,UiLanguage.Text("陈列架")+" · "+host.WpfUpperSection,"down",trailingIcon:true);WpfThemeResources.SetButton(lowerTitle,host.LibraryTags?.TagUi.Browser==true?host.WpfLibraryCount:host.WpfLowerSection,"down",trailingIcon:true);
             WpfThemeResources.SetButton(covers,"","grid",!host.WpfListMode);WpfThemeResources.SetButton(list,"","list",host.WpfListMode);
             W.Automation.AutomationProperties.SetName(covers,UiLanguage.Text("封面视图"));W.Automation.AutomationProperties.SetName(list,UiLanguage.Text("列表视图"));W.Automation.AutomationProperties.SetName(importMenu,UiLanguage.Text("更多导入方式"));
             retention.Visibility=host.WpfFilterIndex==2?W.Visibility.Visible:W.Visibility.Collapsed;WpfThemeResources.SetButton(retention,host.WpfRetentionText,null);
@@ -192,6 +258,7 @@ public sealed partial class MainForm
     internal void WpfImportMenu()
     {
         var menu=new WorkspaceMenu{Font=Font};menu.AddAction("选择游戏程序（可多选）","game",(_,_)=>ChooseLibraryGame());menu.AddAction("扫描文件夹","folder",async(_,_)=>await ImportLibraryFolderAsync());
+        menu.AddAction("找回失效游戏…","folder",async(_,_)=>await FindMissingLibraryGames());
         // Keep the popup alive through its click callback; dispose on the next UI turn.
         menu.Closed+=(_,_)=>BeginInvoke((Action)(()=>menu.Dispose()));menu.Show(Cursor.Position);
     }

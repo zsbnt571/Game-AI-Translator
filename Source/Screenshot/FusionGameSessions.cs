@@ -21,8 +21,12 @@ internal sealed class GameWorkspaceSession
     internal void TrackTranslationRetry(RpgTranslationSession translation)
     { feedback="";retryTranslation=translation; }
     internal string TranslationBlockedReason { get; set; } = "";
+    internal string ModificationEndedReason { get; set; } = "";
     internal bool LaunchedWithoutBridge { get; set; }
     internal bool TranslationRuntimePending { get; set; }
+    internal GameLaunchTiming? Timing { get; private set; }
+    private GameLaunchTiming? bareTiming,translatedTiming;
+    internal string LaunchTimingText=>Timing?.Describe(Timing.Bare?translatedTiming:Timing.Translated?bareTiming:null)??"";
     internal GameLaunchMode LaunchMode { get; private set; }
     internal FusionGameProcessState Process { get; private set; } = FusionGameProcessState.Unknown;
     internal DateTime LaunchPendingUntil { get; private set; }
@@ -33,8 +37,11 @@ internal sealed class GameWorkspaceSession
     internal string? AppliedSettingsIdentity { get; private set; }
     internal GameWorkspaceSession(GameInfo game) => Game = game;
 
-    internal void Launched(GameLaunchMode mode, string? profileId,string? profileName=null,string? settingsIdentity=null)
+    internal void Launched(GameLaunchMode mode, string? profileId,string? profileName=null,string? settingsIdentity=null,long? startedAt=null,bool bare=false)
     {
+        Timing=startedAt.HasValue?new GameLaunchTiming(startedAt.Value,mode,bare):null;
+        if(bare)bareTiming=Timing;
+        else if(mode==GameLaunchMode.Translation)translatedTiming=Timing;
         Revision++;
         LaunchMode = mode;
         AppliedProfileId = profileId;
@@ -82,11 +89,11 @@ internal sealed class GameWorkspaceSessions
 internal sealed partial class FusionConfiguration
 {
     internal static string GameProfileKey(string path) => RecentGameStore.Normalize(path).ToUpperInvariant()+(TranslationRoute.GenericTest(path)?"|GENERIC-TEST":"");
-    internal string GameProfileId(string path) => State.GameProfiles.GetValueOrDefault(GameProfileKey(path)) ?? SelectedId(true);
+    internal string GameProfileId(string path) => State.GameProfiles.GetValueOrDefault(GameProfileKey(path)) ?? State.GameProfiles.GetValueOrDefault(GameProfileKey(TranslationGameLocation.Origin(path))) ?? SelectedId(true);
     internal void PinGameProfile(string path)
     {
         var key = GameProfileKey(path);
-        if (!State.GameProfiles.ContainsKey(key)) Change(next => next.GameProfiles[key] = SelectedId(true));
+        if (!State.GameProfiles.ContainsKey(key)) Change(next => next.GameProfiles[key] = GameProfileId(path));
     }
     internal void SelectGameProfile(string path, string id)
     {

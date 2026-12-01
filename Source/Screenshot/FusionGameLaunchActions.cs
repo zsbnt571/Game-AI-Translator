@@ -18,7 +18,7 @@ internal sealed class DesktopGameLaunchOperations : IGameLaunchOperations
 {
     public bool AutomaticCover=>true;
     public FusionGameProcessState ProcessState(GameInfo game)=>FusionAdapterInstaller.ProcessState(game);
-    public void PrepareOrdinary(GameInfo game)=>new FusionAdapterInstaller().PrepareOrdinaryLaunch(game);
+    public void PrepareOrdinary(GameInfo game)=>GameComponentSafety.PrepareBare(game,()=>new FusionAdapterInstaller().PrepareOrdinaryLaunch(game));
     public void Install(GameInfo game,ApiSettings settings,string key)=>new FusionAdapterInstaller().Install(game,settings,key);
     public void Restore(GameInfo game)=>new FusionAdapterInstaller().Restore(game);
     public int Launch(GameInfo game)=>Launch(game,false);
@@ -43,7 +43,8 @@ public sealed partial class MainForm
     private async Task RunGameActionForCoreAsync(GameInfo game,string action,bool explicitModification)
     {
         if(action=="screen"){await ToggleScreenTranslationForAsync(game);return;}
-        if(action=="plain"&&GameCapabilities.DormantTranslationRuntime(game))
+        if(action=="plain"&&GameCapabilities.DormantTranslationRuntime(game)
+            &&await Task.Run(()=>GameComponentSafety.MayPreload(GameComponentSafety.Inspect(game).State)))
         {await LaunchDormantGameRuntimeAsyncFor(game);return;}
         bool ordinary=action is "plain" or "plain-bare";
         // Bare launch deliberately removes this app's bridge. Normal launch
@@ -65,12 +66,13 @@ public sealed partial class MainForm
         bool Current()=>!IsDisposed&&!Disposing&&SameGame(game.ExePath,_selectedGame?.ExePath);
         if(action=="restore"&&AppDialog.Show(this,"恢复安装前状态","按此游戏的安装记录恢复原文件。缓存与备份保留，游戏须已退出。",AppDialogKind.Confirmation)!=DialogResult.Yes)return;
         if(IsDisposed)return;
+        long startedAt=System.Diagnostics.Stopwatch.GetTimestamp();
         session.Busy=true; _gameRootOperations[root]=session; _gameQueryEpoch++;RenderGameState();
         try
         {
             // Validate before the first await: the plan and configuration below
             // belong to this game even if the user changes profiles while we work.
-            if(action is "launch" or "install")_fusion.RequireGameReady(game.ExePath);
+            if(action=="launch")_fusion.RequireGameReady(game.ExePath);
             // A second executable in the same installation must not restore files
             // currently used by a different session in that directory.
             var shared=_gameSessions.Snapshot().Where(x=>!ReferenceEquals(x,session)&&StringComparer.OrdinalIgnoreCase.Equals(Path.GetDirectoryName(x.Game.ExePath),Path.GetDirectoryName(game.ExePath))).Select(x=>x.Game).ToArray();
@@ -92,12 +94,12 @@ public sealed partial class MainForm
                     await Task.Run(()=>operations.PrepareOrdinary(game));
                 }
                 else await Task.Run(()=>operations.Install(game,settings!,key));
-                if(action=="install")session.Feedback="已写入此游戏的翻译方案，下次启动生效。";
+                if(action=="install")session.Feedback="翻译组件已准备，可选择“普通启动”或“翻译并启动”。";
                 else
                 {
                     if(await Task.Run(()=>operations.ProcessState(game))!=FusionGameProcessState.Stopped)throw new InvalidOperationException("启动前此游戏的进程状态已改变，未重复启动。");
                     int processId=await Task.Run(()=>operations.Launch(game,explicitModification));
-                    session.Launched(action=="launch"?GameLaunchMode.Translation:GameLaunchMode.Ordinary,action=="launch"?profileId:null,action=="launch"?profileName:null,settings is null?null:FusionConfiguration.EditIdentity(settings));
+                    session.Launched(action=="launch"?GameLaunchMode.Translation:GameLaunchMode.Ordinary,action=="launch"?profileId:null,action=="launch"?profileName:null,settings is null?null:FusionConfiguration.EditIdentity(settings),startedAt:startedAt,bare:action=="plain-bare");
                     session.LaunchedWithoutBridge=ordinary;
                     
                     // Completion belongs to the captured game even after browsing elsewhere.

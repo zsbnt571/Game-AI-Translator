@@ -8,7 +8,11 @@ public sealed partial class MainForm
     // not cancel artwork belonging to the game that was actually launched.
     private async Task RecordGameStartedAsync(GameInfo game,int pid)
     {
+        if(_gameSessions.Get(game).Timing is {} timing && _gameLaunchOperations.AutomaticCover)
+            _=ObserveLaunchWindow(game,pid,timing);
         // A restart never inherits speed authorization from the previous process.
+        if (_modificationAuthorizations.ContainsKey(game.ExePath))
+            _gameSessions.Get(game).ModificationEndedReason = ModificationRestarted;
         await RevokeModificationSpeedAsync(game);
         TrackGameDiagnostics(game,pid);
         if(_gameLaunchOperations.AutomaticCover)
@@ -20,6 +24,16 @@ public sealed partial class MainForm
         if(!IsDisposed&&_gameLaunchOperations.AutomaticCover)_=CaptureStartedGameCoverAsync(game);
     }
 
+    private async Task ObserveLaunchWindow(GameInfo game,int pid,GameLaunchTiming timing)
+    {
+        try
+        {
+            await timing.ObserveWindow(pid,_desktopLifetime.Token);
+            if(!IsDisposed&&!Disposing&&ReferenceEquals(_gameSessions.Find(game.ExePath)?.Timing,timing)&&SameGame(game.ExePath,_selectedGame?.ExePath))
+                RenderGameSessionState();
+        }
+        catch(Exception e) when(e is OperationCanceledException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) {}
+    }
     private async Task CaptureStartedGameCoverAsync(GameInfo game)
     {
         string path=RecentGameStore.Normalize(game.ExePath);
@@ -114,7 +128,7 @@ public sealed partial class MainForm
             cancel.Token.ThrowIfCancellationRequested();
             session.Observe(FusionGameProcessState.Stopped);session.Feedback="";restart=true;
         }
-        catch(OperationCanceledException){session.Feedback="已取消重启；若游戏已经退出，可点击启动游戏。";}
+        catch(OperationCanceledException){session.Feedback="已取消重启；若游戏已经退出，可点击“普通启动”。";}
         catch(Exception ex){AppLog.Write("game-restart",SafeDiagnosticOutput.ExceptionSummary(ex));session.Feedback=ex is IOException?ex.Message:"暂时无法完成重启，请返回游戏保存进度后重试。";}
         finally{if(!quitRequested)_gameCrashMonitor?.ClearExpectedExit(game.ExePath);_gameRestartRequests.Remove(game.ExePath);session.Busy=false;_gameRootOperations.Remove(root);if(!IsDisposed)RenderGameSessionState();}
         if(restart&&!IsDisposed)await RunGameActionForAsync(game,action);

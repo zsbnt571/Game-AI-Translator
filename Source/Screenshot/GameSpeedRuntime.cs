@@ -302,7 +302,7 @@ internal sealed class GameSpeedRuntime : IDisposable
             lines.Add(role+" PID "+channel.Process.Pid);
             lines.Add(detail.Length==0?"暂无计时诊断":detail[..Math.Min(detail.Length,480)]);
         }
-        if(channels.Length>16)lines.Add("已显示 16 / "+channels.Length+" 个已授权目标。");
+        if(channels.Length>16)lines.Add(UiLanguage.Format($"已显示 16 / {channels.Length} 个已授权目标。"));
         lines.Add("范围限制：游戏主程序及指定引擎模块；未覆盖的时钟、固定帧逻辑、语音或外部等待可能不随倍率变化。");
         string result=string.Join(Environment.NewLine,lines);return result[..Math.Min(result.Length,9000)];
     }

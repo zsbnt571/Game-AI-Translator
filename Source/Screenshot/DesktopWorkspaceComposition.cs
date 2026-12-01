@@ -5,6 +5,14 @@ namespace ScreenshotTranslationUiTester;
 public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, INovelWorkspaceHost, IRenpyWorkspaceHost, ISettingsWorkspaceHost, IDesktopSettingsHost, IProfileEditorHost, ITranslationContentHost
 {
     ILibraryTagWorkspaceHost ILibraryWorkspaceHost.LibraryTags => this;
+    RecentGame[] IDesktopSettingsHost.NativeAppearanceGames => (_recentStoreTask is {IsCompletedSuccessfully:true} loaded?loaded.Result:_librarySubscribedStore)?.SnapshotAll()??[];
+    bool ILibraryWorkspaceHost.WpfShowGameNames=>_libraryPreferences.ShowNames;
+    bool ILibraryWorkspaceHost.WpfShowCardFrames=>_libraryPreferences.ShowFrames;
+    void ILibraryWorkspaceHost.WpfSetShowGameNames(bool value)=>SetLibraryDisplay(0,value);
+    void ILibraryWorkspaceHost.WpfSetShowCardFrames(bool value)=>SetLibraryDisplay(1,value);
+    bool ILibraryWorkspaceHost.WpfShowGameTags => _libraryPreferences.ShowTags;
+    void ILibraryWorkspaceHost.WpfSetShowGameTags(bool value) => SetShowGameTags(value);
+    LibraryDisplayTag[] IGameDetailsHost.WpfSessionTags => CurrentGameDisplayTags;
     System.Int32 ILibraryWorkspaceHost.DeviceDpi { get => DeviceDpi; }
     System.Drawing.Font ILibraryWorkspaceHost.Font { get => Font; }
     void ILibraryWorkspaceHost.NativeLibraryPresentation() => NativeLibraryPresentation();
@@ -41,10 +49,26 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
     void IGameDetailsHost.NativeGameNotesSaved()=>ScheduleLibraryRefresh();
     ScreenshotTranslationUiTester.GameDetailPresentation IGameDetailsHost.GameDetail { get => GameDetail; }
     ModificationSpeedState IGameDetailsHost.NativeGameSpeedState => NativeGameSpeedState;
+    bool IGameDetailsHost.NativeEditionAvailable => NativeEditionAvailable;
+    string IGameDetailsHost.DetailReadIdentity(GameDetailAction action)
+    {
+        if(_selectedGame is not {} game||_fusion is null)return "";
+        var settings=_fusion.GameSettings(UiSettings,game.ExePath);
+        var mix=action is GameDetailAction.PrepareText or GameDetailAction.MissingText or GameDetailAction.Manage?MixedGameTranslation.Read(game.ExePath).Mix:null;
+        var identity=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {settings,mix});
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(identity));
+    }
+    Task<WpfDetailTool?> IGameDetailsHost.CreateDetailTool(GameDetailAction action,Action dismiss)=>CreateDetailTool(action,dismiss);
+    System.Windows.FrameworkElement? IGameDetailsHost.TakeRpgLaunchButton()=>(nativeRpg??=new(this)).TakeLaunch();
     Task IGameDetailsHost.NativeSetGameSpeed(double rate) => SetIndependentGameSpeedAsync(rate);
     bool IGameDetailsHost.NativeStorySkipVisible => _selectedGame?.AdapterId=="renpy";
     bool IGameDetailsHost.NativeStorySkipEnabled => _selectedGame is {} game&&game.AdapterId=="renpy"&&ModificationAuthorized(game)&&!_independentSpeedBusy.Contains(game.ExePath);
     Task IGameDetailsHost.NativeStorySkip(bool stop) => StorySkipAsync(stop);
+    bool IGameDetailsHost.NativeGalleryVisible => _selectedGame is {} game && HasGalleryAdapter(game);
+    bool IGameDetailsHost.NativeGalleryEnabled => _selectedGame is {} game && GallerySession(game) is not null;
+    bool IGameDetailsHost.NativeGalleryCanStart => _selectedGame is {} game && HasGalleryAdapter(game) && GalleryCanStart(game);
+    bool IGameDetailsHost.NativeGalleryRestoreVisible => _selectedGame is {} game && (RpgGallery(game) || game.AdapterId == "godot4");
+    Task<string> IGameDetailsHost.NativeSetGallery(bool enabled) => ApplyGameGalleryAsync(enabled);
     DesktopActionState IGameDetailsHost.NativeCommonModificationAction => NativeCommonModificationAction;
     string IGameDetailsHost.NativeCommonModificationStatus => NativeCommonModificationStatus;
     Task IGameDetailsHost.NativeToggleCommonModification() => ToggleCommonModificationAsync();
@@ -52,6 +76,8 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
     System.Boolean IGameDetailsHost.IsDisposed { get => IsDisposed; }
     void IGameDetailsHost.NativeGameAction(ScreenshotTranslationUiTester.GameDetailAction action) => NativeGameAction(action);
     void IGameDetailsHost.NativeGameMenu(System.String menu, System.Windows.FrameworkElement anchor) => NativeGameMenu(menu, anchor);
+    string IGameDetailsHost.NativeTranslationTarget => NativeTranslationTarget;
+    void IGameDetailsHost.RefreshNativeTranslationPreference()=>RefreshNativeTranslationPreference();
     System.String IGameDetailsHost.NativeGameProfileSummary { get => NativeGameProfileSummary; }
     System.Windows.FrameworkElement IGameDetailsHost.NativeRpgView { get => NativeRpgView; }
     System.Windows.Controls.ContentControl? IGameDetailsHost.NativeRpgCommonSpeedSlot => (nativeRpg ??= new(this)).CommonSpeedSlot;
@@ -61,6 +87,8 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
     event System.Action? IGameDetailsHost.GameDetailChanged { add => GameDetailChanged += value; remove => GameDetailChanged -= value; }
     System.Drawing.Image? IGameDetailsHost.WpfSessionArtwork { get => WpfSessionArtwork; }
     System.Windows.Media.Imaging.BitmapSource? IGameDetailsHost.WpfSessionArtworkSource => WpfSessionArtworkSource;
+    bool IGameDetailsHost.LargeDetailCover => _libraryPreferences.LargeDetailCover;
+    bool IGameDetailsHost.StackDetailTranslationCards => _libraryPreferences.StackDetailTranslationCards;
     CoverFraming IGameDetailsHost.WpfSessionCoverFrame => WpfSessionCoverFrame;
     Task<bool> IGameDetailsHost.NativeSaveCoverFrame(CoverFraming frame) => NativeSaveCoverFrame(frame);
     System.String IGameDetailsHost.WpfSessionSubtitle { get => WpfSessionSubtitle; }
@@ -92,6 +120,8 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
     AiToolsController ISettingsWorkspaceHost.CreateAiToolsController() => SharedAiController;
     void ISettingsWorkspaceHost.NativePrepareProfilePage() => NativePrepareProfilePage();
     void ISettingsWorkspaceHost.NativeSaveDesktopSettings() => NativeSaveDesktopSettings();
+    bool ISettingsWorkspaceHost.NativeDesktopHasChanges => _settingsDirty;
+    void ISettingsWorkspaceHost.NativeDiscardDesktopSettings() => NativeDiscardDesktopSettings();
     System.String ISettingsWorkspaceHost.NativeSettingsDescription(System.Int32 page) => NativeSettingsDescription(page);
     System.Boolean ISettingsWorkspaceHost.NativeSettingsReady { get => NativeSettingsReady; }
     System.String ISettingsWorkspaceHost.NativeSettingsStatus { get => NativeSettingsStatus; }
@@ -125,6 +155,8 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
     void IDesktopSettingsHost.NativeOpenModelManager() => NativeOpenModelManager();
     void IDesktopSettingsHost.NativeOpenOcrComparison(System.Boolean experimental) => NativeOpenOcrComparison(experimental);
     void IDesktopSettingsHost.NativeResetLibraryAppearance() => NativeResetLibraryAppearance();
+    int IDesktopSettingsHost.NativeReconnectSeconds=>NativeReconnectSeconds;
+    void IDesktopSettingsHost.NativeSetReconnectSeconds(int seconds)=>NativeSetReconnectSeconds(seconds);
     System.Threading.Tasks.Task IDesktopSettingsHost.NativeRetryLibraryNames() => NativeRetryLibraryNames();
     void IDesktopSettingsHost.NativeSaveLibraryPreferences(ScreenshotTranslationUiTester.LibraryPreferences preferences) => NativeSaveLibraryPreferences(preferences);
     void IDesktopSettingsHost.NativeSetBinding(ScreenshotTranslationUiTester.InputActionId action, ScreenshotTranslationUiTester.InputBinding binding) => NativeSetBinding(action, binding);
@@ -151,6 +183,7 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
     System.Threading.Tasks.Task IProfileEditorHost.NativeTestProfileAsync() => NativeTestProfileAsync();
     ScreenshotTranslationUiTester.ApiProfileEditorState IProfileEditorHost.ProfileDraft { get => ProfileDraft; }
     ScreenshotTranslationUiTester.TranslationContentEditorState ITranslationContentHost.ContentDraft { get => ContentDraft; }
+    void ITranslationContentHost.OpenGameGender(string target)=>OpenGameGender(target);
     System.Drawing.Font ITranslationContentHost.Font { get => Font; }
     System.Boolean ITranslationContentHost.NativeSaveTranslationContent() => NativeSaveTranslationContent();
 }

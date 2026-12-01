@@ -74,12 +74,20 @@ struct DataJob {json request,result;bool ok=true,done=false,cancelled=false;ULON
 static std::mutex dataGate;static std::condition_variable dataChanged;static std::shared_ptr<DataJob> dataJob;
 static std::atomic<bool> dataStop{false};
 static void WakeDataThread();
+static json Read(const wchar_t* name,size_t limit);
+static void AcceptRestoreIntent(){
+    static std::string last;
+    auto pending=Read(L"restore-intent.json",2048);
+    if(!pending.is_object()||pending.value("secret","")!=secret)return;
+    auto token=pending.value("token",std::string());
+    if(!token.empty()&&token!=last){last=token;enabled=false;}
+}
 static void DataFrame(bool fontSafePoint=false){
     // The renderer is called by the game's main thread. Variable vectors must
     // not be dereferenced by the IPC worker while the game can resize them.
     std::unique_lock<std::mutex> l(dataGate,std::try_to_lock);if(!l)return;
     if(dataStop.exchange(false)){gameData.Stop();if(dataJob)dataJob->cancelled=true;}
-    if(dataJob&&!dataJob->done&&!dataJob->cancelled&&GetTickCount64()<dataJob->expires){
+    if(dataJob&&!dataJob->done&&!dataJob->cancelled&&(dataJob->expires==0||GetTickCount64()<dataJob->expires)){
         // The window message pump can belong to a separate engine thread.
         // Font caches are only reset immediately before a native text layout.
         if(dataJob->request.value("op","")=="fontPreferences"&&!fontSafePoint)return;
@@ -89,9 +97,17 @@ static void DataFrame(bool fontSafePoint=false){
     static ULONGLONG next=0;if(GetTickCount64()>=next){next=GetTickCount64()+500;gameData.Tick();}
 }
 static json DataRequest(const json& request,bool& ok){
-    std::unique_lock<std::mutex> l(dataGate);auto job=std::make_shared<DataJob>();job->request=request;job->expires=GetTickCount64()+5000;dataJob=job;
+    std::unique_lock<std::mutex> l(dataGate);auto job=std::make_shared<DataJob>();job->request=request;bool font=request.value("op","")=="fontPreferences";job->expires=font?0:GetTickCount64()+5000;dataJob=job;
     WakeDataThread();
-    if(!dataChanged.wait_for(l,std::chrono::seconds(5),[&]{return job->done;})){job->cancelled=true;ok=false;return {{"message",u8"游戏暂未响应修改请求，本次未执行。请稍后重试。"}};}
+    if(font){
+        while(!job->done&&!job->cancelled){
+            if(dataChanged.wait_for(l,std::chrono::milliseconds(100),[&]{return job->done||job->cancelled;}))break;
+            AcceptRestoreIntent();
+            auto stop=Read(L"stop.json",1024);
+            if(WaitForSingleObject(owner,0)==WAIT_OBJECT_0||(stop.is_object()&&stop.value("secret","")==secret)){job->cancelled=true;break;}
+        }
+        if(job->cancelled){ok=false;return {{"message","Font connection closed."}};}
+    }else if(!dataChanged.wait_for(l,std::chrono::seconds(5),[&]{return job->done;})){job->cancelled=true;ok=false;return {{"message",u8"游戏暂未响应修改请求，本次未执行。请稍后重试。"}};}
     ok=job->ok;return job->result;
 }
 #ifdef FUSION_TEST_CAPTURE
@@ -509,6 +525,7 @@ static DWORD WINAPI Worker(void*) {
     for(;;) {
         try {
             if(GetTickCount64()>=nextWake){WolfMainThread::Wake();nextWake=GetTickCount64()+500;}
+            AcceptRestoreIntent();
             if(WaitForSingleObject(owner,0)==WAIT_OBJECT_0){enabled=false;WolfSpeed::Revoke();dataStop=true;WakeDataThread();break;}
             auto stop=Read(L"stop.json",1024);if(stop.is_object()&&stop.value("secret","")==secret){enabled=false;WolfSpeed::Revoke();dataStop=true;WakeDataThread();break;}
             if(!reply.is_null()){

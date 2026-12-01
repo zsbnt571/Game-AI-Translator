@@ -15,6 +15,7 @@ internal sealed class RpgScriptCatalog(Action check,Action limit)
     private readonly Dictionary<int,List<Expr>> definitions=[];
     private readonly List<Expr> displays=[];
     private int items;
+    internal Action<UnityScanCheckpoint182.Event>? Journal {get;set;}
     private void Count(){check();if(++items>200000)limit();}
     private static bool Id(Token t)=>t.Kind=='i';
     private static bool Integer(List<Token> ts,ref int p,out int number)
@@ -97,11 +98,13 @@ internal sealed class RpgScriptCatalog(Action check,Action limit)
     }
     internal void Variable(int id,string expression)
     {
+        Journal?.Invoke(new("rpg-variable",[id.ToString(CultureInfo.InvariantCulture),expression]));
         var ts=Lex(expression);int p=0;var value=Expression(ts,ref p,[]);
         if(value is not null&&p==ts.Count)Define(id,value);
     }
     internal void Display(string text)
     {
+        Journal?.Invoke(new("rpg-display",[text]));
         text=Regex.Replace(text,"<wordwrap>","",RegexOptions.IgnoreCase);
         var matches=Regex.Matches(text,@"(?<!\\)\\[vV]\[(\d+)\]");
         if(matches.Count!=1)return;
@@ -110,6 +113,7 @@ internal sealed class RpgScriptCatalog(Action check,Action limit)
     }
     internal void Script(string script)
     {
+        Journal?.Invoke(new("rpg-script",[script]));
         var ts=Lex(script);var locals=new Dictionary<string,Expr>(StringComparer.Ordinal);
         bool Boundary(int p)=>p==ts.Count||ts[p].Value is ";" or "}";
         for(int i=0;i<ts.Count;i++)

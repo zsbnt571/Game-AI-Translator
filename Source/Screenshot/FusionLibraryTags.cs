@@ -3,6 +3,21 @@ namespace ScreenshotTranslationUiTester;
 public sealed partial class MainForm : ILibraryTagWorkspaceHost
 {
     private LibraryTagStore? _libraryTagStore;
+    private RecentGame? _tagDetailRecord;
+    private LibraryDisplayTag[] CurrentGameDisplayTags => _selectedGame is {} game && _libraryMetadata is {} metadata && _tagDetailRecord is {} record && SameGame(record.ExePath,game.ExePath)
+        ? LibraryTagPresentation.ForGame(LibraryTags.Snapshot,record,metadata.Get(record.Id),game.Engine,_libraryPreferences) : [];
+    private void SetShowGameTags(bool value)=>SetLibraryDisplay(2,value);
+    private void SetLibraryDisplay(int field,bool value)
+    {
+        LibraryPreferences Update(LibraryPreferences p)=>field switch{0=>p with{ShowNames=value},1=>p with{ShowFrames=value},_=>p with{ShowTags=value}};
+        try
+        {
+            SaveLibraryPreferencesCore(Update(_libraryPreferences));
+            if(_desktopDraft.PendingAppearance is {} pending)_desktopDraft.StageAppearance(Update(pending.Preferences),pending.Custom,pending.Mode);
+            _wpfWindow?.RefreshWorkspace();
+        }
+        catch(Exception ex){ShowFusionError(ex);}
+    }
     private LibraryTagStore LibraryTags => _libraryTagStore ??= new();
     private bool _libraryTagBrowser;
     private readonly List<LibraryTagSelection> _libraryTagSelections = [];

@@ -1,5 +1,6 @@
 using W = System.Windows;
 using WC = System.Windows.Controls;
+using WI = System.Windows.Input;
 
 namespace ScreenshotTranslationUiTester;
 
@@ -8,11 +9,11 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
     private readonly ISettingsWorkspaceHost host;
     private readonly WC.StackPanel navigation = new();
     private readonly WC.ContentControl content = new() { Focusable = false, IsTabStop = false, FocusVisualStyle = null };
-    private readonly WC.Grid footer = new() { Margin = new(24, 10, 24, 10), MaxWidth = 1004, HorizontalAlignment = W.HorizontalAlignment.Stretch };
-    private readonly WC.ContentControl profileFooter = new() { MaxWidth = 1004, Margin = new(24, 10, 24, 0), HorizontalContentAlignment = W.HorizontalAlignment.Stretch };
+    private readonly WC.Grid footer = new() { Margin = new(24, 10, 24, 10), MaxWidth = 1280, HorizontalAlignment = W.HorizontalAlignment.Stretch };
+    private readonly WC.ContentControl profileFooter = new() { MaxWidth = 1280, Margin = new(24, 10, 24, 0), HorizontalContentAlignment = W.HorizontalAlignment.Stretch };
     private readonly WC.TextBlock status = new() { TextWrapping = W.TextWrapping.Wrap, VerticalAlignment = W.VerticalAlignment.Center };
     private readonly WC.TextBlock saveHint = new() { TextWrapping = W.TextWrapping.Wrap, FontSize = 12, Margin = new(0, 3, 12, 0) };
-    private readonly WC.Button save;
+    private readonly WC.Button save,discard;
     private readonly Dictionary<int, WC.ScrollViewer> pages = [];
     private readonly Dictionary<int, WC.Button> links = [];
     private readonly List<(WC.TextBlock View, string Text)> groupHeadings = [];
@@ -60,9 +61,29 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
         var messages = new WC.StackPanel { VerticalAlignment = W.VerticalAlignment.Center }; messages.Children.Add(status); messages.Children.Add(saveHint); footer.Children.Add(messages);
         save = WpfThemeResources.Button("保存设置", null, host.NativeSaveDesktopSettings, primary: true);
         save.MinHeight = 36; save.MinWidth = 112; save.VerticalAlignment = W.VerticalAlignment.Center;
-        W.Automation.AutomationProperties.SetAutomationId(save, "SaveDesktopSettings"); WC.Grid.SetColumn(save, 1); footer.Children.Add(save);
+        W.Automation.AutomationProperties.SetAutomationId(save, "SaveDesktopSettings");
+        discard=WpfThemeResources.Button("放弃修改",null,()=>{host.NativeDiscardDesktopSettings();Refresh();});
+        W.Automation.AutomationProperties.SetAutomationId(discard,"RevertAppearance");
+        discard.Margin=new(0,0,8,0);
+        var actions=new WC.StackPanel{Orientation=WC.Orientation.Horizontal,VerticalAlignment=W.VerticalAlignment.Center};actions.Children.Add(discard);actions.Children.Add(save);
+        WC.Grid.SetColumn(actions,1);footer.Children.Add(actions);
         WC.Grid.SetColumn(footer, 1); WC.Grid.SetRow(footer, 1); Children.Add(footer);
         WC.Grid.SetColumn(profileFooter, 1); WC.Grid.SetRow(profileFooter, 1); Children.Add(profileFooter);
+        save.ToolTip = "Ctrl+S";
+        W.Automation.AutomationProperties.SetAcceleratorKey(save, "Ctrl+S");
+        CommandBindings.Add(new WI.CommandBinding(WI.ApplicationCommands.Save, (_, e) =>
+        {
+            if (CurrentSaveButton() is not { IsEnabled: true, IsVisible: true } button) return;
+            var previous = WI.Keyboard.FocusedElement as W.UIElement;
+            button.Focus();
+            button.RaiseEvent(new W.RoutedEventArgs(WC.Primitives.ButtonBase.ClickEvent, button));
+            if (button.IsKeyboardFocused && previous is { IsEnabled: true, IsVisible: true }) previous.Focus();
+            e.Handled = true;
+        }, (_, e) =>
+        {
+            e.CanExecute = CurrentSaveButton() is { IsEnabled: true, IsVisible: true };
+            e.Handled = true;
+        }));
         host.NativeSettingsStatusChanged += RefreshFooter;
         host.ProfileEditor.ProfileNameFocusRequested += ShowConnection;
     }
@@ -82,7 +103,7 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
             }
             if (!pages.TryGetValue(index, out var page))
             {
-                var body = new WC.StackPanel { MaxWidth = 1004, Margin = new(24, 20, 24, 24), HorizontalAlignment = W.HorizontalAlignment.Stretch };
+                var body = new WC.StackPanel { MaxWidth = 1280, Margin = new(24, 20, 24, 24), HorizontalAlignment = W.HorizontalAlignment.Stretch };
                 if (index == 3) BuildProfilePage(body);
                 else if (index == 10)
                 {
@@ -163,6 +184,13 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
             _ => "语言、风格和提示单独保存，切换 API 方案不会改变这些内容。"
         });
     }
+    private WC.Button? CurrentSaveButton()
+    {
+        if (footer.IsVisible) return save;
+        if (!profileFooter.IsVisible) return null;
+        return profileSection == 1 ? profileEditor?.SaveButton : contentEditor?.SaveButton;
+    }
+
     private void RefreshFooter()
     {
         int category = host.WpfSettingsCategory;
@@ -172,12 +200,15 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
         // advertise an unrelated global save button.
         footer.Visibility = category is 0 or 1 or 2 or 4 or 5 or 6 ? W.Visibility.Visible : W.Visibility.Collapsed;
         status.Text = UiLanguage.Text(host.NativeSettingsStatus); save.IsEnabled = host.NativeSettingsReady;
+        discard.IsEnabled=host.NativeSettingsReady && host.NativeDesktopHasChanges;
+        WpfThemeResources.SetButton(discard,"放弃修改",null);
         saveHint.Text = WpfSettingsLayout.Text("保存待保存的通用、外观和截图选项；API 方案与翻译内容分别保存。");
         WpfThemeResources.SetButton(save, "保存设置", null, primary: true);
     }
     private void AlignFooter(WC.ScrollViewer scroll)
     {
         if (!ReferenceEquals(content.Content, scroll) || scroll.ViewportWidth <= 0) return;
+        if(nativePages.TryGetValue(0,out var appearance))appearance.AppearanceEditor?.PinPreview(scroll);
         footer.Margin = new(24, 10, 24 + Math.Max(0, scroll.ActualWidth - scroll.ViewportWidth), 10);
         profileFooter.Margin = new(24, 10, footer.Margin.Right, 0);
     }

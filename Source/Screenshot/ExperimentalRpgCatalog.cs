@@ -20,7 +20,7 @@ internal static class ExperimentalRpgCatalog
     }
     internal sealed record FileResult(string File,string Status,int Texts,string Detail);
     internal sealed record Result(string Engine,Entry[] Entries,FileResult[] Files,bool Complete,string Boundary)
-    { internal RpgTextCatalogResult? SourceCatalog {get;init;} }
+    { internal RpgTextCatalogResult? SourceCatalog {get;init;} internal string? GamePath {get;init;} }
     internal static CatalogTextOrigin Origin(Entry e,string fallback)
         =>new(e.Text,e.File,e.Location,e.ContentHash,e.Kind.Length>0?e.Kind:fallback,e.Encoding,
             Language:e.Language,SchemaFile:e.SchemaFile,SchemaHash:e.SchemaHash,Context:e.Context);

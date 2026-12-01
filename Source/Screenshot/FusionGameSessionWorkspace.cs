@@ -18,12 +18,12 @@ public sealed partial class MainForm
     private Button? _sessionRetryTranslation;
     private Button? _sessionScreenTranslation;
     private readonly Label _sessionScreenTranslationState=WpfWorkspace.Enabled ? null! : WorkspaceLabel("");
-    private Button? _sessionEnableTranslation, _sessionLaunchArrow, _sessionReturnGame;
+    private Button? _sessionEnableTranslation, _sessionReturnGame;
     private readonly Dictionary<string, GameWorkspaceSession> _gameRootOperations = new(StringComparer.OrdinalIgnoreCase);
     private TableLayoutPanel? _sessionContent;
     private Control? _sessionHero,_sessionFilesRow,_sessionPathField,_sessionStatusRow,_sessionFileDetails;
     private readonly Label _sessionCompactTitle=WpfWorkspace.Enabled ? null! : WorkspaceLabel("");
-    private GameActionButton? _sessionCompactReturn,_sessionCompactMore,_sessionRestart,_sessionCompactRestart,_sessionExit,_sessionCompactExit,_sessionCompactLaunch,_sessionCompactLaunchArrow;
+    private GameActionButton? _sessionCompactReturn,_sessionCompactMore,_sessionRestart,_sessionCompactRestart,_sessionExit,_sessionCompactExit,_sessionCompactLaunch;
     private GameActionButton? _sessionRename,_sessionCompactRename,_sessionCoverEdit,_sessionFolderOpen;
 
     private void BuildGameSessionWorkspace(Panel page)
@@ -49,11 +49,10 @@ public sealed partial class MainForm
         _sessionCompactReturn.LogicalHeight=28;_sessionCompactReturn.RefreshMetrics();_sessionCompactReturn.Visible=false;
         _sessionCompactTitle.AutoEllipsis=true;_sessionCompactTitle.AutoSize=false;_sessionCompactTitle.Height=28;
         _sessionCompactLaunch=IconButton("启动游戏","play",async(_,_)=>await StartLibraryGameAsync(),true,120);_sessionCompactLaunch.LogicalHeight=28;_sessionCompactLaunch.RefreshMetrics();_sessionCompactLaunch.Visible=false;
-        _sessionCompactLaunchArrow=IconButton("","down",(_,_)=>ShowGameLaunchMenu(_sessionCompactLaunchArrow!),true,32);_sessionCompactLaunchArrow.LogicalHeight=28;_sessionCompactLaunchArrow.RefreshMetrics();_sessionCompactLaunchArrow.Visible=false;
         _sessionCompactRestart=IconButton("重启游戏","refresh",async(_,_)=>await RestartSelectedGameAsync(),false,98);_sessionCompactRestart.LogicalHeight=28;_sessionCompactRestart.RefreshMetrics();_sessionCompactRestart.Visible=false;
         _sessionCompactExit=IconButton("退出游戏","close",async(_,_)=>{if(_selectedGame is {} game)await RequestGameExitAsync(game);},false,98);_sessionCompactExit.LogicalHeight=28;_sessionCompactExit.RefreshMetrics();_sessionCompactExit.Visible=false;
         _sessionCompactRename=IconButton("编辑名称","edit",async(_,_)=>await EditLibraryNoteAsync(),false,90);_sessionCompactRename.LogicalHeight=28;_sessionCompactRename.RefreshMetrics();_sessionCompactRename.Visible=false;
-        var compactActions=WorkspaceRow(_sessionCompactLaunch,_sessionCompactLaunchArrow,_sessionCompactReturn,_sessionCompactRestart,_sessionCompactExit,compactMore);compactActions.Name="SessionCompactActions";compactActions.Dock=DockStyle.None;compactActions.WrapContents=false;compactActions.Margin=Padding.Empty;
+        var compactActions=WorkspaceRow(_sessionCompactLaunch,_sessionCompactReturn,_sessionCompactRestart,_sessionCompactExit,compactMore);compactActions.Name="SessionCompactActions";compactActions.Dock=DockStyle.None;compactActions.WrapContents=false;compactActions.Margin=Padding.Empty;
         var backRow=WorkspaceRow(back,_sessionCompactTitle,_sessionCompactRename,compactActions);backRow.Name="SessionCompactHeader";backRow.Margin=Padding.Empty;_sessionCompactTitle.Visible=false;
         backRow.SizeChanged+=(_,_)=>{int width=Math.Clamp(backRow.ClientSize.Width-500*DeviceDpi/96,120*DeviceDpi/96,360*DeviceDpi/96);if(_sessionCompactTitle.Width!=width)_sessionCompactTitle.Width=width;};WorkspaceAdd(content,backRow);
         var hero=new WorkspaceSurface{Height=166,Padding=new(1),Margin=new(0,8,0,12)};hero.Controls.Add(_libraryCover);WorkspaceAdd(content,hero,SizeType.Absolute,166);
@@ -84,14 +83,12 @@ public sealed partial class MainForm
         status.RowStyles.Add(new(SizeType.Percent,100));
         status.Controls.Add(WorkspaceRow(_sessionStatus,_gameBadge),0,0);
         _plainLaunchButton=IconButton("启动游戏","play",async(_,_)=>await StartLibraryGameAsync(),true,120);
-        _sessionLaunchArrow=IconButton("","down",(_,_)=>ShowGameLaunchMenu(_sessionLaunchArrow!),true,32);
-        ((GameActionButton)_sessionLaunchArrow).LogicalHeight=36;((GameActionButton)_sessionLaunchArrow).RefreshMetrics();
         _sessionReturnGame=IconButton("返回游戏","play",async(_,_)=>await ReturnToSelectedGameAsync(),true,120);
         _sessionRestart=IconButton("重启游戏","refresh",async(_,_)=>await RestartSelectedGameAsync(),false,108);
         _sessionExit=IconButton("退出游戏","close",async(_,_)=>{if(_selectedGame is {} game)await RequestGameExitAsync(game);},false,108);
         var more=IconButton("···","",(_,_)=>{},false,36);more.AccessibleName="游戏操作";
         more.Click+=(_,_)=>ShowSessionMenu(more);
-        var launchRow=CompactRow(_plainLaunchButton,_sessionLaunchArrow,_sessionReturnGame,_sessionRestart,_sessionExit,more);launchRow.Name="SessionLaunchRow";
+        var launchRow=CompactRow(_plainLaunchButton,_sessionReturnGame,_sessionRestart,_sessionExit,more);launchRow.Name="SessionLaunchRow";
         status.Controls.Add(launchRow,1,0);_sessionStatusRow=status;WorkspaceAdd(content,status,SizeType.Absolute,44);
         _sessionTranslationChoice=IconButton("游戏翻译","translate",(_,_)=>SelectGameSessionSection(1),false,115);
         _sessionModificationChoice=IconButton("游戏修改","tool",(_,_)=>SelectGameSessionSection(2),false,115);
@@ -110,11 +107,11 @@ public sealed partial class MainForm
         _sessionEnableTranslation=IconButton("开启翻译","translate",(_,_)=>RequestGameSessionTranslation(),true,130);
         _launchGameButton=IconButton("翻译并启动","play",async(_,_)=>await RunGameActionAsync("launch"),true,130);
         _sessionRetryTranslation=IconButton("重试失败项","refresh",(_,_)=>RetrySessionTranslationFailures(),false,120);_sessionRetryTranslation.Visible=false;
-        _installGameButton=IconButton("应用翻译配置","refresh",async(_,_)=>await RunGameActionAsync("install"),false,128);
-        _sessionPrepareText=IconButton("读取文本与准备译文","translate",(_,_)=>{if(_selectedGame is {} game)OpenTextPreparation(game);},false,168);_sessionPrepareText.Visible=false;
+        _installGameButton=IconButton("安装翻译组件","refresh",async(_,_)=>await RunGameActionAsync("install"),false,128);
+        _sessionPrepareText=IconButton("离线预译","translate",(_,_)=>{if(_selectedGame is {} game)OpenTextPreparation(game);},false,168);_sessionPrepareText.Visible=false;
         WorkspaceAdd(left,WorkspaceRow(_sessionEnableTranslation,_launchGameButton,_sessionRetryTranslation,_installGameButton,_sessionPrepareText));WorkspaceAdd(left,_sessionTranslationState);
         var manage=IconButton("译文与术语","edit",(_,_)=>OpenTranslationManager(),false,120);
-        var diagnostics=IconButton("翻译状态","",(_,_)=>ShowTranslationDiagnostics(),false,108);
+        var diagnostics=IconButton("翻译诊断","list",(_,_)=>ShowTranslationDiagnostics(),false,108);
         diagnostics.Name="TranslationDiagnostics";
         WorkspaceAdd(left,WorkspaceRow(manage,diagnostics));
         var leftSurface=new WorkspaceSurface{Dock=DockStyle.Fill,AutoSize=true,Padding=new(1),Margin=new(0,0,8,0)};leftSurface.Controls.Add(left);translation.Controls.Add(leftSurface,0,0);
@@ -175,6 +172,7 @@ public sealed partial class MainForm
     {
         try
         {
+            OfflineTranslationCapabilities.Inspect(game).RequireReadable();
             var profile=_fusion?.GameSettings(UiSettings,game.ExePath)??EmbeddedSettings;
             if(WpfWorkspace.Enabled)new NativeExperimentalCatalog(game,UiSettings,profile,async(text,settings,token)=>(await _translationService.TranslatePlainAsync(text,settings,token)).Text).Show(this);
             else new ExperimentalCatalogForm(game,UiSettings,profile,async(text,settings,token)=>(await _translationService.TranslatePlainAsync(text,settings,token)).Text).Show(this);
@@ -191,14 +189,14 @@ public sealed partial class MainForm
         _libraryContextMenu.AddAction("查看最近诊断报告","",(_,_)=>ShowGameDiagnosticReport(),_selectedGame is not null);
         _libraryContextMenu.AddAction("打开诊断报告目录","folder",(_,_)=>OpenGameDiagnosticsFolder(),_selectedGame is not null);
         if(_selectedGame is {} selected&&CatalogTranslationPreparation.Supports(selected))
-            _libraryContextMenu.AddAction("读取文本与准备译文","translate",(_,_)=>OpenTextPreparation(selected));
+            _libraryContextMenu.AddAction("离线预译","translate",(_,_)=>OpenTextPreparation(selected));
         if(nativeAnchor is not null)WpfNativeMenus.Show(_libraryContextMenu,nativeAnchor:nativeAnchor);else if(anchor is not null)_libraryContextMenu.Show(anchor,new Point(0,anchor.Height));
     }
     private async Task StartLibraryGameAsync()
     {
         if(_selectedGame is not { } game||_gameDetecting||_gameActionRunning)return;
         if(SameGame(_desktopGameState?.Game.ExePath,game.ExePath)&&_desktopGameState!.Process==FusionGameProcessState.Running){await ReturnToSelectedGameAsync();return;}
-        await RunGameActionAsync(GameCapabilities.DefaultTranslationLaunch(game,_fusion?.State.DefaultGameLaunchWithTranslation==true)?"launch":"plain");
+        await RunGameActionAsync("plain");
     }
 
     private void OpenGameSession(GameInfo game,bool withTranslation=false,bool observed=false)
@@ -211,7 +209,7 @@ public sealed partial class MainForm
         _libraryHomePending=false;
         if(!WpfWorkspace.Enabled)WorkspacePages.Show(_gameSessionPage!.Parent!,_gameSessionPage);
         if(_libraryNavigation is NativeLibraryNavigation navigation)navigation.SelectGame(game.ExePath);
-        _libraryGrid.SelectPath(game.ExePath);_recentShelf.SelectPath(game.ExePath);
+        _libraryGrid.SelectPath(game.ExePath);if(_recentShelf is NativeGameLibraryGrid shelf)shelf.ClearSelection();
         _wpfDetails=true;_wpfWindow?.RefreshWorkspace();
         if(LibraryGameAvailability.Missing(game)&&WpfWorkspace.Enabled)session.Section=0;
         else if(withTranslation)session.Section=1;
@@ -221,6 +219,7 @@ public sealed partial class MainForm
     private static bool SameGame(string? a,string? b)=>a is not null&&b is not null&&StringComparer.OrdinalIgnoreCase.Equals(a,b);
     private void ShowLibraryHome()
     {
+        if (_wpfDetails) WpfFluencyRecorder.Navigate(new(FluencyPage.Library), FluencyAction.ReturnToLibrary);
         _libraryNavigationEpoch++;
         _libraryHomePending=false;_wpfDetails=false;_wpfWindow?.RefreshWorkspace();
         if(WpfWorkspace.Enabled){RecordPageLocation();return;}
@@ -232,7 +231,7 @@ public sealed partial class MainForm
     private void SelectGameSessionSection(int section)
     {
         if(_selectedGame is not { } game)return;
-        _gameSessions.Get(game).Section=section==2?2:section==0&&WpfWorkspace.Enabled?0:1;RecordPageLocation();
+        _gameSessions.Get(game).Section=WpfWorkspace.Enabled&&section is >=0 and <=4?section:section==2?2:1;RecordPageLocation();
         RenderGameSessionState();
         if(WpfWorkspace.Enabled){if(section==2)_=EnterGameModificationPageAsync(game);return;}
         if(section==2&&SelectedDataSession() is {Enabled:true,Connection.Connected:true})_=RefreshGameDataAsync();
@@ -252,7 +251,7 @@ public sealed partial class MainForm
         {
             // Validate this game's profile before asking it to exit. The captured
             // game remains the target even if the user browses to another one.
-            _fusion!.RequireGameReady(game.ExePath);
+            TranslationPlayback(game);
             if(AppDialog.Show(this,GameTranslationActivation.RestartTitle,GameTranslationActivation.RestartConfirmation,AppDialogKind.Confirmation)!=DialogResult.Yes)return;
             if(IsDisposed||Disposing||session.Busy||session.LaunchPending)return;
             await RestartGameAsync(game,enableTranslation:true);
@@ -295,14 +294,12 @@ public sealed partial class MainForm
         bool ready=GameTranslationReady(game);
         RenderScreenTranslationState(game,running,stopped,busy,ready);
         if(_gameSessionPage.Visible&&game is not null)_sessionGamePath=game.ExePath;
-        bool defaultTranslation=GameCapabilities.DefaultTranslationLaunch(game,_fusion?.State.DefaultGameLaunchWithTranslation==true);
-        _plainLaunchButton.Text=defaultTranslation?"翻译并启动":"启动游戏";
-        _plainLaunchButton.Visible=!running; _plainLaunchButton.Enabled=game is not null&&stopped&&!busy&&(!defaultTranslation||ready);
-        _sessionLaunchArrow!.Visible=!running; _sessionLaunchArrow.Enabled=stopped&&!busy;
+        _plainLaunchButton.Text="普通启动";
+        _plainLaunchButton.Visible=!running; _plainLaunchButton.Enabled=game is not null&&stopped&&!busy;
         bool restarting=IsGameRestartPending(game);
         _sessionReturnGame!.Visible=running; _sessionReturnGame.Enabled=!busy||restarting;
         _sessionRestart!.Visible=running||restarting;_sessionRestart.Enabled=restarting||running&&!busy;_sessionRestart.Text=restarting?"取消重启":"重启游戏";
-        _sessionExit!.Visible=running;_sessionExit.Enabled=running&&!busy;
+        _sessionExit!.Visible=running||session?.TranslationRuntimePending==true;_sessionExit.Enabled=_sessionExit.Visible;
         foreach(var button in new[]{_sessionRename,_sessionCoverEdit,_sessionFolderOpen})if(button is not null)button.Enabled=game is not null&&!busy;
         _librarySelectionLabel.Text=game is null?"双击游戏进入详细主页":game.Name+(GameChineseNameText.Length>0?" · "+GameChineseNameText:"");
         _sessionStatus.Text=_gameDetecting?"正在识别游戏…":busy?"正在处理此游戏…":session?.LaunchPending==true?"正在等待游戏启动…":running?"游戏运行中":stopped?"游戏未运行":"正在核对游戏状态…";
@@ -323,11 +320,10 @@ public sealed partial class MainForm
             if(modifying&&_sessionFileDetails!.Visible)_sessionFileDetails.Visible=false;
             _sessionCompactTitle.MinimumSize=new(0,28*DeviceDpi/96);_sessionCompactTitle.Visible=modifying;_sessionCompactTitle.Text=game?.Name??"";
             _sessionCompactLaunch!.Visible=modifying&&!running;_sessionCompactLaunch.Enabled=_plainLaunchButton.Enabled;_sessionCompactLaunch.Text=_plainLaunchButton.Text;
-            _sessionCompactLaunchArrow!.Visible=modifying&&!running;_sessionCompactLaunchArrow.Enabled=_sessionLaunchArrow.Enabled;
             _sessionCompactReturn!.Visible=modifying&&running;
             _sessionCompactReturn.Enabled=!busy||restarting;
             _sessionCompactRestart!.Visible=modifying&&(running||restarting);_sessionCompactRestart.Enabled=restarting||running&&!busy;_sessionCompactRestart.Text=restarting?"取消重启":"重启游戏";
-            _sessionCompactExit!.Visible=modifying&&running;_sessionCompactExit.Enabled=running&&!busy;
+            _sessionCompactExit!.Visible=modifying&&running;_sessionCompactExit.Enabled=_sessionExit.Enabled;
             _sessionCompactRename!.Visible=modifying;_sessionCompactRename.Enabled=game is not null&&!busy;
             _sessionCompactMore!.Visible=modifying;
         }
@@ -359,11 +355,12 @@ public sealed partial class MainForm
         }
         }
         _launchGameButton!.Visible=!running; _launchGameButton.Enabled=stopped&&supported&&ready&&!busy;
-        bool canPrepare=game is not null&&CatalogTranslationPreparation.Supports(game);
-        if(_sessionPrepareText is not null){_sessionPrepareText.Visible=canPrepare;_sessionPrepareText.Enabled=!busy;}
-        if(canPrepare&&!supported&&game is not null){_launchGameButton.Visible=false;_sessionEnableTranslation!.Visible=false;_sessionTranslationState!.Text=game.Engine+" · 可读取文本并准备译文；游戏内显示尚未接入。";}
+        var offlineCapability=game is null?null:OfflineTranslationCapabilities.Inspect(game);
+        bool canPrepare=offlineCapability?.CanRead==true;
+        if(_sessionPrepareText is not null){_sessionPrepareText.Visible=canPrepare;_sessionPrepareText.Enabled=canPrepare&&!busy;}
+        if(canPrepare&&!supported&&game is not null){_launchGameButton.Visible=false;_sessionEnableTranslation!.Visible=false;_sessionTranslationState!.Text=offlineCapability!.OfflineUse;}
         _restoreGameButton!.Enabled=(rpg||current&&state?.HasRecord==true)&&stopped&&!busy;
-        _installGameButton!.Enabled=supported&&ready&&stopped&&!busy;
+        _installGameButton!.Enabled=supported&&stopped&&!busy;
         _installGameButton.Visible=supported&&stopped;
         _sessionRetryTranslation!.Visible=rpg&&SelectedDataSession()?.Translation?.Enabled==true&&SelectedDataSession()?.Translation?.FailedCount>0;
         if(rpg||renpy||embedded)
@@ -375,7 +372,7 @@ public sealed partial class MainForm
             var activation=GameTranslationActivation.Resolve(connected,reconnect,ready,busy,restarting,data?.Translation,session?.TranslationRuntimePending==true);
             _sessionEnableTranslation.Enabled=activation.Enabled;
             _sessionEnableTranslation.Text=activation.Text;
-            _sessionTranslationState.Text=restorePending?data!.Translation!.Status:connected?(data!.Translation?.Status??"游戏已连接，翻译关闭。可在游玩时开启，无需重启。"):
+            _sessionTranslationState.Text=restorePending?data!.Translation!.Status:connected?(data!.Translation?.Status??TranslationFrameCommands.OffStatus(data.Connection)):
                 running?(restarting?activation.Hint:(!string.IsNullOrEmpty(session?.TranslationBlockedReason)?"本次翻译未接入："+session.TranslationBlockedReason+"\n":"")+(busy?"正在连接游戏…":activation.Hint)):
                 translationPresentation.PendingVerification?"已识别到适配方式。点击“翻译并启动”，连接后会自动开启翻译；首次使用请进入菜单或对话查看效果。":
                 "点击“翻译并启动”可连接游戏并开启翻译；普通启动后，也可在连接成功时手动开启。";
@@ -392,6 +389,17 @@ public sealed partial class MainForm
             _sessionRetryTranslation.Enabled=!busy&&data?.Translation?.RestorePending!=true;
             _restoreGameButton!.Enabled=stopped&&!busy&&(embedded?state?.HasRecord==true:!renpy||RenpyGameAdapter.HasRecord(game!.ExePath));
         }
+        if(game is not null&&OfflineTranslationCapabilities.TracksMainResource(game.Engine)&&offlineCapability is not null)
+            _sessionTranslationState.Text=offlineCapability.CanRead?_sessionTranslationState.Text+"\n"+offlineCapability.Summary:offlineCapability.Reason;
+        if(game is not null && offlineCapability is not null)
+            _sessionTranslationState.Text+="\n"+GameCapabilities.TranslationSummary(game,supported,offlineCapability,_fusion?.State.TranslationContent?.TargetLanguage??UiSettings.TargetLanguage);
+        if(state?.Action==GameComponentSafety.RetryLabel)_sessionTranslationState.Text=UiLanguage.Text(GameComponentSafety.BlockedHint)+"\n"+_sessionTranslationState.Text;
+        if(game is not null && TranslationQuota.IsPaused)
+        {
+            _sessionTranslationState.Text=UiLanguage.Text(TranslationQuota.Message)+"\n"+_sessionTranslationState.Text;
+            _sessionRetryTranslation.Visible=true;_sessionRetryTranslation.Enabled=true;
+        }
+        _sessionRetryTranslation.Text=UiLanguage.Text(TranslationQuota.IsPaused?"继续":"重试失败项");
         _sessionActionFeedback.Text=session?.Feedback??""; _sessionActionFeedback.Visible=_sessionActionFeedback.Text.Length>0;
         if(_sessionScanKey is not null)_sessionScanKey.Text=rpg||renpy||embedded?
             translationPresentation.CanToggle?"使用本页翻译开关":translationPresentation.Blocked?"当前无法开关翻译":translationPresentation.OrdinaryLaunch?"翻译开启后可用":"接入后可用":

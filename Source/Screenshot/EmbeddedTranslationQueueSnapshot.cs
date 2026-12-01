@@ -22,7 +22,7 @@ internal sealed record EmbeddedTranslationQueueSnapshot(
     int? ActiveRenderedBindings=null,int? ActiveCachedWaitingBindings=null,string[]? FailureCodes=null,string RuntimeNote="",
     int CatalogDiscoveredTexts=0,int CatalogDeferredTexts=0,bool CatalogLocaleUnconfirmed=false,
     int TerminologyPendingNames=0,bool TerminologyPreparing=false,
-    int? FontDeferredComponents=null,string FontWarning="");
+    int? FontDeferredComponents=null,string FontWarning="",SourceDiagnosticSnapshot? SourceDiagnostics=null,int ResourcePreparationPending=0,decimal? EstimatedPreparationUsd=null,TranslationCoverage? Coverage=null,int BlueprintWaitingForWidget=0,int BlueprintWithoutTranslation=0,string CurrentGameLocale="",bool ConfiguredSourceExcluded=false);
 
 internal static class EmbeddedWritebackReceipt
 {

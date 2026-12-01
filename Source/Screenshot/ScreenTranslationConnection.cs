@@ -200,6 +200,12 @@ internal sealed class ScreenTranslationConnection : IGameDataConnection
                                 }
                             }
                         }
+                        catch(OperationCanceledException)when(!token.IsCancellationRequested&&operation.IsCancellationRequested)
+                        {
+                            System.Threading.Volatile.Write(ref frame,null);
+                            System.Threading.Volatile.Write(ref status,IsForeground(target)&&bounds==BoundsOf(target)
+                                ?"屏幕识别超时，将自动重试。":"屏幕翻译已等待；回到该游戏窗口后自动继续。");
+                        }
                         finally{operation.Cancel();await watch;}
                     }
                 }

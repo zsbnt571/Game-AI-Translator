@@ -10,6 +10,8 @@ internal interface IGameDormantRuntimeOperations
     IEmbeddedTranslationConnection Connect(GameInfo game);
     Task<Process> LaunchAsync(IEmbeddedTranslationConnection connection,CancellationToken cancellation);
     Task AcceptAsync(GameInfo game,IEmbeddedTranslationConnection connection,Process process,CancellationToken cancellation,Action<string> progress);
+    Task AcceptObservedAsync(GameInfo game,IEmbeddedTranslationConnection connection,Process process,CancellationToken cancellation,Action<string> progress,GameComponentObservation observation)
+        =>AcceptAsync(game,connection,process,cancellation,progress);
 }
 
 internal sealed class DesktopGameDormantRuntimeOperations : IGameDormantRuntimeOperations
@@ -27,6 +29,8 @@ internal sealed class DesktopGameDormantRuntimeOperations : IGameDormantRuntimeO
             ?new RpgGameDataConnection(game.ExePath):EmbeddedGameAdapters.Connect(game);
     public Task<Process> LaunchAsync(IEmbeddedTranslationConnection connection,CancellationToken cancellation)
         =>connection.LaunchAsync(translationAtStartup:false,cancellation);
+    public Task AcceptObservedAsync(GameInfo game,IEmbeddedTranslationConnection connection,Process process,CancellationToken cancellation,Action<string> progress,GameComponentObservation observation)
+        =>EmbeddedLaunchWait.AcceptAsync(connection,process,cancellation,progress,observeLaunchedProcessExit:game.AdapterId!="renpy",observation:observation);
     public Task AcceptAsync(GameInfo game,IEmbeddedTranslationConnection connection,Process process,CancellationToken cancellation,Action<string> progress)
         =>EmbeddedLaunchWait.AcceptAsync(connection,process,cancellation,progress,observeLaunchedProcessExit:game.AdapterId!="renpy");
 }
@@ -43,7 +47,9 @@ public sealed partial class MainForm
         var operations=_gameLaunchOperations;var runtime=_gameDormantRuntimeOperations;
         var sessions=game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz"?_dataSessions
             :game.AdapterId=="renpy"?_scriptTranslationSessions:_embeddedTranslationSessions;
+        GameComponentSafety.Cleanup? ticket=null;bool launched=false;
         GameDataSession? data=null;IEmbeddedTranslationConnection? connection=null;
+        long startedAt=System.Diagnostics.Stopwatch.GetTimestamp();
         session.Busy=true;session.TranslationRuntimePending=true;session.TranslationBlockedReason="";
         _gameRootOperations[root]=session;_gameQueryEpoch++;RenderGameSessionState();
         try
@@ -57,7 +63,7 @@ public sealed partial class MainForm
             foreach(var existing in new[]{_dataSessions,_scriptTranslationSessions,_embeddedTranslationSessions})
                 if(existing.Remove(game.ExePath,out var previous)){ResetNovelSpeed(previous.Connection);previous.Dispose();}
             session.Feedback="正在准备游戏连接，翻译保持关闭。";RenderGameSessionState();
-            await Task.Run(()=>runtime.Install(game));
+            ticket=await PrepareGameComponent(game,"plain",()=>runtime.Install(game));if(ticket is null)return;
             connection=runtime.Connect(game);
             // Do not read a translation profile, prime a cache, enumerate text,
             // or create a translation worker during ordinary startup.
@@ -65,20 +71,22 @@ public sealed partial class MainForm
             sessions[game.ExePath]=data;
             if(await Task.Run(()=>operations.ProcessState(game))!=FusionGameProcessState.Stopped)
                 throw new IOException("游戏状态已改变，未重复启动。");
+            var observation=new GameComponentObservation(ticket);
             using var process=await runtime.LaunchAsync(connection,_desktopLifetime.Token);
-            session.Launched(GameLaunchMode.Ordinary,null);
+            launched=true;GameComponentSafety.Arm(ticket,process);
+            session.Launched(GameLaunchMode.Ordinary,null,startedAt:startedAt);
             connection.Launched(process.Id);
             session.Feedback=GameTranslationActivation.ConnectingHint;RenderGameSessionState();
             await RecordGameStartedAsync(game,process.Id);
-            await runtime.AcceptAsync(game,connection,process,_desktopLifetime.Token,progress=>
-            {if(!IsDisposed&&!Disposing){session.Feedback=progress;RenderGameSessionState();}});
+            await runtime.AcceptObservedAsync(game,connection,process,_desktopLifetime.Token,progress=>
+            {if(!IsDisposed&&!Disposing){session.Feedback=progress;RenderGameSessionState();}},observation);
             if(!connection.Connected)throw new IOException("游戏连接尚未确认，翻译保持关闭。");
-            session.Feedback="游戏已连接，翻译关闭。可在游玩时开启，无需重启。";
-            var fontWarning=await GameFontLive.ReconcileIndependentAsync(game,connection);
-            if(fontWarning.Length>0)session.Feedback+=" · "+fontWarning;
+            ObserveConnectedComponent(ticket,observation);
+            session.Feedback=await GameFontLive.ReconcileIndependentAsync(game,connection);
         }
         catch(Exception ex)
         {
+            await RecoverGameComponent(ticket,ex,launched);
             if(ex is EmbeddedLaunchExitedException)session.LaunchExited();
             bool restorePending=data?.Translation?.RestorePending==true&&sessions.TryGetValue(game.ExePath,out var pending)&&ReferenceEquals(pending,data);
             if(!restorePending)

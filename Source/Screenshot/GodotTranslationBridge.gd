@@ -52,6 +52,9 @@ var chinese_font = null
 var custom_font = null
 var independent_font = false
 var current_locale = ""
+var active_pack_locale = ""
+var loaded_pack_count = 0
+var pack_check_at = 0
 var refreshing = false
 var scan_thread = Thread.new()
 var catalog_mutex = Mutex.new()
@@ -186,6 +189,7 @@ func _ready():
     process_priority = 2147483647
     last_request = _ticks()
     current_locale = TranslationServer.get_locale()
+    active_pack_locale = _loaded_locale(current_locale)
     enabled = OS.get_environment("FUSION_GODOT_TRANSLATION") == "1"
     if enabled:
         _load_startup(_json(_read(session + "/startup.json", 33554432)))
@@ -209,7 +213,125 @@ func _ensure_collection():
     _project_catalog_resources()
     scan_thread.start(self, "_scan_worker")
 
+# Keep editor tools out of the static catalogue, including exported scene aliases.
+# Actual visible nodes are collected independently and never go through this filter.
+var editor_roots = {}
+var editor_scripts = {}
+var resource_alias = {}
+var resource_edges = {}
+var runtime_roots = {}
+var runtime_paths = {}
+var editor_dependencies = {}
+
+func _logical(path):
+    if path.ends_with(".remap") or path.ends_with(".import"):
+        return path.get_basename()
+    if path.ends_with(".gdc"):
+        return path.get_basename() + ".gd"
+    return path
+
+func _addon(path):
+    if not path.begins_with("res://addons/"):
+        return ""
+    var end = path.find("/", 13)
+    return path.substr(0, end + 1) if end > 13 else ""
+
+func _project_roots():
+    if ProjectSettings.has_setting("editor_plugins/enabled"):
+        var declared = ProjectSettings.get_setting("editor_plugins/enabled")
+        if declared != null:
+            for plugin in declared:
+                var root = _addon(str(plugin))
+                if root != "":
+                    editor_roots[root] = true
+    for setting in ProjectSettings.get_property_list():
+        var key = str(setting.name)
+        if key.begins_with("autoload/") or key == "application/run/main_scene":
+            var value = str(ProjectSettings.get_setting(key)).trim_prefix("*")
+            if value.begins_with("res://"):
+                runtime_roots[_logical(value)] = true
+
+func _edge(owner, raw):
+    var path = str(raw).split("::")[-1]
+    if not path.begins_with("res://"):
+        if path.find(":") >= 0 or path.get_extension() == "" or path.begins_with("/"):
+            return
+        path = owner.get_base_dir().plus_file(path)
+    if not _catalog_path_valid(path):
+        return
+    if not resource_edges.has(owner):
+        resource_edges[owner] = {}
+    resource_edges[owner][_logical(path)] = true
+
+func _tool_header(source):
+    for line in source.split("\n"):
+        var header = line.strip_edges()
+        if header == "@tool" or header == "tool":
+            return true
+        if header.begins_with("func ") or header.begins_with("var "):
+            break
+    return false
+
+func _mark_tool_script(source, path):
+    if _tool_header(source):
+        editor_scripts[_logical(path)] = true
+
+func _script_usage(tokens, path):
+    var owner = _logical(path)
+    for at in range(tokens.size()):
+        var token = tokens[at]
+        if token.kind == "string" and str(token.value).get_extension().to_lower() in ["tscn","scn","gd","gdc","tres","res","po","json","cfg"]:
+            _edge(owner, token.value)
+        if at < 20 and token.kind != "string" and str(token.value) in ["EditorPlugin","EditorInspectorPlugin","EditorImportPlugin","EditorNode3DGizmoPlugin","EditorSpatialGizmoPlugin"]:
+            editor_scripts[owner] = true
+            var root = _addon(owner)
+            if root != "":
+                editor_roots[root] = true
+
+func _resource_usage(logical, actual):
+    if logical == actual and logical.begins_with("res://.godot/"):
+        return
+    logical = _logical(logical)
+    resource_alias[actual] = logical
+    if logical.ends_with("/plugin.cfg") and _addon(logical) != "":
+        var manifest = ConfigFile.new()
+        if manifest.parse(_read(actual, 65536)) == OK and manifest.has_section_key("plugin","script"):
+            editor_roots[_addon(logical)] = true
+    if logical.get_extension() in ["tscn","scn","tres","res"] and _file_size(actual) <= 8388608 and ResourceLoader.exists(logical):
+        for dep in ResourceLoader.get_dependencies(logical):
+            _edge(logical, dep)
+
+func _visit_resources(seeds, visited):
+    var pending = seeds.duplicate()
+    while pending.size() > 0:
+        var path = pending.pop_back()
+        if visited.has(path):
+            continue
+        visited[path] = true
+        for dep in resource_edges.get(path, {}):
+            if not visited.has(dep):
+                pending.append(dep)
+
+func _resolve_runtime_paths():
+    editor_dependencies.clear()
+    runtime_paths.clear()
+    var editor = editor_scripts.keys()
+    for owner in resource_edges:
+        if editor_roots.has(_addon(owner)):
+            editor.append(owner)
+    _visit_resources(editor, editor_dependencies)
+    var runtime = runtime_roots.keys()
+    for owner in resource_edges:
+        if not editor_dependencies.has(owner) and not editor_roots.has(_addon(owner)):
+            runtime.append(owner)
+    _visit_resources(runtime, runtime_paths)
+
+func _editor_resource(path):
+    var logical = resource_alias.get(path, _logical(path))
+    return editor_scripts.has(logical) or ((editor_dependencies.has(logical) or editor_roots.has(_addon(logical))) and not runtime_paths.has(logical))
+
 func _project_catalog_resources():
+    _project_roots()
     for setting in ProjectSettings.get_property_list():
         var key = str(setting.name)
         # POT entries are source files, not translation binaries. Resolve their
@@ -369,7 +491,7 @@ func _catalog_page(cursor):
         var base_field = row.kind in ["scene", "scene_binary", "resource_text", "script_display", "json"] and row.locale == "" and _path_language(row.path) == ""
         if row.kind == "config_text":
             base_field = row.locale == "" or (source_language in ["Auto", "Mixed"] and _locale_language(row.locale) == config_active_locale and config_active_locale != "")
-        if (base_field or row.get("resolvedBy", "") == "TranslationServer") and not active_sources.has(row.source):
+        if ((base_field and loaded_pack_count == 0) or row.get("resolvedBy", "") == "TranslationServer") and not active_sources.has(row.source):
             active_sources.append(row.source)
     result["activeSourceTexts"] = active_sources
     # Explicit-resource preparation is distinct from actual display provenance.
@@ -479,12 +601,46 @@ func _catalog_identity(value, path, locale):
         language = _path_language(path)
     return language if language != "" else _text_language(value)
 
+
+# The requested locale can fall back to a loaded pack. Never infer a pack
+# merely because a resource exists on disk. Ambiguous variants need a visible match.
+func _loaded_locale(request):
+    if not TranslationServer.has_method("get_loaded_locales"):
+        return ""
+    var loaded = TranslationServer.call("get_loaded_locales")
+    loaded_pack_count = loaded.size()
+    var fallback = ProjectSettings.get_setting("internationalization/locale/fallback") if ProjectSettings.has_setting("internationalization/locale/fallback") else ""
+    if str(fallback) == "" and ProjectSettings.has_setting("locale/fallback"):
+        fallback = ProjectSettings.get_setting("locale/fallback")
+    for candidate in [request, fallback]:
+        if str(candidate) == "":
+            continue
+        var best = ""
+        var score = 0
+        for raw in loaded:
+            var locale = str(raw)
+            var rank = 0
+            if TranslationServer.has_method("compare_locales"):
+                rank = int(TranslationServer.call("compare_locales", str(candidate), locale))
+            elif str(candidate).replace("-", "_").to_lower() == locale.replace("-", "_").to_lower():
+                rank = 10
+            elif _locale_language(str(candidate)) != "" and _locale_language(str(candidate)) == _locale_language(locale):
+                rank = 1
+            if rank > score:
+                score = rank
+                best = locale
+            elif rank == score and rank > 0 and locale != best:
+                best = ""
+        if score > 0:
+            return best
+    return ""
+
 func _choose_catalog_language(mode):
     if mode in ["Auto", "Mixed"] and config_active_locale != "":
         return config_active_locale
     # An actual active translation resource outranks a fallback or allow-list.
     # The operating-system locale alone is not proof of a game resource.
-    var active = _locale_language(current_locale)
+    var active = _locale_language(active_pack_locale)
     if active != "":
         for row in catalog_metadata:
             if row.kind != "config_text" and (_locale_language(row.locale) == active or _path_language(row.path) == active):
@@ -524,6 +680,11 @@ func _choose_catalog_language(mode):
     return "zh" if selected == "han" else selected
 
 func _build_language_catalog(mode, revision):
+    _resolve_runtime_paths()
+    var translated_keys = {}
+    for entry in catalog_metadata:
+        if entry.kind == "gettext" and _locale_language(entry.get("resourceLocale","")) == _locale_language(active_pack_locale) and entry.key != entry.source:
+            translated_keys[str(entry.path) + "\u001f" + str(entry.key)] = true
     # The scanner is the only writer. Publish one stable filtered page space
     # after discovery; never send earlier-language pages that cannot be recalled.
     var selected = _choose_catalog_language(mode)
@@ -532,6 +693,11 @@ func _build_language_catalog(mode, revision):
     var seen = {}
     var excluded = 0
     for row in catalog_metadata:
+        if row.kind == "gettext_source" and translated_keys.has(str(row.path) + "\u001f" + str(row.source)):
+            excluded += 1
+            continue
+        if _editor_resource(row.path):
+            continue
         var matches = selected == "*" or row.language == selected or (row.language == "han" and selected in ["zh", "ja"])
         if mode in ["Auto", "Mixed"] and row.locale == "" and _path_language(row.path) == "":
             # A genuine foreign line inside shared source is not a backup pack.
@@ -572,6 +738,16 @@ func _bytes(value):
 func _utf8(value):
     return value.to_utf8()
 
+var program_text_pattern = null
+
+func _program_text(value):
+    if typeof(value) != TYPE_STRING:
+        return false
+    if not program_text_pattern:
+        program_text_pattern = RegEx.new()
+        program_text_pattern.compile("(?m)^\\s*(?:shader_type\\s+\\w+\\s*;|(?:float|int|bool|[biu]?vec[234]|mat[234])\\s+\\w+\\s*=\\s*(?:texture(?:Lod|Grad)?|smoothstep|normalize|mix|clamp|[biu]?vec[234]|mat[234])\\s*\\([^\\n;]*;|(?:uniform|varying)\\s+\\w+\\s+\\w+[^;\\n]*;|(?:void|vec[234]|float[234]?)\\s+(?:vertex|fragment|light|main)\\s*\\([^)\\n]*\\)\\s*\\{)|^\\s*(?:(?:async\\s+)?(?:def|func|function)\\s+[A-Za-z_]\\w*\\s*\\([^\\n)]*\\)\\s*(?:->[^:\\n]+)?\\s*[:{]|(?:public|private|internal|static)\\s+(?:static\\s+)?(?:void|bool|string|int)\\s+\\w+\\s*\\([^\\n)]*\\)\\s*\\{)")
+    return program_text_pattern.search(value) != null
+
 func _valid(value):
     return typeof(value) == TYPE_STRING and value.strip_edges() != "" and value.length() <= 6000 and not value.is_valid_float() and not value.begins_with("res://") and not value.begins_with("user://")
 
@@ -585,11 +761,13 @@ func _warning(value):
 func _catalog_add(value, path, key, locale, kind):
     if typeof(value) != TYPE_STRING:
         return
+    if _program_text(value):
+        return
     if value.length() > 6000:
         catalog_skipped += 1
         return
     var language = _text_language(value) if kind == "gettext_source" else _catalog_identity(value, path, locale)
-    var identity = language + "\u001f" + value
+    var identity = language + "\u001f" + value + "\u001f" + path
     if not _valid(value) or catalog_seen.has(identity):
         return
     if catalog.size() >= 100000:
@@ -609,7 +787,7 @@ func _catalog_path_valid(path):
             return false
     return true
 
-func _catalog_resource_path(path):
+func _catalog_resource_path(path, configured):
     # Plain file reads never execute Resource loaders or attached scripts.
     # Exported custom resources are reachable through these bounded sidecars.
     var visited = {}
@@ -641,15 +819,22 @@ func _catalog_resource_path(path):
             _warning("文本资源导入映射无法解析：" + sidecar)
             return ""
         var remap = ConfigFile.new()
-        if remap.parse(sidecar_bytes.get_string_from_utf8()) != OK or not remap.has_section_key("remap", "path") or typeof(remap.get_value("remap", "path", "")) != TYPE_STRING:
+        if remap.parse(sidecar_bytes.get_string_from_utf8()) != OK:
             _warning("文本资源导入映射无法解析：" + sidecar)
             return ""
-        path = remap.get_value("remap", "path", "")
+        # Importers for multiple outputs and textures need not declare one path.
+        var mapped = remap.get_value("remap", "path", "")
+        if typeof(mapped) != TYPE_STRING or mapped == "":
+            if configured:
+                _warning("配置的文本资源没有单一导入路径：" + sidecar)
+            return ""
+        path = mapped
     _warning("文本资源导入映射超过层数上限。")
     return ""
 
 func _queue_resource(path, configured = false):
-    path = _catalog_resource_path(path)
+    var logical = path
+    path = _catalog_resource_path(path, configured)
     if path == "":
         return
     if not path.get_extension().to_lower() in ["translation", "po", "tscn", "scn", "tres", "res", "json", "gd", "ini", "cfg"]:
@@ -662,6 +847,7 @@ func _queue_resource(path, configured = false):
         for model_extension in [".glb-", ".gltf-", ".fbx-", ".blend-", ".dae-", ".obj-"]:
             if path.get_file().to_lower().find(model_extension) >= 0:
                 return
+    _resource_usage(logical, path)
     if paths_seen.has(path) or paths_seen.size() >= 50000:
         return
     paths_seen[path] = true
@@ -911,6 +1097,7 @@ func _extract_text(path):
     elif path.get_extension().to_lower() == "tres":
         _text_resource(source, path)
     elif path.get_extension().to_lower() == "gd":
+        _mark_tool_script(source, path)
         _script_catalog(_script_text_tokens(source), path)
     else:
         var expression = RegEx.new()
@@ -1019,6 +1206,8 @@ func _script_metadata_literal(tokens, at, start):
     return false
 
 func _script_catalog(tokens, path):
+    if tokens != null:
+        _script_usage(tokens, path)
     var definitions = {}
     var sinks = []
     var scope = ""
@@ -1555,20 +1744,12 @@ func _font_style_changed(entry):
 # Owned display controls prevent translated text from changing game-owned
 # minimum sizes. Only the viewport and actual clipping ancestors limit it.
 func _text_bounds(node):
-    if not node.is_inside_tree() or node.get_viewport() == null:
-        return Rect2()
-    var bounds = Rect2(Vector2.ZERO, node.rect_size)
-    var inverse = node.get_global_transform_with_canvas().affine_inverse()
-    bounds = bounds.clip(inverse.xform(node.get_viewport().get_visible_rect()))
-    var parent = node.get_parent()
-    for ignored in range(12):
-        if parent == null or parent is Viewport:
-            break
-        # Nonclipping Controls can deliberately have text outside their rect.
-        if parent is Control and parent.rect_clip_content:
-            bounds = bounds.clip((inverse * parent.get_global_transform_with_canvas()).xform(Rect2(Vector2.ZERO, parent.rect_size)))
-        parent = parent.get_parent()
-    return bounds
+    # Clipping belongs to the renderer. Scrolling must not reshape the child.
+    return Rect2(Vector2.ZERO, node.rect_size) if node.is_inside_tree() else Rect2()
+
+func _rich_scrolls(node):
+    var bar = node.get_v_scroll()
+    return node.scroll_active and bar.visible and bar.max_value > bar.page + 1.0
 
 func _label_release(node, entry):
     if not entry.has("label_display"):
@@ -1598,6 +1779,7 @@ func _label_present(node, entry, text):
     if display == null:
         display = RichTextLabel.new() if rich else Label.new()
         display.name = "FusionTranslatedText" if rich else "FusionTranslatedLabel"
+        display.set_message_translation(false)
         display.set_meta("fusion_rich_display", true)
         display.mouse_filter = Control.MOUSE_FILTER_IGNORE
         display.focus_mode = Control.FOCUS_NONE
@@ -1632,7 +1814,7 @@ func _label_present(node, entry, text):
     for name in ["default_color", "font_shadow_color"] if rich else ["font_color", "font_color_shadow"]:
         style.append(node.get_color(name))
     style.append(node.get_constant("line_separation" if rich else "line_spacing"))
-    var key = [text, bounds, style, node.bbcode_enabled if rich else node.autowrap, node.scroll_active if rich else node.align, 0 if rich else node.valign]
+    var key = [text, bounds, style, node.bbcode_enabled if rich else node.autowrap, _rich_scrolls(node) if rich else node.align, 0 if rich else node.valign]
     if key != entry.label_layout_key:
         display.theme = node.theme
         entry.label_fonts.fonts.clear()
@@ -1644,7 +1826,7 @@ func _label_present(node, entry, text):
             display.add_constant_override(name, node.get_constant(name))
         if rich:
             display.bbcode_enabled = node.bbcode_enabled
-            display.scroll_active = node.scroll_active
+            display.scroll_active = _rich_scrolls(node)
             display.bbcode_text = text if node.bbcode_enabled else ""
             if not node.bbcode_enabled:
                 display.text = text
@@ -1702,6 +1884,25 @@ func _label_fit(node, display, bounds, cjk):
         display.autowrap = node.autowrap or bounds.size.y >= original_height * 1.8 or (long_line and bounds.size.y >= minimum_height * 1.8)
     display.rect_position = bounds.position
     display.rect_size = bounds.size
+    if rich and base_sizes.has("normal_font"):
+        var base = base_sizes.normal_font
+        var low = 1
+        var high = base
+        var candidate = base
+        var best = 1
+        while low <= high:
+            for name in base_sizes:
+                display.get_font(name).size = max(1, int(round(base_sizes[name] * float(candidate) / base)))
+            if display.scroll_active or display.get_content_height() <= bounds.size.y:
+                best = candidate
+                low = candidate + 1
+            else:
+                high = candidate - 1
+            candidate = int((low + high) / 2.0)
+        for name in base_sizes:
+            display.get_font(name).size = max(1, int(round(base_sizes[name] * float(best) / base)))
+        display.rect_size = bounds.size
+        return
     # Shape in the real Godot control, including CJK fallback and hard lines.
     for ignored in range(8):
         var width = float(display.get_content_height()) if rich else 0.0
@@ -1712,14 +1913,14 @@ func _label_fit(node, display, bounds, cjk):
             if display.autowrap:
                 width = min(width, bounds.size.x)
         var ratio = min(1.0, max(1.0, bounds.size.x) / max(1.0, width)) if not rich else 1.0
-        if not rich or not node.scroll_active:
+        if not rich or not display.scroll_active:
             ratio = min(ratio, max(1.0, bounds.size.y) / max(1.0, height))
         if ratio >= 0.99:
             break
         var changed = false
         for name in base_sizes:
             var owned = display.get_font(name)
-            var minimum = min(base_sizes[name], max(10, int(floor(base_sizes[name] * 0.4))))
+            var minimum = 1 if rich else min(base_sizes[name], max(10, int(floor(base_sizes[name] * 0.4))))
             var size = max(minimum, int(floor(owned.size * ratio)))
             changed = changed or size != owned.size
             owned.size = size
@@ -1739,7 +1940,7 @@ func _label_fit(node, display, bounds, cjk):
             var changed = false
             for name in base_sizes:
                 var owned = display.get_font(name)
-                var minimum = min(base_sizes[name], max(10, int(floor(base_sizes[name] * 0.4))))
+                var minimum = 1 if rich else min(base_sizes[name], max(10, int(floor(base_sizes[name] * 0.4))))
                 if owned.size > minimum:
                     owned.size -= 1
                     changed = true
@@ -2249,7 +2450,7 @@ func _refresh(all = false):
             elif pending.size() < 4096 and not (character != null and not character.fallback and _ticks() <= character.deadline):
                 pending[localized] = true
         if (node is Label or node is RichTextLabel) and entry.property in ["text", "bbcode_text"]:
-            if result != entry.source or (independent_font and custom_font != null):
+            if result != entry.source or (enabled and result == entry.source and str(TranslationServer.translate(entry.source)) != result and _lookup(str(TranslationServer.translate(entry.source))) == result) or (independent_font and custom_font != null):
                 _label_present(node, entry, result)
             else:
                 _label_release(node, entry)
@@ -2297,6 +2498,7 @@ func _schedule_draw():
         call_deferred("_before_draw")
 
 func _before_draw():
+    _restore_before_frame()
     if enabled or (independent_font and custom_font != null):
         _refresh()
 
@@ -2435,6 +2637,12 @@ func _speed_command(q):
     return _speed_status()
 
 func _command(q):
+    if waiting_for_disable:
+        if q.get("op", "") == "translationDisable":
+            waiting_for_disable = false
+            return {"epoch": epoch, "enabled": false, "restored": true}
+        if q.get("op", "") in ["translationPrepare", "translationEnable", "translationApply"]:
+            return {"epoch": epoch, "enabled": false, "stale": true}
     if q.get("op", "") in ["speedEnable", "speedDisable", "gameSpeed"]:
         return _speed_command(q)
     match q.get("op", ""):
@@ -2509,7 +2717,7 @@ func _command(q):
                     break
                 texts.append(text)
                 pending.erase(text)
-            return _character_poll(q, {"epoch": epoch, "texts": texts, "ahead": [], "activeTextLanguage": selected_language if selected_language == _locale_language(current_locale) else "", "catalogRevision": language_revision, "catalogRebuilding": not scan_complete or built_language_revision != language_revision})
+            return _character_poll(q, {"epoch": epoch, "texts": texts, "ahead": [], "activeTextLanguage": active_pack_locale if selected_language == _locale_language(active_pack_locale) else "", "catalogRevision": language_revision, "catalogRebuilding": not scan_complete or built_language_revision != language_revision})
         "translationApply":
             var exact_prime = q.get("exactOnly", false) == true
             if exact_prime and (not preparing or q.get("prime", false) != true):
@@ -2587,9 +2795,37 @@ func _exit_tree():
         directory_reader.list_dir_end()
         directory_reader = null
 
+var last_restore_intent = ""
+var previous_process_at = -1
+var translation_idle_ms = 0
+var waiting_for_disable = false
+
+func _restore_before_frame():
+    if session == "" or not _exists(session + "/restore-intent.json"):
+        return
+    var intent = _json(_read(session + "/restore-intent.json", 2048))
+    if typeof(intent) != TYPE_DICTIONARY or intent.get("secret", "") != secret:
+        return
+    var token = intent.get("token", "")
+    if token == "" or token == last_restore_intent:
+        return
+    last_restore_intent = token
+    _command({"op": "translationDisable"})
+    waiting_for_disable = true
+
 func _process(delta):
+    var process_at = _ticks()
+    if previous_process_at >= 0:
+        translation_idle_ms += clamp(process_at - previous_process_at, 0, 1000)
+    previous_process_at = process_at
+    _restore_before_frame()
     var latest_locale = TranslationServer.get_locale()
-    if latest_locale != current_locale:
+    var effective = active_pack_locale
+    if latest_locale != current_locale or _ticks() >= pack_check_at:
+        effective = _loaded_locale(latest_locale)
+        pack_check_at = _ticks() + 1000
+    if latest_locale != current_locale or effective != active_pack_locale:
+        active_pack_locale = effective
         catalog_mutex.lock()
         current_locale = latest_locale
         language_revision += 1
@@ -2608,7 +2844,10 @@ func _process(delta):
         return
     bridge_poll_at = _ticks() + 25
     _flush_writes()
-    if _read(session + "/stop", 1024) == secret or ((enabled or speed_authorized) and _ticks() - last_request > 60000):
+    if speed_authorized and _ticks() - last_request > 60000:
+        _speed_restore()
+        speed_authorized = false
+    if _read(session + "/stop", 1024) == secret or (enabled and translation_idle_ms > 60000):
         _speed_restore()
         speed_authorized = false
         if _read(session + "/stop", 1024) == secret:
@@ -2625,6 +2864,7 @@ func _process(delta):
         return
     last_id = int(q.id)
     last_request = _ticks()
+    translation_idle_ms = 0
     var result = _command(q)
     if not q.get("op", "") in ["speedEnable", "speedDisable", "gameSpeed"]:
         _speed_observe()

@@ -3,10 +3,11 @@ namespace ScreenshotTranslationUiTester;
 // Retained content with an unobtrusive theme-colored scroll thumb, in both themes.
 internal sealed class WorkspaceScrollView : BufferedPage
 {
+    private WpfWheelMotion? wheel;
     private int offset,dragAnchor;
     private bool laying,dragging,nearEdge,scrollVisible;
     private readonly System.Windows.Forms.Timer scrollIdle=new(){Interval=900};
-    internal int ScrollOffset {get=>offset;set{offset=value;Reflow();}}
+    internal int ScrollOffset {get=>offset;set{wheel?.Stop();offset=value;Reflow();}}
     internal WorkspaceScrollView(){AutoScroll=false;TabStop=false;scrollIdle.Tick+=(_,_)=>{scrollIdle.Stop();if(!dragging&&!nearEdge){scrollVisible=false;InvalidateRail();}};}
     private void InvalidateRail()=>Invalidate(new Rectangle(Math.Max(0,Width-14*DeviceDpi/96),0,14*DeviceDpi/96,Height));
     private void RevealScroll(){scrollVisible=true;scrollIdle.Stop();scrollIdle.Start();InvalidateRail();}
@@ -48,9 +49,10 @@ internal sealed class WorkspaceScrollView : BufferedPage
     internal void ScrollWheel(int delta)
     {
         if(delta==0||Controls.Count==0)return;
-        int maximum=Math.Max(0,Controls[0].Height+Padding.Vertical-ClientSize.Height);
-        int next=Math.Clamp(offset-Math.Sign(delta)*Math.Max(1,Math.Abs(delta)/120)*60*DeviceDpi/96,0,maximum);
-        RevealScroll();if(next==offset)return;offset=next;Reflow();
+        int lines = SystemInformation.MouseWheelScrollLines;
+        double notch = lines < 0 ? ClientSize.Height : 20d * DeviceDpi / 96 * lines;
+        RevealScroll();
+        (wheel ??= new(() => offset, () => ScrollMaximum, value => { offset = (int)Math.Round(value); Reflow(); })).Wheel(delta, notch);
     }
     protected override void OnMouseWheel(MouseEventArgs e){if(e is HandledMouseEventArgs h)h.Handled=true;ScrollWheel(e.Delta);}
     protected override void WndProc(ref Message m)
@@ -68,7 +70,7 @@ internal sealed class WorkspaceScrollView : BufferedPage
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        base.OnMouseDown(e);if(e.Button!=MouseButtons.Left||e.X<Width-14*DeviceDpi/96||ScrollMaximum==0)return;
+        wheel?.Stop();base.OnMouseDown(e);if(e.Button!=MouseButtons.Left||e.X<Width-14*DeviceDpi/96||ScrollMaximum==0)return;
         RevealScroll();var thumb=ScrollThumb;
         if(e.Y>=thumb.Top&&e.Y<thumb.Bottom){dragging=true;dragAnchor=e.Y-thumb.Y;Capture=true;}
         else{offset=Math.Clamp(offset+(e.Y<thumb.Top?-Height:Height),0,ScrollMaximum);Reflow();}
@@ -83,5 +85,5 @@ internal sealed class WorkspaceScrollView : BufferedPage
         base.OnPaint(e);if(!scrollVisible||ScrollMaximum==0)return;
         using var shape=WorkspaceDrawing.Round(ScrollThumb,2*DeviceDpi/96);using var brush=new SolidBrush(UiTheme.Current.SecondaryText);e.Graphics.FillPath(brush,shape);
     }
-    protected override void Dispose(bool disposing){if(disposing)scrollIdle.Dispose();base.Dispose(disposing);}
+    protected override void Dispose(bool disposing){if(disposing){wheel?.Stop();scrollIdle.Dispose();}base.Dispose(disposing);}
 }

@@ -166,7 +166,7 @@ internal static class UnrealGameAdapter
             if((File.Exists(p)||Directory.Exists(p))&&(File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new IOException("游戏或组件路径包含链接，未写入。");
         return path;
     }
-    private static void Stopped(string exe)
+    internal static void Stopped(string exe)
     {
         var game=new GameInfo(exe,"Unreal","Unreal Engine","64 位","",SupportLevel.Candidate,null,"unreal");
         if(FusionAdapterInstaller.ProcessState(game)!=FusionGameProcessState.Stopped)throw new IOException("请先退出此游戏，再准备或恢复翻译组件。");
@@ -203,6 +203,12 @@ internal static class UnrealGameAdapter
         {
             if(entry.Length==0)continue;if(entry.Length>64*1024*1024)throw new IOException("组件大小无效。");
             using var data=new MemoryStream();using(var source=entry.Open())source.CopyTo(data);result.Add(entry.FullName.Replace('/','\\'),data.ToArray());
+        }
+        foreach(var (name,resource) in new[]{("main","Fusion.UnrealMain.lua"),("runtime","Fusion.UnrealRuntime.lua"),("option_labels","Fusion.UnrealOptionLabels.lua"),("widget_text","Fusion.UnrealWidgetText.lua")})
+        {
+            using var script=Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)??throw new IOException("缺少虚幻翻译脚本。");
+            using var bytes=new MemoryStream();script.CopyTo(bytes);
+            result[@"ue4ss\Mods\FusionTranslation\Scripts\"+name+".lua"]=bytes.ToArray();
         }
         UnrealBuildProfiles.Add(engine,result);return result;
     }
@@ -243,6 +249,7 @@ internal static class UnrealGameAdapter
     {
         if(!HasRecord(exe))return;Stopped(exe);var record=ReadLedger(exe);string root=Path.GetDirectoryName(record.Runtime)!;
         foreach(var p in record.Files)if(File.Exists(SafePath(root,p.Key))&&Hash(SafePath(root,p.Key))!=p.Value)throw new IOException("虚幻组件已被其他程序改变，未覆盖或删除。");
+        UnrealLegacyFontPack.Recover(Detect(exe)!);
         string archive=Path.Combine(Storage(exe),"restored-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(archive);
         foreach(var p in record.Files)
         {
@@ -263,39 +270,49 @@ internal static class UnrealGameAdapter
         File.Move(Record(exe),Path.Combine(archive,"install.json"));
     }
     private static readonly ConcurrentDictionary<string,SemaphoreSlim> catalogJobs=new(StringComparer.OrdinalIgnoreCase);
-    internal static void PrepareCatalog(string exe,UnrealEngine engine,CancellationToken token=default)
+    internal static string PrepareCatalog(string exe,UnrealEngine engine,CancellationToken token=default,bool fontFacesOnly=false)
     {
         var gate=catalogJobs.GetOrAdd(Path.GetFullPath(engine.Runtime),_=>new(1,1));gate.Wait(token);
-        try{PrepareCatalogCore(exe,engine,token);}finally{gate.Release();}
+        try{return PrepareCatalogCore(exe,engine,token,fontFacesOnly);}finally{gate.Release();}
     }
-    private static void PrepareCatalogCore(string exe,UnrealEngine engine,CancellationToken token)
+    internal static string[] CatalogPackages(UnrealEngine engine)
+    {
+        string directory=SafePath(engine.Project,"Content\\Paks");
+        return Directory.EnumerateFiles(directory).Where(p=>Path.GetExtension(p).ToLowerInvariant() is ".pak" or ".utoc" or ".ucas" or ".sig")
+            .Select(p=>SafePath(directory,Path.GetFileName(p))).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private static string PrepareCatalogCore(string exe,UnrealEngine engine,CancellationToken token,bool fontFacesOnly)
     {
         token.ThrowIfCancellationRequested();
-        SafePath(engine.Project,"Content\\Paks");
-        var paks=Directory.GetFiles(engine.Paks).Where(p=>new[]{".pak",".utoc",".ucas"}.Contains(Path.GetExtension(p),StringComparer.OrdinalIgnoreCase)).OrderBy(p=>p,StringComparer.OrdinalIgnoreCase);
+        var paks=CatalogPackages(engine);
         var runtimeInfo=new FileInfo(engine.Runtime);
-        string fingerprint="139.1|"+engine.Version+"|"+runtimeInfo.Length+":"+runtimeInfo.LastWriteTimeUtc.Ticks+"|"+string.Join("|",paks.Select(p=>{var f=new FileInfo(p);return f.Name+":"+f.Length+":"+f.LastWriteTimeUtc.Ticks;}));
-        string catalog=Path.Combine(Storage(exe),"catalog.json"),stamp=catalog+".stamp";
-        if(File.Exists(catalog)&&File.Exists(stamp)&&File.ReadAllText(stamp)==fingerprint)
+        string fingerprint="200.1|"+engine.Version+"|"+runtimeInfo.Length+":"+runtimeInfo.LastWriteTimeUtc.Ticks+"|"+string.Join("|",paks.Select(p=>{var f=new FileInfo(p);return f.Name+":"+f.Length+":"+f.LastWriteTimeUtc.Ticks;}));
+        string full=Path.Combine(Storage(exe),"catalog.json");
+        string catalog=fontFacesOnly?Path.Combine(Storage(exe),"font-faces.json"):full;
+        string stamp=catalog+".stamp";
+        bool Current(string path)
         {
+            if(!File.Exists(path)||!File.Exists(path+".stamp")||File.ReadAllText(path+".stamp")!=fingerprint)return false;
             try
             {
-                if(new FileInfo(catalog).Length<=32*1024*1024)
-                {
-                    using var cached=JsonDocument.Parse(File.ReadAllText(catalog));
-                    var root=cached.RootElement;
-                    if(root.ValueKind==JsonValueKind.Object&&root.TryGetProperty("protocol",out var protocol)&&protocol.TryGetInt32(out int pv)&&pv==76
-                        &&root.TryGetProperty("entries",out var entries)&&entries.ValueKind==JsonValueKind.Array)return;
-                }
+                if(new FileInfo(path).Length>32*1024*1024)return false;
+                using var cached=JsonDocument.Parse(File.ReadAllBytes(path));
+                return Valid(cached.RootElement);
             }
-            catch(Exception ex) when(ex is IOException or JsonException) { }
+            catch(Exception ex) when(ex is IOException or JsonException) { return false; }
         }
+        bool Valid(JsonElement value) => value.ValueKind==JsonValueKind.Object &&
+            value.TryGetProperty("protocol",out var protocol) && protocol.TryGetInt32(out int pv) && pv==76 &&
+            value.TryGetProperty(fontFacesOnly?"stockFontFaces":"entries",out var rows) && rows.ValueKind==JsonValueKind.Array;
+        if(fontFacesOnly && Current(full))return full;
+        if(Current(catalog))return catalog;
         Directory.CreateDirectory(Storage(exe));string temporary=catalog+"."+Guid.NewGuid().ToString("N")+".tmp";
         string worker=Path.Combine(AppContext.BaseDirectory,"tools","unreal-catalog","FusionUnrealCatalog.exe");
         if(!File.Exists(worker))throw new IOException("缺少虚幻文本提取工具。");
         var info=new ProcessStartInfo(worker){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
         info.ArgumentList.Add(engine.Paks);info.ArgumentList.Add($"GAME_UE{engine.Major}_{engine.Minor}");info.ArgumentList.Add(temporary);
-        info.ArgumentList.Add(engine.Runtime);
+        info.ArgumentList.Add(fontFacesOnly?"--font-faces":engine.Runtime);
         using var process=Process.Start(info)??throw new IOException("无法启动文本提取工具。");var stdout=process.StandardOutput.ReadToEndAsync();var stderr=process.StandardError.ReadToEndAsync();
         try
         {
@@ -306,7 +323,7 @@ internal static class UnrealGameAdapter
             if(process.ExitCode!=0||!File.Exists(temporary))throw new IOException("虚幻资源提取失败："+SafeDiagnosticOutput.Summary(stderr.GetAwaiter().GetResult()));
             if(new FileInfo(temporary).Length>32*1024*1024)throw new IOException("虚幻文本目录超过限制。");
             using var doc=JsonDocument.Parse(File.ReadAllText(temporary));var data=doc.RootElement;
-            if(data.GetProperty("protocol").GetInt32()!=76||data.GetProperty("entries").ValueKind!=JsonValueKind.Array)
+            if(!Valid(data))
                 throw new IOException("虚幻文本目录格式不匹配，未安装翻译组件。");
             // An empty static catalogue is not proof that a running game has no
             // readable text. The bridge separately checks identity-preserving
@@ -317,5 +334,6 @@ internal static class UnrealGameAdapter
             try{File.WriteAllText(stampTemp,fingerprint);File.Move(stampTemp,stamp,true);}finally{if(File.Exists(stampTemp))File.Delete(stampTemp);}
         }
         finally{if(!process.HasExited){process.Kill(true);process.WaitForExit(5000);}if(File.Exists(temporary))File.Delete(temporary);}
+        return catalog;
     }
 }

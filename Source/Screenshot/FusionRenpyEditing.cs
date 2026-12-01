@@ -108,11 +108,13 @@ public sealed partial class MainForm
         try{await Task.Delay(350,_desktopLifetime.Token);if(!IsDisposed&&round==_renpyNamesQueue)RequestRenpyNamesCore(true);}
         catch(OperationCanceledException){}
     }
-    private async Task WriteRenpyBatchAsync(bool value)
+    private static bool RegisteredRenpyGalleryRow(JsonElement row) => row.TryGetProperty("registeredGallery",out var flag) && flag.ValueKind==JsonValueKind.True;
+    private async Task WriteRenpyBatchAsync(bool value,bool gallery=false)
     {
         if(_renpyDataBusy||SelectedScriptTranslationSession()?.Enabled!=true||_selectedGame is not {} game||SelectedScriptTranslationSession()?.Connection is not {Connected:true} connection||!ReferenceEquals(connection,_renpyDataSnapshotConnection))return;
-        var rows=SelectedRenpyRows().Where(r=>r.GetProperty("kind").GetString()=="bool"&&r.GetProperty("value").ValueKind!=(value?JsonValueKind.True:JsonValueKind.False)).ToArray();
-        if(rows.Length==0){RenpyHint="请选择需要更改的开关项。数值项不会被批量开启或关闭。";return;}
+        var candidates=gallery?_renpyDataRows.Where(RegisteredRenpyGalleryRow):SelectedRenpyRows();
+        var rows=candidates.Where(r=>r.GetProperty("kind").GetString()=="bool"&&r.GetProperty("value").ValueKind!=(value?JsonValueKind.True:JsonValueKind.False)).ToArray();
+        if(rows.Length==0){RenpyHint=gallery?"没有待开启的画廊记录。":"请选择需要更改的开关项。数值项不会被批量开启或关闭。";return;}
         var changes=new JsonArray();foreach(var row in rows)changes.Add(new JsonObject{["entry"]=row.GetProperty("id").GetString(),["value"]=value});
         _renpyDataBusy=true;RenderRenpyModificationState();
         try

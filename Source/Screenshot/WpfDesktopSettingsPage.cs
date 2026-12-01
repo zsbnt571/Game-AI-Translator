@@ -16,6 +16,7 @@ internal sealed partial class WpfDesktopSettingsPage : IDisposable
     private readonly List<Action> detach = [];
     private WC.StackPanel section = null!;
     private readonly string pageSaveHint;
+    internal WpfAppearanceEditor168? AppearanceEditor {get;private set;}
     internal WC.StackPanel Content { get; } = new();
     internal static bool Supports(int page) => page is 0 or 1 or 2 or 4 or 5 or 6 or 7 or 8 or 9;
 
@@ -163,10 +164,10 @@ internal sealed partial class WpfDesktopSettingsPage : IDisposable
     private void Appearance()
     {
         Section("主题与图标", "立即保存"); var themes = new List<WC.Button>();
-        foreach (var mode in new[] { ApplicationThemeMode.Day, ApplicationThemeMode.Night })
+        foreach (var mode in new[] { ApplicationThemeMode.Day, ApplicationThemeMode.Night, ApplicationThemeMode.Custom })
         {
-            var button = Button(mode == ApplicationThemeMode.Day ? "日间" : "夜间", () => host.NativeSetTheme(mode)); button.MinWidth = 96; themes.Add(button);
-            void Update() { bool selected = Get<ApplicationThemeMode>(nameof(ApiSettings.ThemeMode)) == mode; button.BorderBrush = WpfDrawing.Brush(selected ? UiTheme.Current.Accent : UiTheme.Current.Border); button.Foreground = WpfDrawing.Brush(selected ? UiTheme.Current.Accent : UiTheme.Current.Text); }
+            var button = Button(mode == ApplicationThemeMode.Day ? "日间" : mode == ApplicationThemeMode.Night ? "夜间" : "自定义", () => host.NativeSetTheme(mode)); button.MinWidth = 96; Identify(button,"ThemeMode"+(int)mode); themes.Add(button);
+            void Update() { bool selected = AppearanceThemeProfiles.ActiveMode(host.NativeDraftSnapshot()) == mode; button.BorderBrush = WpfDrawing.Brush(selected ? UiTheme.Current.Accent : UiTheme.Current.Border); button.Foreground = WpfDrawing.Brush(selected ? UiTheme.Current.Accent : UiTheme.Current.Text); }
             Watch(nameof(ApiSettings.ThemeMode), Update); refresh.Add(Update);
         }
         Row("主题", Flow(themes.ToArray()));
@@ -186,17 +187,19 @@ internal sealed partial class WpfDesktopSettingsPage : IDisposable
         fontSlot.Children.Add(fonts); fontSlot.Children.Add(defaultFont);
         Watch(nameof(ApiSettings.UiFontMode), () => { bool custom = Get<UiFontMode>(nameof(ApiSettings.UiFontMode)) == UiFontMode.Custom; fonts.Visibility = custom ? W.Visibility.Visible : W.Visibility.Collapsed; defaultFont.Visibility = custom ? W.Visibility.Collapsed : W.Visibility.Visible; });
         var fontSize = Number(nameof(ApiSettings.UiFontSize), 7, 24, .5m, 1); fontSize.VerticalAlignment = W.VerticalAlignment.Center;
-        Row("字体 / 字号", Flow(fontSlot, fontSize));
-        Section("游戏库外观", "立即保存"); Row("封面样式", Choice("LibraryCoverStyle", () => host.NativeLibraryPreferences.Portrait, x => host.NativeSaveLibraryPreferences(host.NativeLibraryPreferences with { Portrait = (bool)x }), () => [new(true, UiLanguage.Text("海报封面")), new(false, UiLanguage.Text("横向封面"))]));
-        Row("封面大小", Choice("LibraryCoverSize", () => LibraryCoverSizes.IndexFor(host.NativeLibraryPreferences.CoverWidth), x => host.NativeSaveLibraryPreferences(host.NativeLibraryPreferences with { CoverWidth = LibraryCoverSizes.Widths[(int)x] }), () => LibraryCoverSizes.Labels.Select((x, i) => new ChoiceItem(i, UiLanguage.Text(x))).ToArray()));
-        Row("", Text("封面视图按窗口宽度自动排满每行；列表缩略图、行高和首页最近使用也跟随大小设置，选择后立即保存。"));
-        Section("自定义主题", "预览后保存");
-        var advanced = new WC.StackPanel { Visibility = W.Visibility.Collapsed };
-        advanced.Children.Add(Choice(nameof(ApiSettings.ThemeMode), ["日间", "夜间", "自定义"]));
-        var colors = new[] { ("主背景", nameof(ApiSettings.CustomThemeMainBackground)), ("次级背景", nameof(ApiSettings.CustomThemeSecondaryBackground)), ("正文", nameof(ApiSettings.CustomThemeText)), ("次级文字", nameof(ApiSettings.CustomThemeSecondaryText)), ("强调色", nameof(ApiSettings.CustomThemeAccent)), ("边框", nameof(ApiSettings.CustomThemeBorder)) };
-        advanced.Children.Add(Flow(colors.Select(pair => Button(pair.Item1, () => host.NativeChooseThemeColor(pair.Item2))).ToArray()));
-        Row("", Button("自定义主题", () => advanced.Visibility = advanced.Visibility == W.Visibility.Visible ? W.Visibility.Collapsed : W.Visibility.Visible)); Row("", advanced);
-        Row("", Button("恢复默认外观", () => { host.NativeResetLibraryAppearance(); Refresh(); }));
+        var resetFont=Button("恢复默认字体",()=>{var d=new ApiSettings();state.Set(nameof(ApiSettings.UiFontMode),d.UiFontMode);state.Set(nameof(ApiSettings.UiFontFamily),d.UiFontFamily);state.Set(nameof(ApiSettings.UiFontSize),d.UiFontSize);});
+        Identify(resetFont,"ResetUiFont");Row("字体 / 字号", Flow(fontSlot, fontSize,resetFont));
+        Section("游戏详情布局","立即保存");
+        Row("详情页封面",Choice("DetailCoverSize",()=>host.NativeLibraryPreferences.LargeDetailCover,
+            value=>host.NativeSaveLibraryPreferences(host.NativeLibraryPreferences with {LargeDetailCover=(bool)value}),
+            ()=>[new(false,UiLanguage.Text("紧凑封面")),new(true,UiLanguage.Text("经典大封面"))]));
+        Row("翻译设置与译文管理",Choice("DetailTranslationLayout",()=>host.NativeLibraryPreferences.StackDetailTranslationCards,
+            value=>host.NativeSaveLibraryPreferences(host.NativeLibraryPreferences with {StackDetailTranslationCards=(bool)value}),
+            ()=>[new(false,UiLanguage.Text("按窗口宽度排列")),new(true,UiLanguage.Text("始终上下排列"))]));
+        var appearance=AppearanceEditor=new WpfAppearanceEditor168(host);Content.Children.Add(appearance);refresh.Add(appearance.Refresh);detach.Add(appearance.Dispose);
+        Section("恢复默认外观", "立即保存");
+        Row("",Text("重置主题、界面字体、图标及游戏库外观；游戏、翻译设置和聊天记录保留。"));
+        var resetAppearance=Button("恢复默认外观",host.NativeResetLibraryAppearance);Identify(resetAppearance,"ResetAllAppearance");Row("",resetAppearance);
     }
     private void General()
     {
@@ -206,43 +209,50 @@ internal sealed partial class WpfDesktopSettingsPage : IDisposable
             ()=>UiLanguage.Options.Select(x=>new ChoiceItem(x.Value,x.ToString())).ToArray());
         Watch(nameof(ApiSettings.InterfaceLanguage),()=>language.SelectedValue=Get<ApplicationLanguage>(nameof(ApiSettings.InterfaceLanguage)));
         Row("界面语言",language);Row("",Text(UiLanguage.SelectionHelp));
-        Section("游戏启动方式", "立即保存"); Row("", CheckAction("默认翻译并启动游戏", () => host.NativeDefaultLaunch, value => host.NativeDefaultLaunch = value));
+        Row("", Check("平滑滚动", nameof(ApiSettings.SmoothScrolling)));
+        Section("保持原文");
+        var brandList=new WC.TextBox {Text=GameBrandNames.List(),AcceptsReturn=true,TextWrapping=W.TextWrapping.Wrap,MaxLength=8000};
+        Row("平台、品牌名",brandList);
+        Row("",Button("保存",()=>GameBrandNames.SetList(brandList.Text)));
+        Section("实时翻译");
+        var reconnect=new WC.TextBox {Width=90,HorizontalAlignment=W.HorizontalAlignment.Left,Text=host.NativeReconnectSeconds.ToString()};
+        Identify(reconnect,"TranslationReconnectSeconds");
+        void SaveReconnect(){if(int.TryParse(reconnect.Text,out var v)&&v is >=1 and <=120&&v!=host.NativeReconnectSeconds)host.NativeSetReconnectSeconds(v);reconnect.Text=host.NativeReconnectSeconds.ToString();}
+        reconnect.LostKeyboardFocus+=(_,_)=>SaveReconnect();reconnect.PreviewKeyDown+=(_,e)=>{if(e.Key==WI.Key.Enter){SaveReconnect();e.Handled=true;}};
+        Row("断线重试间隔（秒）",reconnect);
+        var resume=Button("继续",()=>TranslationQuota.Resume());Identify(resume,"TranslationQuotaResume");
+        void QuotaState(){resume.Visibility=TranslationQuota.IsPaused?W.Visibility.Visible:W.Visibility.Collapsed;}
+        refresh.Add(QuotaState);QuotaState();Row("",resume);
         Section("关闭主窗口时"); Row("关闭主窗口时", Choice(nameof(ApiSettings.CloseMainWindowBehavior), ["退出程序", "最小化到托盘"])); Row("", Text("启动方式立即保存。切换游戏时，已经运行的游戏会继续运行。"));
     }
     private void Shortcuts()
     {
-        Section("截图翻译", "立即保存");
-        foreach (var (label, action) in new[] { ("开始截图", InputActionId.StartCapture), ("取消当前截图", InputActionId.CancelCapture), ("显示 / 隐藏截图结果", InputActionId.ToggleResults), ("预览放大", InputActionId.PreviewZoomIn), ("预览缩小", InputActionId.PreviewZoomOut), ("预览恢复适应", InputActionId.PreviewResetFit) })
+        WC.Button Compact(string text,Action run){var b=Button(text,run);b.MinHeight=30;b.Padding=new(9,4,9,4);b.Margin=new(0,0,8,2);return b;}
+        void BindingRow(string label,string id,Func<string> read,Action<Func<Rectangle>> begin,Action? clear,Action reset)
         {
-            if (action == InputActionId.PreviewZoomIn) Section("预览操作", "立即保存");
-            var display = new WC.TextBlock { MinWidth = 145, MinHeight = 36, VerticalAlignment = W.VerticalAlignment.Center, TextWrapping = W.TextWrapping.Wrap };
-            display.SetResourceReference(WC.TextBlock.ForegroundProperty, "Fusion.Text"); Identify(display, "Binding_" + action);
-            var frame = new WC.Border { Child = display, Padding = new(10, 6, 10, 0), BorderThickness = new(1), CornerRadius = new(6), Margin = new(0, 0, 12, 4) };
-            frame.SetResourceReference(WC.Border.BorderBrushProperty, "Fusion.Border");
-            Rectangle Bounds() { var origin = frame.PointToScreen(new(0, 0)); var end = frame.PointToScreen(new(frame.ActualWidth, frame.ActualHeight)); return Rectangle.FromLTRB((int)origin.X, (int)origin.Y, (int)end.X, (int)end.Y); }
-            void Update() => display.Text = UiLanguage.Text(host.NativeBindingText(action));
-            host.NativeShortcutsChanged += Update; detach.Add(() => host.NativeShortcutsChanged -= Update); refresh.Add(Update);
-            var edit = Button("修改", () => host.NativeBeginBinding(action, Bounds)); Identify(edit, "EditBinding_" + action);
-            var clear = Button("清除", () => host.NativeSetBinding(action, new())); Identify(clear, "ClearBinding_" + action);
-            var reset = Button("恢复默认", () => host.NativeSetBinding(action, host.NativeDefaultBinding(action))); Identify(reset, "ResetBinding_" + action);
-            var menu = new WC.ContextMenu();
-            foreach(var entry in new (string Text,Action Run)[]{("修改",()=>host.NativeBeginBinding(action,Bounds)),("清除",()=>host.NativeSetBinding(action,new())),("恢复默认",()=>host.NativeSetBinding(action,host.NativeDefaultBinding(action)))})
-            {var item=new WC.MenuItem{Header=UiLanguage.Text(entry.Text)};item.Click+=(_,_)=>entry.Run();menu.Items.Add(item);}
-            frame.ContextMenu=menu;
-            Row(label, Flow(frame, edit, clear, reset));
+            WC.Button key=null!;
+            Rectangle Bounds(){var a=key.PointToScreen(new(0,0));var b=key.PointToScreen(new(key.ActualWidth,key.ActualHeight));return Rectangle.FromLTRB((int)a.X,(int)a.Y,(int)b.X,(int)b.Y);}
+            key=Compact("",()=>begin(Bounds));key.Width=210;key.HorizontalContentAlignment=W.HorizontalAlignment.Left;key.ToolTip=UiLanguage.Text("修改");Identify(key,id);
+            void Update(){key.Content=new WC.TextBlock{Text=UiLanguage.Text(read()),TextWrapping=W.TextWrapping.Wrap};}
+            host.NativeShortcutsChanged+=Update;detach.Add(()=>host.NativeShortcutsChanged-=Update);refresh.Add(Update);
+            var edit=Compact("修改",()=>begin(Bounds));Identify(edit,"Edit"+id);
+            var children=new List<W.UIElement>{key,edit};
+            if(clear is not null){var c=Compact("清除",clear);Identify(c,"Clear"+id);children.Add(c);}
+            var r=Compact("恢复默认",reset);Identify(r,"Reset"+id);children.Add(r);Row(label,Flow(children.ToArray()));
+        }
+        Section("截图翻译", "立即保存");
+        foreach(var (label,action) in new[]{("开始截图",InputActionId.StartCapture),("取消当前截图",InputActionId.CancelCapture),("显示 / 隐藏截图结果",InputActionId.ToggleResults),("预览放大",InputActionId.PreviewZoomIn),("预览缩小",InputActionId.PreviewZoomOut),("预览恢复适应",InputActionId.PreviewResetFit)})
+        {
+            if(action==InputActionId.PreviewZoomIn)Section("预览操作","立即保存");
+            BindingRow(label,"Binding_"+action,()=>host.NativeBindingText(action),bounds=>host.NativeBeginBinding(action,bounds),()=>host.NativeSetBinding(action,new()),()=>host.NativeSetBinding(action,host.NativeDefaultBinding(action)));
         }
         Section("游戏截图与录像", "立即保存");
-        var media=Text("");Identify(media,"GameMediaGlobalShortcuts");
-        void UpdateMedia()=>media.Text=host.NativeMediaShortcutStatus;
-        host.NativeShortcutsChanged+=UpdateMedia;detach.Add(()=>host.NativeShortcutsChanged-=UpdateMedia);refresh.Add(UpdateMedia);
-        var mediaEdit=Button("修改快捷键",host.NativeConfigureMediaKeys);Identify(mediaEdit,"ConfigureGameMediaKeys");
-        Row("快捷键",Flow(media,mediaEdit));
+        foreach(bool recording in new[]{false,true})
+            BindingRow(recording?"开始／停止录像":"保存截图",recording?"MediaRecordingBinding":"MediaScreenshotBinding",()=>host.NativeMediaBindingText(recording),_=>host.NativeBeginMediaBinding(recording),()=>host.NativeSetMediaBinding(recording,new()),()=>host.NativeSetMediaBinding(recording,recording?GameMediaPreferences.Default.Recording:GameMediaPreferences.Default.Screenshot));
         Row("",Text("Fusion 运行时，在游戏窗口中直接截图或开始／停止录像，无需打开媒体窗口。截图保存到 data/screenshot，录像保存到 data/video。"));
-        Section("游戏内快捷键", "保存后，下次启动游戏生效"); var game = Button("F8", host.NativeBeginGameShortcut); Identify(game, "EmbeddedToggleKey"); game.MinWidth = 200;
-        void UpdateGame() => WpfThemeResources.SetButton(game, host.NativeGameShortcutText, null);
-        host.NativeShortcutsChanged += UpdateGame; detach.Add(() => host.NativeShortcutsChanged -= UpdateGame); refresh.Add(UpdateGame);
-        Row("游戏内扫描开关", Flow(game, Button("恢复默认", () => host.NativeSetGameShortcut("F8"))));
-        Row("", Text("点击录入字母、数字、功能键或 Ctrl / Alt / Shift 组合键；Esc 取消。默认 F8。\n支持此快捷键的游戏在下次启动时生效；关闭扫描后，已排队的翻译仍会继续。"));
+        Section("游戏内快捷键","保存后，下次启动游戏生效");
+        BindingRow("游戏内扫描开关","EmbeddedToggleKey",()=>host.NativeGameShortcutText,_=>host.NativeBeginGameShortcut(),null,()=>host.NativeSetGameShortcut("F8"));
+        Row("",Text("点击录入字母、数字、功能键或 Ctrl / Alt / Shift 组合键；Esc 取消。默认 F8。\n支持此快捷键的游戏在下次启动时生效；关闭扫描后，已排队的翻译仍会继续。"));
     }
     private void Capture()
     {
@@ -337,10 +347,29 @@ internal sealed partial class WpfDesktopSettingsPage : IDisposable
     private void Help()
     {
         Section("关于 Fusion"); Row("软件版本", Text(BuildIdentity.ProductVersion, false));
-        Section("使用帮助"); Row("首次使用", Text("1. 将游戏启动文件加入游戏库，并打开游戏详情。\n2. 选择翻译方案；如提示未配置完成，点击旁边的“编辑”补齐接口、模型等设置。\n3. 点击“翻译并启动”。普通“启动游戏”默认不开启翻译。\n4. 进入菜单或对话页面，查看游戏内文字和本页翻译状态。"));
-        Row("部分文字未译", Text("先看游戏详情中的“翻译状态”：区分未收到文字、等待翻译、接口失败、等待游戏应用和字体受阻。\n遇到失败可重试或更正单条译文；一般无需清空已有译文。反馈时提供当前画面和翻译状态报告。"));
+        Section("使用帮助"); Row("首次使用", Text("1. 将游戏启动文件加入游戏库，并打开游戏详情。\n2. 选择翻译方案；如提示未配置完成，点击旁边的“编辑”补齐接口、模型等设置。\n3. 点击“翻译并启动”。“普通启动”默认不开启翻译。\n4. 进入菜单或对话页面，查看游戏内文字和本页翻译状态。"));
+        Row("部分文字未译", Text("先看游戏详情中的“翻译诊断”：区分未收到文字、等待翻译、接口失败、等待游戏应用和字体受阻。\n遇到失败可重试或更正单条译文；一般无需清空已有译文。反馈时提供当前画面和翻译状态报告。"));
         Row("翻译方式", Text("游戏内翻译通过对应引擎接入读取和替换文字；自动识别引擎不代表所有页面均已覆盖。\n屏幕翻译需要手动开启，在画面上显示译文；两种方式的状态分别显示。"));
         Section("诊断与数据"); Row("游戏退出诊断", Text("从本软件启动游戏后自动监测退出，最小化后继续。\n报告保存在本机，保留最近 50 次记录；可在游戏详情查看并导出。"));
+        var recording = CheckAction("记录当前窗口", () => WpfFluencyRecorder.Enabled, value =>
+        {
+            try
+            {
+                if (value && W.Window.GetWindow(Content) is WpfWorkspaceWindow owner) WpfFluencyRecorder.Start(owner);
+                else WpfFluencyRecorder.Stop();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            { W.MessageBox.Show(WpfSettingsLayout.Text("无法写入流畅度记录，请检查记录文件夹。")); }
+            Refresh();
+        });
+        Identify(recording, "FrameRecording");
+        var logsButton = Button("打开记录文件夹", () =>
+        {
+            string folder = WpfFluencyRecorder.Folder;
+            AppDataPaths.RejectReparsePoints(folder); Directory.CreateDirectory(folder); host.NativeOpenFolder(folder);
+        });
+        Identify(logsButton, "OpenFrameRecordingFolder");
+        Row("流畅度记录", Flow(recording, logsButton));
         Row("截图识别诊断", Flow(Button("模型与运行环境管理",host.NativeOpenModelManager),Button("OCR 对比（主线）",()=>host.NativeOpenOcrComparison(false)),Button("OCR 对比（含 Windows 实验）",()=>host.NativeOpenOcrComparison(true))));
         Row("", Button("打开游戏诊断目录", host.NativeOpenGameDiagnostics));
         Row("数据配置", Text(host.NativeSettingsPath, localize: false)); Row("密钥状态", DynamicText(() => host.NativeCredentialStatus));
@@ -350,7 +379,7 @@ internal sealed partial class WpfDesktopSettingsPage : IDisposable
     private static void ScrollPage(W.DependencyObject from, WI.MouseWheelEventArgs e)
     {
         for (var parent = System.Windows.Media.VisualTreeHelper.GetParent(from); parent is not null; parent = System.Windows.Media.VisualTreeHelper.GetParent(parent))
-            if (parent is WC.ScrollViewer scroll) { scroll.ScrollToVerticalOffset(scroll.VerticalOffset - e.Delta); break; }
+            if (parent is WC.ScrollViewer scroll) { WpfScrollRouting.Scroll(scroll,e.Delta); break; }
         e.Handled = true;
     }
     public void Dispose() { foreach (var action in detach) action(); detach.Clear(); }

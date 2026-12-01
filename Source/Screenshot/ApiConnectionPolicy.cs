@@ -19,7 +19,7 @@ internal static class ApiConnectionPolicy
     {
         var missing = Missing(settings);
         if (missing.Count > 0)
-            throw new InvalidOperationException("翻译接口尚缺：" + string.Join("、", missing) + "。若服务无需鉴权，请勾选“无需密钥（本地／免鉴权）”。");
+            throw new InvalidOperationException(UiLanguage.Format($"翻译接口尚缺：{string.Join(UiLanguage.DisplayCulture.TextInfo.ListSeparator + " ", missing.Select(UiLanguage.Text))}。若服务无需鉴权，请勾选“无需密钥（本地／免鉴权）”。"));
     }
     internal static string HttpFailure(int status, bool hasKey, string detail)
     {

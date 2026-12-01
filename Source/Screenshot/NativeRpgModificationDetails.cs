@@ -118,9 +118,15 @@ public sealed partial class MainForm
         var check=new NativeRpgToggle{Text="开启",Height=36,Width=115,AccessibleName=name,Checked=isBool&&row.GetProperty("value").GetBoolean()};
         var number=new NativeRpgNumber{Width=115,Minimum=isBool?0:row.GetProperty("min").GetDecimal(),Maximum=isBool?1:row.GetProperty("max").GetDecimal()};
         if(!isBool)number.Value=Math.Clamp(row.GetProperty("value").GetDecimal(),number.Minimum,number.Maximum);
-        var set=IconButton("应用","check",async(_,_)=>await ExecuteGameDataAsync(new(){["op"]="set",["key"]=key,["value"]=isBool?JsonValue.Create(check.Checked):JsonValue.Create(number.Value)}),false,66);
+        async Task ApplyField(string action)
+        {
+            if (!isBool && action != "unlock" && !number.CommitInput()) return;
+            await ExecuteGameDataAsync(new(){["op"]=action, ["key"]=key, ["value"]=isBool?JsonValue.Create(check.Checked):JsonValue.Create(number.Value)});
+        }
+        var set=IconButton("应用","check",async(_,_)=>await ApplyField("set"),false,66);
+        number.KeyDown+=async(_,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;await ApplyField("set");}};
         var controls=ModificationRow(isBool?check:number,set);
-        if(row.GetProperty("canLock").GetBoolean())controls.Controls.Insert(0,IconButton(row.GetProperty("locked").GetBoolean()?"解锁":"锁定","",async(_,_)=>await ExecuteGameDataAsync(new(){["op"]=row.GetProperty("locked").GetBoolean()?"unlock":"lock",["key"]=key,["value"]=isBool?JsonValue.Create(check.Checked):JsonValue.Create(number.Value)}),false,62));
+        if(row.GetProperty("canLock").GetBoolean())controls.Controls.Insert(0,IconButton(row.GetProperty("locked").GetBoolean()?"解锁":"锁定","",async(_,_)=>await ApplyField(row.GetProperty("locked").GetBoolean()?"unlock":"lock"),false,62));
         WorkspaceAdd(field,controls);DynamicDetailAdd(host,field);
     }
     private async Task PopulateEventDetailAsync(int mapId,int eventId,bool common,NativeRpgColumn host,int revision,bool running=false)
@@ -229,7 +235,7 @@ public sealed partial class MainForm
                     NativeRpgElement input;
                     if(kind=="String")input=new NativeRpgText{Text=node!.GetValue<string>(),Multiline=true,Height=58,Width=245};
                     else if(kind is "True" or "False")input=new NativeRpgToggle{Checked=node!.GetValue<bool>(),Height=28,Width=100,AccessibleName=label};
-                    else if(kind=="Number")input=new NativeRpgNumber{Width=125,Minimum=int.MinValue,Maximum=int.MaxValue,DecimalPlaces=node!.GetValue<decimal>()%1==0?0:3,Value=Math.Clamp(node.GetValue<decimal>(),int.MinValue,int.MaxValue)};
+                    else if(kind=="Number")input=new NativeRpgNumber{Width=125,Minimum=int.MinValue,Maximum=int.MaxValue,Value=Math.Clamp(node.GetValue<decimal>(),int.MinValue,int.MaxValue)};
                     else input=new NativeRpgText{Text=node?.ToJsonString()??"null",Tag="json",Multiline=true,Height=58,Width=245};
                     inputs.Add((i,input));
                     if(input is NativeRpgNumber number)DynamicDetailAdd(editor,ModificationRow(WorkspaceLabel(label),number));
@@ -240,6 +246,7 @@ public sealed partial class MainForm
                 {
                     try
                     {
+                        if(inputs.Any(entry=>entry.Item2 is NativeRpgNumber numeric && !numeric.CommitInput()))return;
                         foreach(var (i,input) in inputs)parameters[i]=input is NativeRpgText text?(Equals(text.Tag,"json")?JsonNode.Parse(text.Text):JsonValue.Create(text.Text)):input is NativeRpgToggle toggle?JsonValue.Create(toggle.Checked):JsonValue.Create(((NativeRpgNumber)input).Value);
                         var save=Operation("eventCommandSet",commandIndex);save["page"]=pageIndex;save["command"]=command.DeepClone();_dataRestoreEventCommandsKey=selectionKey;await ExecuteGameDataAsync(save);
                     }

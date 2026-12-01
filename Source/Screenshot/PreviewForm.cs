@@ -1764,9 +1764,9 @@ public sealed partial class PreviewForm : DesktopForm
     private void ConfigureRightTextUrlInteraction()
     {
         var menu=new System.Windows.Controls.ContextMenu();
-        var copy=new System.Windows.Controls.MenuItem{Header=UiLanguage.Text("复制文字")};copy.Click+=(_,_)=>CopyText();menu.Items.Add(copy);
-        var open=new System.Windows.Controls.MenuItem{Header=UiLanguage.Text("用默认浏览器打开链接")};open.Click+=(_,_)=>{if(_rightTextContextUrl is not null)OpenSafeHttpUrl(_rightTextContextUrl);};menu.Items.Add(open);
-        var link=new System.Windows.Controls.MenuItem{Header=UiLanguage.Text("复制链接地址")};link.Click+=(_,_)=>{if(_rightTextContextUrl is not null)Clipboard.SetText(_rightTextContextUrl);};menu.Items.Add(link);
+        var copy=WpfUiLanguage.MenuItem("复制文字");copy.Click+=(_,_)=>CopyText();menu.Items.Add(copy);
+        var open=WpfUiLanguage.MenuItem("用默认浏览器打开链接");open.Click+=(_,_)=>{if(_rightTextContextUrl is not null)OpenSafeHttpUrl(_rightTextContextUrl);};menu.Items.Add(open);
+        var link=WpfUiLanguage.MenuItem("复制链接地址");link.Click+=(_,_)=>{if(_rightTextContextUrl is not null)Clipboard.SetText(_rightTextContextUrl);};menu.Items.Add(link);
         menu.Opened+=(_,_)=>{open.IsEnabled=link.IsEnabled=_rightTextContextUrl is not null;};_text.Box.ContextMenu=menu;
         _text.MouseDown+=(_,e)=>{if(e.Button==MouseButtons.Right)_rightTextContextUrl=SafeHttpUrlAt(_text.Text,_text.GetCharIndexFromPosition(e.Location));};
         _text.Box.PreviewMouseLeftButtonDown+=(_,e)=>{if((System.Windows.Input.Keyboard.Modifiers&System.Windows.Input.ModifierKeys.Control)==0)return;var point=e.GetPosition(_text.Box);var url=SafeHttpUrlAt(_text.Text,_text.GetCharIndexFromPosition(new((int)point.X,(int)point.Y)));if(url is not null){OpenSafeHttpUrl(url);e.Handled=true;}};

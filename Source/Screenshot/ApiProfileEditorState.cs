@@ -21,6 +21,9 @@ internal sealed class ApiProfileEditorState : INotifyPropertyChanged
     public string ApiUrl { get => apiUrl; set => SetDraft(ref apiUrl, value ?? ""); }
     public string ApiKey { get => apiKey; set => SetDraft(ref apiKey, value ?? ""); }
     public string Model { get => model; set => SetDraft(ref model, value ?? ""); }
+    private string refusalModel = "", refusalProfileId = "";
+    public string RefusalModel { get => refusalModel; set => SetDraft(ref refusalModel, value ?? ""); }
+    public string RefusalProfileId { get => refusalProfileId; set => SetDraft(ref refusalProfileId, value ?? ""); }
     public string ProviderDisplayName { get => provider; set => SetDraft(ref provider, value ?? ""); }
     public TranslationProviderKind ProviderKind => providerKind;
     public string AdvancedParameters { get => advanced; set => SetDraft(ref advanced, value ?? ""); }
@@ -45,6 +48,7 @@ internal sealed class ApiProfileEditorState : INotifyPropertyChanged
         loading = true;
         try
         {
+            RefusalModel = settings.RefusalModel; RefusalProfileId = settings.RefusalProfileId;
             Name = profileName; ApiUrl = settings.ApiUrl; ApiKey = settings.ApiKey; Model = settings.Model;
             ProviderDisplayName = settings.ProviderDisplayName; providerKind = settings.TranslationProviderKind;
             AllowEmptyKey = settings.AllowEmptyApiKey; FirstTimeout = settings.FirstByteTimeoutSeconds;
@@ -59,6 +63,7 @@ internal sealed class ApiProfileEditorState : INotifyPropertyChanged
         ApiUrl = ApiUrl.Trim(), ApiKey = ApiKey, Model = Model.Trim(), AllowEmptyApiKey = AllowEmptyKey,
         ProviderDisplayName = ProviderDisplayName.Trim(), TranslationProviderKind = providerKind,
         FirstByteTimeoutSeconds = FirstTimeout, RequestTimeoutSeconds = RequestTimeout,
+        RefusalModel = RefusalModel.Trim(), RefusalProfileId = RefusalProfileId,
         AdvancedApiParameters = AdvancedParameters
     };
     internal void SetChoices(ApiProfileChoice[] common, ApiProfileChoice[] editor, string? selectedCommon, string? selectedEditor)

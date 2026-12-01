@@ -27,6 +27,7 @@ internal sealed record GameExitReport
     public DateTime StartedUtc {get;init;}
     public DateTime EndedUtc {get;init;}
     public DateTime RecordedUtc {get;init;}
+    public bool ComponentConnected {get;init;}
     public bool Expected {get;init;}
     public string ExpectedReason {get;init;}="";
     public DateTime? LastExitRequestUtc {get;init;}
@@ -61,7 +62,7 @@ internal sealed class GameCrashMonitor : IDisposable
     {
         internal required GameInfo Game;internal required string Key;internal required string Id;
         internal GameLaunchMode Mode;internal DateTime StartedUtc,TrackedUtc;internal DateTime? QuietSince,DiscoveryEndUtc;
-        internal string[]? Paths;internal bool Done,Expected,HadRuntime,ReadLimited;
+        internal string[]? Paths;internal bool Done,Expected,HadRuntime,ReadLimited,ComponentConnected;
         internal string ExpectedReason="",LastExitRequestReason="";internal DateTime? LastExitRequestUtc;
         internal GameCrashTranslationState State=new(false,false,"");
         internal readonly List<ProcessHandle> Processes=[];
@@ -116,6 +117,7 @@ internal sealed class GameCrashMonitor : IDisposable
         var safe=new GameCrashTranslationState(state.Requested,state.Connected,Safe(state.Status,160));
         lock(gate)if(current.TryGetValue(Key(gamePath),out var session)&&!session.Done&&session.State!=safe)
         {
+            session.ComponentConnected|=safe.Connected;
             bool disconnected=session.State.Connected&&!safe.Connected;
             session.State=safe;AddEvent(session,disconnected?"翻译连接断开":"状态变化",safe.Status);
         }
@@ -125,6 +127,8 @@ internal sealed class GameCrashMonitor : IDisposable
         lock(gate)if(current.TryGetValue(Key(gamePath),out var session)&&!session.Done)
         {session.Expected=true;session.ExpectedReason=Safe(reason,80);session.LastExitRequestUtc=DateTime.UtcNow;session.LastExitRequestReason=session.ExpectedReason;AddEvent(session,"已请求主动退出",session.ExpectedReason);}
     }
+    internal bool RequestedExit(string gamePath)
+    {lock(gate)return current.TryGetValue(Key(gamePath),out var session)&&session.Expected;}
     internal void ClearExpectedExit(string gamePath)
     {
         lock(gate)if(current.TryGetValue(Key(gamePath),out var session)&&!session.Done&&session.Expected)
@@ -209,7 +213,12 @@ internal sealed class GameCrashMonitor : IDisposable
             session.QuietSince??=DateTime.UtcNow;
             // A launcher may exit before its runtime can be observed. A short
             // handoff window prevents treating the launcher's zero as game exit.
+            // A Steam Unity player can itself be the short-lived launch stub.
+            // Keep discovery open for its replacement even though its image was
+            // classified as a runtime, instead of finalizing after one second.
             double grace=session.HadRuntime?1:12;
+            if(session.Game.Engine=="Unity Mono"&&!session.Expected&&session.Mode==GameLaunchMode.Translation
+                &&!session.State.Connected&&session.Processes.All(p=>p.Code==0))grace=12;
             if((DateTime.UtcNow-session.QuietSince.Value).TotalSeconds<grace)return;
             completed=Complete(session,false);
         }
@@ -285,7 +294,7 @@ internal sealed class GameCrashMonitor : IDisposable
         else if(session.LastExitRequestUtc is not null)summary+=" 监测期间曾请求退出，当前预期标记已取消或过期。";
         AddEvent(session,monitoringStopped?"监测停止":"生成退出记录",summary);
         string directory=Path.Combine(ReportsRoot,session.Key);
-        var report=new GameExitReport{SessionId=session.Id,GamePathHash=session.Key,GameExecutable=Path.GetFileName(session.Game.ExePath),GameName=Safe(session.Game.Name,80),Engine=Safe(session.Game.Engine,40),FusionVersion=BuildIdentity.DiagnosticVersion,LaunchMode=session.Mode,StartedUtc=session.StartedUtc,EndedUtc=ended,RecordedUtc=recorded,Expected=session.Expected,ExpectedReason=session.ExpectedReason,LastExitRequestUtc=session.LastExitRequestUtc,LastExitRequestReason=session.LastExitRequestReason,Outcome=outcome,Summary=summary,RuntimePid=principal?.Pid,ExitCode=code,ExitCodeHex=Hex(code),Processes=session.Processes.Select(p=>new GameCrashProcessExit(p.Pid,Path.GetFileName(p.Path),p.StartedUtc,p.EndedUtc,p.Initial,p.Runtime,p.Exited,p.Code,Hex(p.Code))).ToArray(),Timeline=session.Timeline.ToArray(),LogsPending=!monitoringStopped&&collectLogs is not null,JsonPath=Path.Combine(directory,session.Id+".json"),MarkdownPath=Path.Combine(directory,session.Id+".md")};
+        var report=new GameExitReport{SessionId=session.Id,GamePathHash=session.Key,GameExecutable=Path.GetFileName(session.Game.ExePath),GameName=Safe(session.Game.Name,80),Engine=Safe(session.Game.Engine,40),FusionVersion=BuildIdentity.DiagnosticVersion,LaunchMode=session.Mode,StartedUtc=session.StartedUtc,EndedUtc=ended,RecordedUtc=recorded,ComponentConnected=session.ComponentConnected,Expected=session.Expected,ExpectedReason=session.ExpectedReason,LastExitRequestUtc=session.LastExitRequestUtc,LastExitRequestReason=session.LastExitRequestReason,Outcome=outcome,Summary=summary,RuntimePid=principal?.Pid,ExitCode=code,ExitCodeHex=Hex(code),Processes=session.Processes.Select(p=>new GameCrashProcessExit(p.Pid,Path.GetFileName(p.Path),p.StartedUtc,p.EndedUtc,p.Initial,p.Runtime,p.Exited,p.Code,Hex(p.Code))).ToArray(),Timeline=session.Timeline.ToArray(),LogsPending=!monitoringStopped&&collectLogs is not null,JsonPath=Path.Combine(directory,session.Id+".json"),MarkdownPath=Path.Combine(directory,session.Id+".md")};
         report=report with{RuntimeErrors=session.RuntimeErrors.ToArray()};
         foreach(var p in session.Processes)p.Dispose();
         return report;

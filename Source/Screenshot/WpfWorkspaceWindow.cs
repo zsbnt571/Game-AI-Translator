@@ -168,7 +168,14 @@ internal sealed class WpfWorkspaceWindow : W.Window
         main.WpfLibraryAttached();library=new(main);workspace.Children.Add(library);
         settings=new(main);workspace.Children.Add(settings);
         screenshots=new(main.ScreenshotWorkspace, main.ScreenshotCommands);main.WpfScreenshotView=screenshots;workspace.Children.Add(screenshots);
-        PreviewKeyDown += (_, e) => { var key=e.Key==WI.Key.System?e.SystemKey:e.Key; if(main.NativeBindingKey(key,WI.Keyboard.Modifiers)||key==WI.Key.Escape && main.WpfShotEscape())e.Handled=true; };
+        screenshots.RegisterHistoryFind(this);
+        PreviewKeyDown += (_, e) =>
+        {
+            var key = e.Key == WI.Key.System ? e.SystemKey : e.Key;
+            if (main.NativeBindingKey(key, WI.Keyboard.Modifiers) ||
+                key == WI.Key.Escape && !screenshots.EditingHistoryQuery && main.WpfShotEscape())
+                e.Handled = true;
+        };
         PreviewMouseDown += (_, e) => { if (main.NativeBindingMouse(e.ChangedButton,0,WI.Keyboard.Modifiers,PointToScreen(e.GetPosition(this))) || main.HandleNativePageMouse(e.ChangedButton, released: false)) e.Handled = true; };
         PreviewMouseWheel += (_, e) => { if(main.NativeBindingMouse(null,e.Delta,WI.Keyboard.Modifiers,PointToScreen(e.GetPosition(this))))e.Handled=true; };
         PreviewMouseUp += (_, e) => { if (main.NativeBindingMouseReleased(e.ChangedButton) || main.HandleNativePageMouse(e.ChangedButton, released: true)) e.Handled = true; };
@@ -313,6 +320,11 @@ internal sealed class WpfWorkspaceWindow : W.Window
         // in the same dispatcher turn share a single refresh.
         if (refreshedPage != main.WpfPage) workspaceRefresh.Flush();
     }
+    internal FluencyLocation DiagnosticsPage => FluencyLocation.From(main.WpfPage, main.WpfLibraryHome, main.WpfSettingsCategory);
+    internal LibraryPreferences DiagnosticsPreferences => main.NativeLibraryPreferences;
+    internal bool DiagnosticsPageReady => lastDiagnosticsLayout == DiagnosticsPage;
+    private FluencyLocation? lastDiagnosticsLayout;
+
     private void RefreshWorkspaceNow()
     {
         if (main.IsDisposed) return;
@@ -324,12 +336,13 @@ internal sealed class WpfWorkspaceWindow : W.Window
         if(settings is not null) { settings.Visibility=configuration?W.Visibility.Visible:W.Visibility.Collapsed; if(configuration)settings.Refresh(); }
         if(screenshots is not null) { screenshots.Visibility=shot?W.Visibility.Visible:W.Visibility.Collapsed; if(shot)screenshots.Refresh(); }
         bool testing=main.WpfPage=="测试区";
-        if(testing && tests is null){tests=new(main.NativeTrialConfiguration);workspace.Children.Add(tests);}
+        if(testing && tests is null){tests=new(main.NativeTrialConfiguration,main.NativeGameTextLibrary,main.NativeGameTextProfile,main.NativeGameTextSelection,main.ConfirmMissingTranslation,()=>_ = main.OpenCatalogJobs182(showRecords:true),main.ShowGameRuntimeTranslation);workspace.Children.Add(tests);}
         if(tests is not null){tests.Visibility=testing?W.Visibility.Visible:W.Visibility.Collapsed;tests.SetActive(testing);}
         bool assisting=main.WpfPage=="AI工具";
         if(assisting && aiTools is null){aiTools=new(main);workspace.Children.Add(aiTools);}
         if(aiTools is not null){aiTools.Visibility=assisting?W.Visibility.Visible:W.Visibility.Collapsed;if(assisting)aiTools.Refresh();}
         if(game)library.Refresh();
+        if (WpfFluencyRecorder.Enabled) lastDiagnosticsLayout = DiagnosticsPage;
     }
     protected override void OnClosing(CancelEventArgs e)
     {

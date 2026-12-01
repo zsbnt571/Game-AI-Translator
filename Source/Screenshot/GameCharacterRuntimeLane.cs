@@ -102,7 +102,7 @@ internal sealed class GameCharacterRuntimeLane
     private GameDialogueContext? Context(Request request)
     {
         if(!request.Attributed)return null;
-        if(!profiles.TryResolveRuntime(request.RequestId,request.Binding,out var role)||role.Selection==CharacterGenderSelection.Auto&&role.EffectiveGender=="unknown")return null;
+        if(!profiles.TryResolveRuntime(request.RequestId,request.Binding,out var role)||role.Selection is not (CharacterGenderSelection.Male or CharacterGenderSelection.Female))return null;
         return GameDialogueContext.Create([],character:new(role.CharacterId,role.Scope,role.EffectiveGender,role.Selection,role.Identity));
     }
     private static string Key(Request request,GameDialogueContext context)=>GameCharacterBinding.Hash(request.Source+"\0"+context.Identity);
@@ -170,8 +170,8 @@ internal sealed class GameCharacterRuntimeLane
             if(job is null&&providerSlots>0)
             {
                 var contexts=new Dictionary<string,GameDialogueContext>(StringComparer.Ordinal){{source,context}};
-                var prompts=TranslationWorkspaceStore.WithTerms(doc,[source],single,batch);
-                job=new(request,context,doc.Terms,RpgTranslationBatch.Translate([source],prompts.Single,prompts.Batch,provider,token,syntax:syntax,terms:doc.Terms,dialogueContexts:contexts));
+                var prompts=TranslationWorkspaceStore.WithTerms(doc,[source],single,batch,syntax);
+                job=new(request,context,doc.Terms,RpgTranslationBatch.Translate([source],prompts.Single,prompts.Batch,provider,token,syntax:syntax,terms:doc.Terms,dialogueContexts:contexts,retryNamesSeparately:true));
                 providerSlots--;
             }
             Reply(request,prior,pending:true);

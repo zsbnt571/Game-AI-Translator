@@ -15,6 +15,8 @@ internal sealed class GameSourceLanguageTracker
     // zh-Hant must not select a zh (simplified) pack merely because both are Chinese.
     internal string Locale { get; private set; } = "";
     internal string Evidence { get; private set; } = "none";
+    internal bool LastDeclared {get;private set;}
+    internal string LiveLocale => declared || Evidence is "stable-visible-text" or "game-settings" ? Locale : "";
     internal bool HasDeclaredLocale => declared && Evidence == "active-game-locale";
     internal GameSourceLanguageTracker(string? game = null)
     {
@@ -27,12 +29,12 @@ internal sealed class GameSourceLanguageTracker
             path=Path.Combine(AppDataPaths.Root,"source-languages",TranslationPromptBuilder.Sha256(full.ToUpperInvariant())+".json");
             if(!File.Exists(path))return;
             var saved=JsonSerializer.Deserialize<Remembered>(File.ReadAllText(path));
-            if(saved?.Version is 1 or 2&&saved.Fingerprint==fingerprint&&Canonical(saved.Language).Length>0)
-            {Language=Canonical(saved.Language);Locale=CanonicalLocale(saved.Locale??saved.Language);Evidence="remembered-runtime";}
+            if(saved?.Version is 1 or 2 or 3&&saved.Fingerprint==fingerprint&&Canonical(saved.Language).Length>0)
+            {Language=Canonical(saved.Language);Locale=CanonicalLocale(saved.Locale??saved.Language);Evidence="remembered-runtime";LastDeclared=saved.Declared;}
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException) { }
     }
-    private sealed record Remembered(int Version,string Fingerprint,string Language,string? Locale=null);
+    private sealed record Remembered(int Version,string Fingerprint,string Language,string? Locale=null,bool Declared=false);
     internal static string Canonical(string? language)
     {
         string value=(language??"").Trim().Replace('_','-');
@@ -52,10 +54,19 @@ internal sealed class GameSourceLanguageTracker
     internal bool ObserveDeclared(string? locale)
     {
         if(locale==""&&declared)
-        {declared=false;recent.Clear();seen.Clear();Evidence="remembered-runtime";return false;}
+        {
+            declared=false;recent.Clear();seen.Clear();Set(Locale,"remembered-runtime");return false;
+        }
         string language=CanonicalLocale(locale);if(language.Length==0||language is "und" or "han" or "lat")return false;
         declared=true;
         return Set(language,"active-game-locale");
+    }
+    internal void ObserveConfiguration(string? value)
+    {
+        if(declared||Evidence=="stable-visible-text"||string.IsNullOrWhiteSpace(value))return;
+        string locale=CanonicalLocale(value);
+        if(locale.Length==0)return;
+        Language=Canonical(locale);Locale=locale;Evidence="game-settings";
     }
     internal bool ObserveVisible(IEnumerable<string> texts)
     {
@@ -90,8 +101,9 @@ internal sealed class GameSourceLanguageTracker
         string locale=CanonicalLocale(language),major=Canonical(language);
         bool changed=Language!=major||Locale!=locale;
         if(!changed&&Evidence==evidence)return false;
+        LastDeclared=evidence=="active-game-locale";
         Language=major;Locale=locale;Evidence=evidence;
-        if(path.Length>0)try{PortableDataStorage.WriteJson(path,new Remembered(2,fingerprint,major,locale));}
+        if(path.Length>0)try{PortableDataStorage.WriteJson(path,new Remembered(3,fingerprint,major,locale,LastDeclared));}
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
         return changed;
     }

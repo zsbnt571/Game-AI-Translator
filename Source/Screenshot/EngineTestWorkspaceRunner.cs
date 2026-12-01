@@ -154,7 +154,8 @@ internal static class EngineTestWorkspaceRunner
             File.Copy(font, copiedFont);
             fontHash = Hash(font);
             var coverage = GameFontCoverage.Check(copiedFont, request.SampleText);
-            checks.Add(new("字体文件字符覆盖", coverage.Missing.Length == 0, coverage.Missing.Length == 0 ? "样文无缺字" : "缺少 " + coverage.Missing.Length + " 个字符", EngineTestEvidenceKind.FontFile));
+            bool covered = coverage.Checked > 0 && !coverage.Truncated && coverage.Missing.Length == 0 && !request.SampleText.Contains('\uFFFD');
+            checks.Add(new("字体文件字符覆盖", covered, $"已查 {coverage.Checked} 个不同字符，缺少 {coverage.Missing.Length} 个。", EngineTestEvidenceKind.FontFile));
             // The fixture's authored face is its own neutral baseline, not a
             // replacement or a claim about an arbitrary game's original face.
             string authored = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "consola.ttf");

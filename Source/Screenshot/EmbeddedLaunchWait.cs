@@ -7,12 +7,18 @@ internal static class EmbeddedLaunchWait
     // A timed connection wait alone leaves a crashed game showing "connecting"
     // for several minutes. Observe the exact process which was just launched.
     internal static async Task AcceptAsync(IEmbeddedTranslationConnection connection,Process process,CancellationToken cancellation,
-        Action<string>? reportProgress=null,bool observeLaunchedProcessExit=true)
+        Action<string>? reportProgress=null,bool observeLaunchedProcessExit=true,GameComponentObservation? observation=null)
     {
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        var accept=connection.AcceptAsync(stop.Token);
+        async Task AcceptAndRecord()
+        {
+            await connection.AcceptAsync(stop.Token).ConfigureAwait(false);
+            observation?.Authenticated();
+        }
+        var accept=AcceptAndRecord();
         var exited=observeLaunchedProcessExit?process.WaitForExitAsync(stop.Token):Task.Delay(Timeout.Infinite,stop.Token);
         var clock=Stopwatch.StartNew();
+        TimeSpan? handoffAt=null;
         try
         {
             Task completed;
@@ -21,6 +27,22 @@ internal static class EmbeddedLaunchWait
                 reportProgress?.Invoke(Describe(connection.ConnectionStage,clock.Elapsed));
                 completed=await Task.WhenAny(accept,exited,Task.Delay(1000,stop.Token));
                 cancellation.ThrowIfCancellationRequested();
+                if(accept.IsCompletedSuccessfully)return;
+                if(!connection.Connected&&observation is not null && await Task.Run(observation.Poll,cancellation) is {} evidence)
+                {
+                    if(accept.IsCompletedSuccessfully)return;
+                    if(!connection.Connected&&GameComponentObservation.IsCrash(evidence))throw new ComponentCrashException(evidence);
+                    reportProgress?.Invoke(GameComponentObservation.StuckHint);
+                }
+                if(completed==exited&&connection is RpgGameDataConnection handoff&&handoff.AllowsLaunchHandoff&&process.ExitCode==0&&!connection.Connected)
+                {
+                    handoffAt=clock.Elapsed;exited=Task.Delay(Timeout.Infinite,stop.Token);
+                    reportProgress?.Invoke("游戏正在重新启动，正在等待新的翻译连接…");
+                    continue;
+                }
+                if(handoffAt is {} since&&clock.Elapsed-since>TimeSpan.FromSeconds(12)
+                    &&connection is RpgGameDataConnection pending&&!pending.HasLiveLaunchPeer(process.Id)&&!connection.Connected)
+                    throw new EmbeddedLaunchExitedException(process.ExitCode);
                 if(completed==accept||completed==exited)break;
                 if(!connection.Connected&&connection is RpgGameDataConnection unity&&unity.StartupFailure() is {} failure)
                 {
@@ -33,6 +55,7 @@ internal static class EmbeddedLaunchWait
             {
                 stop.Cancel();
                 try{await accept;}catch(OperationCanceledException){}catch(IOException){}
+                if(accept.IsCompletedSuccessfully)return;
                 throw new EmbeddedLaunchExitedException(process.ExitCode);
             }
             try{await accept;}
@@ -44,7 +67,7 @@ internal static class EmbeddedLaunchWait
             catch(IOException ex)when(ex is not EmbeddedLaunchExitedException&&observeLaunchedProcessExit&&process.HasExited&&!cancellation.IsCancellationRequested)
             {throw new EmbeddedLaunchExitedException(process.ExitCode,ex);}
         }
-        finally{stop.Cancel();try{await exited;}catch(OperationCanceledException){}}
+        finally{stop.Cancel();try{await exited;}catch(OperationCanceledException){}try{await accept;}catch{}}
     }
     internal static string Describe(EmbeddedConnectionStage stage,TimeSpan elapsed)
     {
@@ -65,4 +88,4 @@ internal static class EmbeddedLaunchWait
 }
 
 internal sealed class EmbeddedCompatibilityException(string message):IOException(message);
-internal sealed class EmbeddedLaunchExitedException(int exitCode,Exception? inner=null):IOException($"游戏在翻译连接建立前已退出（退出代码 {exitCode}）。可从启动菜单选择“仅启动（不接入翻译）”。",inner);
+internal sealed class EmbeddedLaunchExitedException(int exitCode,Exception? inner=null):IOException(UiLanguage.Format($"游戏在翻译连接建立前已退出（退出代码 {exitCode}）。可选择“普通启动”。"),inner){internal int Code {get;}=exitCode;}

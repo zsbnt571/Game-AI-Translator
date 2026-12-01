@@ -32,6 +32,7 @@ internal sealed partial class NativeLibraryNavigation
     private sealed class NativeNavigation:W.FrameworkElement
     {
         private readonly NativeLibraryNavigation model;
+        private readonly WpfWheelMotion wheelMotion;
         private bool keyboardFocus,pointerFocus;
         private readonly ConditionalWeakTable<LibraryNavigationNode,RowText> rowTexts=new();
         private readonly Queue<WeakReference<LibraryNavigationNode>> textOrder=new();
@@ -50,6 +51,10 @@ internal sealed partial class NativeLibraryNavigation
         private double Scale=>model.DeviceDpi/96d;
         internal NativeNavigation(NativeLibraryNavigation model)
         {
+            wheelMotion = new(() => model.offset, () => model.ScrollMaximum, x => model.ScrollTo((int)Math.Round(x)));
+            Unloaded += (_,_) => wheelMotion.Stop();
+            PreviewMouseDown += (_,_) => wheelMotion.Stop();
+            PreviewKeyDown += (_,_) => wheelMotion.Stop();
             this.model=model;Focusable=true;FocusVisualStyle=null;ClipToBounds=true;UseLayoutRounding=true;SnapsToDevicePixels=true;
             WM.TextOptions.SetTextFormattingMode(this,WM.TextFormattingMode.Display);
             W.Automation.AutomationProperties.SetName(this,UiLanguage.Text("游戏导航"));
@@ -58,7 +63,8 @@ internal sealed partial class NativeLibraryNavigation
             MouseUp+=(_,e)=>{if(e.ChangedButton is WI.MouseButton.XButton1 or WI.MouseButton.XButton2)return;var p=Point(e.GetPosition(this));model.OnMouseUp(new(e.ChangedButton==WI.MouseButton.Right?MouseButtons.Right:MouseButtons.Left,1,p.X,p.Y,0));e.Handled=true;};
             MouseMove+=(_,e)=>{var p=Point(e.GetPosition(this));model.OnMouseMove(new(e.LeftButton==WI.MouseButtonState.Pressed?MouseButtons.Left:MouseButtons.None,0,p.X,p.Y,0));};
             MouseLeave+=(_,_)=>model.OnMouseLeave(EventArgs.Empty);
-            MouseWheel+=(_,e)=>{model.OnMouseWheel(new HandledMouseEventArgs(MouseButtons.None,0,0,0,e.Delta));e.Handled=true;};
+            MouseWheel+=(_,e)=>{int lines = W.SystemParameters.WheelScrollLines;
+                wheelMotion.Wheel(e.Delta, lines < 0 ? model.NavigationViewport.Height : lines * model.ItemHeight);e.Handled=true;};
             LostMouseCapture+=(_,_)=>model.dragging=false;
             GotKeyboardFocus+=(_,_)=>{if(!pointerFocus){keyboardFocus=true;InvalidateVisual();}};
             LostKeyboardFocus+=(_,_)=>{if(keyboardFocus)InvalidateVisual();};

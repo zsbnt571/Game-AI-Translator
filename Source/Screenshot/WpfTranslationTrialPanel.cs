@@ -38,7 +38,7 @@ internal sealed class WpfTranslationTrialPanel:C.StackPanel,IDisposable
             Heading=NativeDialogControls.Text("方案 "+name,18);Heading.FontWeight=W.FontWeights.SemiBold;
             Preset.MinHeight=34;Preset.Margin=new(0,6,0,8);
             Options.Children.Add(NativeDialogControls.Text("本次提示词"));Options.Children.Add(Preset);
-            Options.Children.Add(new C.Expander{Header="本次词库",Content=Packs,Margin=new(0,0,0,10)});
+            Options.Children.Add(new C.Expander{Header=TestControlGrid.Heading("本次词库"),Content=Packs,Margin=new(0,0,0,10)});
             Output.MinHeight=145;Output.MaxHeight=350;Output.VerticalScrollBarVisibility=C.ScrollBarVisibility.Auto;
             Retry=NativeDialogControls.Button("重试这一侧",()=>{});Retry.Visibility=W.Visibility.Collapsed;
             foreach(var view in new W.UIElement[]{Heading,Options,Output,Metrics,Hits,Retry})Body.Children.Add(view);
@@ -50,15 +50,15 @@ internal sealed class WpfTranslationTrialPanel:C.StackPanel,IDisposable
         Identify(this,"TranslationTrial");
         Children.Add(NativeDialogControls.Text("粘贴几句对白，使用已保存的 API 方案试译。试用不会修改正式翻译设置。"));
         input.MaxLength=4000;input.MinHeight=130;input.MaxHeight=250;input.Margin=new(0,12,0,12);Identify(input,"TrialInput");Children.Add(input);
-        var toolbar=new C.WrapPanel();Children.Add(toolbar);
-        AddField(toolbar,"对比内容",compare,170);AddField(toolbar,"方案 A",profileA,240);AddField(toolbar,"方案 B（可选）",profileB,240);
+        var toolbar=new TestControlGrid(185,3);Children.Add(toolbar);
+        AddField(toolbar,"对比内容",compare);AddField(toolbar,"方案 A",profileA);AddField(toolbar,"方案 B（可选）",profileB);
         Identify(compare,"TrialCompare");Identify(profileA,"TrialProfileA");Identify(profileB,"TrialProfileB");
         hint.Margin=new(0,8,0,8);Children.Add(hint);Children.Add(summary);
         terms.MinHeight=90;terms.MaxHeight=180;terms.MaxLength=12000;Identify(terms,"TrialTerms");Identify(temporary,"TrialUseTerms");
-        Children.Add(new C.Expander{Header="临时术语",Content=NativeDialogControls.Column(temporary,NativeDialogControls.Text("每行填写：原文 = 译文。只用于本次试用；正式术语在游戏的“译文与术语”管理。"),terms),Margin=new(0,8,0,12)});
-        start=NativeDialogControls.Button("开始试用",()=>_=Run(null),true);stop=NativeDialogControls.Button("停止",Cancel);stop.IsEnabled=false;
+        Children.Add(new C.Expander{Header=TestControlGrid.Heading("临时术语"),Content=NativeDialogControls.Column(temporary,NativeDialogControls.Text("每行填写：原文 = 译文。只用于本次试用；正式术语在游戏的“译文与术语”管理。"),terms),Margin=new(0,8,0,12)});
+        start=NativeDialogControls.Button("开始试用",()=>_=Run(null),true);start.IsEnabled=false;stop=NativeDialogControls.Button("停止",Cancel);stop.IsEnabled=false;
         Identify(start,"TrialStart");Identify(stop,"TrialStop");
-        Children.Add(NativeDialogControls.Row(start,stop));status.Margin=new(0,8,0,12);Children.Add(status);
+        Children.Add(TestControlGrid.Row(start,stop));status.Margin=new(0,8,0,12);Children.Add(status);
         sides.ColumnDefinitions.Add(new());sides.ColumnDefinitions.Add(new(){Width=new(16)});sides.ColumnDefinitions.Add(new());
         sides.RowDefinitions.Add(new(){Height=W.GridLength.Auto});sides.RowDefinitions.Add(new(){Height=W.GridLength.Auto});
         AddSide(a,0);AddSide(b,2);Children.Add(sides);sides.SizeChanged+=(_,_)=>ArrangeSides();
@@ -114,14 +114,15 @@ internal sealed class WpfTranslationTrialPanel:C.StackPanel,IDisposable
         var pack=TranslationLibrary.Packs().FirstOrDefault(p=>p.Id==hit.PackId);
         return pack is null?hit.Pack:TranslationLibrary.DisplayName(pack);
     }
-    private static void AddField(C.Panel parent,string title,C.ComboBox box,double width)
-    {box.Width=width;box.MinHeight=34;var p=NativeDialogControls.Column(NativeDialogControls.Text(title),box);p.Margin=new(0,0,12,8);parent.Children.Add(p);}
+    private static void AddField(C.Panel parent,string title,C.ComboBox box)
+    {box.MinHeight=34;box.Margin=new(0);var p=NativeDialogControls.Column(NativeDialogControls.Text(title),box);p.Margin=new(0);parent.Children.Add(p);}
     private void AddSide(Side side,int col)
     {
         Identify(side.Preset,"TrialPreset"+(col==0?"A":"B"));Identify(side.Output,"TrialOutput"+(col==0?"A":"B"));
         var card=new C.Border{Child=side.Body,Padding=new(16),CornerRadius=new(8),BorderThickness=new(1)};
         card.SetResourceReference(C.Border.BorderBrushProperty,"Fusion.Border");card.SetResourceReference(C.Border.BackgroundProperty,"Fusion.Secondary");C.Grid.SetColumn(card,col);sides.Children.Add(card);
     }
+    internal void UseGameSource(string text) { if(operation is null){input.Text=text;input.Focus();input.BringIntoView();} }
     internal void Reload()
     {
         if(disposed||operation is not null)return;
@@ -178,8 +179,13 @@ internal sealed class WpfTranslationTrialPanel:C.StackPanel,IDisposable
     {
         if(refreshing||operation is not null)return;generation++;
         foreach(var side in new[]{a,b}){side.Request=null;side.SetStatus("尚未测试");side.Metrics.Text="";side.Hits.Text="";side.Retry.Visibility=W.Visibility.Collapsed;}
-        status.Text="点击开始后会发送试用文本，并产生对应 API 用量。";
+        start.IsEnabled = ReadyToStart;
+        status.Text = UiLanguage.Text(string.IsNullOrWhiteSpace(input.Text) ? "请填写 1–4000 字的试用文本。"
+            : profileA.SelectedItem is not Profile ? "请选择可用的 API 方案。"
+            : "点击“开始试用”后会发送试用文本，并产生对应 API 用量。");
     }
+    private bool ReadyToStart => !string.IsNullOrWhiteSpace(input.Text) && profileA.SelectedItem is Profile;
+
     private TranslationTrialRequest Prepare(Side side)
     {
         var profile=(side==b&&compare.SelectedIndex==0?profileB:profileA).SelectedItem as Profile;
@@ -203,17 +209,30 @@ internal sealed class WpfTranslationTrialPanel:C.StackPanel,IDisposable
                 side.OutputStatus=null;side.Result=result;RefreshResult(side);
                 side.Retry.Visibility=result.Success?W.Visibility.Collapsed:W.Visibility.Visible;
             }));
-            if(!disposed)status.Text="本次试用结束；结果未写入游戏缓存或正式术语。";
+            if (!disposed)
+            {
+                var visible = HasB ? new[] { a, b } : new[] { a };
+                string summaryKey = visible.Any(side => side.Result?.Cancelled == true) ? "已停止"
+                    : visible.Any(side => side.Result?.Success != true) ? "未完成"
+                    : "本次试用结束；结果未写入游戏缓存或正式术语。";
+                status.Text = UiLanguage.Text(summaryKey);
+            }
         }
         finally{operation=null;if(!disposed)SetBusy(false);}
     }
     private void SetBusy(bool busy)
     {
-        start.IsEnabled=!busy;stop.IsEnabled=busy;input.IsReadOnly=busy;terms.IsReadOnly=busy;temporary.IsEnabled=!busy;compare.IsEnabled=!busy;profileA.IsEnabled=!busy;
+        start.IsEnabled=!busy && ReadyToStart;stop.IsEnabled=busy;input.IsReadOnly=busy;terms.IsReadOnly=busy;temporary.IsEnabled=!busy;compare.IsEnabled=!busy;profileA.IsEnabled=!busy;
         foreach(var side in new[]{a,b}){side.Options.IsEnabled=!busy;side.Retry.IsEnabled=!busy;}
         RefreshMode();
     }
-    internal void Cancel()=>operation?.Cancel();
+    internal void Cancel()
+    {
+        if (operation is not { IsCancellationRequested: false } run) return;
+        stop.IsEnabled = false;
+        if (!disposed) status.Text = UiLanguage.Text("正在停止…");
+        run.Cancel();
+    }
     public void Dispose(){disposed=true;generation++;UiLanguage.LanguageChanged-=LanguageChanged;Cancel();}
     private static void Identify(W.DependencyObject view,string id)=>W.Automation.AutomationProperties.SetAutomationId(view,id);
 }

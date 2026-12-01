@@ -20,6 +20,9 @@ init 998 python hide:
         try: string_types = (basestring,)
         except NameError: string_types = (str,)
 
+        reported_path = getattr(renpy, '_fusion_reported_path', lambda path: path)
+        environment_path = getattr(renpy, '_fusion_environment_path', os.environ.get)
+
         class DataError(n.Exception): pass
         class Data(n.object):
             def __init__(self):
@@ -225,6 +228,24 @@ init 998 python hide:
                 # never invoked, and the game's full label map is not enumerated.
                 missing=n.object();store=vars(renpy.store);budget=[30000]
                 found=set();unresolved=set();resolved=set();limited=[False];active_nodes=set()
+                self.screen_gallery_flags=set();self.screen_gallery_keys=set()
+                control_gate=n.object()
+                def positive_gate(source,env):
+                    parsed=tree(source)
+                    if not parsed or len(parsed.body)!=1 or not isinstance(parsed.body[0],ast.Expr):return None
+                    node=parsed.body[0].value
+                    if isinstance(node,ast.Compare) and len(node.ops)==1 and isinstance(node.ops[0],(ast.Eq,ast.Is)) and expression(node.comparators[0],env) is True:node=node.left
+                    key=None;owner=node
+                    if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr=='get' and len(node.args) in (1,2) and not node.keywords:
+                        owner=node.func.value;key=expression(node.args[0],env)
+                        if type(key) not in (n.str,type(u'')) or len(key)>200:return None
+                    if not isinstance(owner,ast.Attribute) or not isinstance(owner.value,ast.Name) or owner.value.id!='persistent':return None
+                    name=owner.attr
+                    if name.startswith('_') or not re.search('unlock|gall|replay|scene|seen|cg',name,re.I) or re.search('purchase|license|entitle|paid|premium|patreon|rating',name,re.I):return None
+                    value=vars(renpy.store.persistent).get(name)
+                    if key is None:return (name,None) if type(value) is n.bool else None
+                    if self.safe_dict(value) and n.dict.__len__(value)<=5000 and all(type(k) in (n.str,type(u'')) for k in n.dict.keys(value)) and type(n.dict.get(value,key)) is n.bool:return (name,key)
+                    return None
                 def sequence(value):
                     if type(value) is n.tuple:
                         return value if len(value)<=2000 else missing
@@ -311,6 +332,12 @@ init 998 python hide:
                     for index,item in enumerate(ast.walk(parsed)):
                         if index>=4000:limited[0]=True;break
                         if not isinstance(item,ast.Call) or not isinstance(item.func,ast.Name):continue
+                        gate=env.get(control_gate)
+                        if gate and item.func.id in ('Replay','Start') and item.args:
+                            target=expression(item.args[0],env)
+                            if type(target) in (n.str,type(u'')) and target in renpy.game.script.namemap:
+                                if gate[1] is None:self.screen_gallery_flags.add(gate[0])
+                                else:self.screen_gallery_keys.add(gate)
                         if item.func.id=='Replay' and item.args:
                             label=expression(item.args[0],env)
                             if type(label) in (n.str,type(u'')) and len(label)<=200 and label in renpy.game.script.namemap:
@@ -363,9 +390,14 @@ init 998 python hide:
                     for value in getattr(sl,'positional',()):inspect(value,env,depth,ancestry)
                     for entry in getattr(sl,'entries',()):
                         if isinstance(entry,(n.list,n.tuple)) and len(entry)>1:
-                            inspect(entry[0],env,depth,ancestry);walk(entry[1],dict(env),depth,ancestry)
+                            inspect(entry[0],env,depth,ancestry)
+                            branch=dict(env)
+                            if ancestry and re.search('gallery|recollection|replay',ancestry[-1],re.I):
+                                gate=positive_gate(entry[0],env)
+                                if gate:branch[control_gate]=gate
+                            walk(entry[1],branch,depth,ancestry)
                     children(getattr(sl,'children',()),env,depth,ancestry)
-                for name in sorted(self.replay_screens):
+                for name in sorted(self.replay_screens,key=lambda value:(0 if re.search('gallery|recollection|replay',value,re.I) else 1,value)):
                     if budget[0]<0:limited[0]=True;break
                     invoke(name,[],{},0,())
                 self.replays.difference_update(self.bound_replays)
@@ -506,6 +538,37 @@ init 998 python hide:
             def safe_dict(self, value, registered=False):
                 return isinstance(value,n.dict) and (type(value).__module__ in ('builtins','__builtin__','renpy.revertable','renpy.python') or registered and type(value) is collections.defaultdict)
 
+            def registered_galleries(self, gallery_type, truncated):
+                store=vars(renpy.store)
+                found=set();visited={};budget=[30000]
+                def collect(value,depth):
+                    if type(value) is gallery_type:
+                        if id(value) not in found:
+                            found.add(id(value));yield value
+                        return
+                    if depth==0 or visited.get(id(value),-1)>=depth:return
+                    if self.safe_dict(value) and n.dict.__len__(value)<=2048:
+                        children=(v for k,v in self.dict_items(value))
+                    elif self.safe_list(value) and n.list.__len__(value)<=2048:
+                        children=n.list.__iter__(value)
+                    elif type(value) is n.tuple and len(value)<=2048:
+                        children=iter(value)
+                    else:return
+                    visited[id(value)]=depth
+                    for child in children:
+                        if budget[0]<=0:
+                            truncated[0]=True;return
+                        budget[0]-=1
+                        for result in collect(child,depth-1):yield result
+                roots=[(key,val) for key,val in self.dict_items(store) if isinstance(key,string_types) and not key.startswith('_')]
+                for key,val in roots:
+                    if type(val) is gallery_type:
+                        for result in collect(val,0):yield result
+                roots.sort(key=lambda pair:0 if re.search('gall|replay|album|cg',pair[0],re.I) else 1)
+                for key,val in roots:
+                    if budget[0]<=0:break
+                    for result in collect(val,2):yield result
+
             def dict_items(self, value):
                 return n.dict.iteritems(value) if hasattr(n.dict,'iteritems') else n.dict.items(value)
 
@@ -597,12 +660,15 @@ init 998 python hide:
                 pending={};pending_roots=collections.deque();pending_count=[0]
                 data_truncated=[False]
                 cg_budget, cg_truncated = [0], [False]
+                positive_gallery_flags=set();gallery_dict_keys=set()
                 def add(path, label, value, group, hint):
                     if len(rows)>=15000:budget[0]=15001;return
                     kind = self.kind(value)
                     if kind is None and not (group == 'cg' and value is None): return
                     token = '%d:%d:%d' % (self.generation, self.serial, len(rows))
                     row = {'id': token, 'name': label, 'value': value, 'kind': kind or 'bool', 'group': group, 'hint': hint}
+                    if group=='cg':
+                        row['registeredGallery']=path[0] in ('gallery','member','image','label') or (path[0]=='persistent' and ((len(path)==2 and path[1][1] in positive_gallery_flags) or (len(path)==3 and (path[1][1],path[2][1]) in gallery_dict_keys)))
                     if path[0]=='member':
                         if path[1] not in member_guards:member_guards[path[1]]=self.guard(path)
                         parent=member_guards[path[1]]
@@ -655,13 +721,14 @@ init 998 python hide:
                 # A large live-variable tree must not hide an already known gallery.
                 persistent = vars(renpy.store.persistent)
                 self.inspect_replay_bindings()
+                positive_gallery_flags.update(self.screen_gallery_flags);self.cg.update(self.screen_gallery_flags)
+                gallery_dict_keys.update(self.screen_gallery_keys)
                 if self.replay_bindings_incomplete:cg_diagnostics.append({'kind':'replayBindingsUnsupported','path':'Replay','detail':'部分回放使用动态表达式，尚未确认其注册标签；未更改这些记录。'})
                 self.custom_galleries(add)
                 images=set()
                 gallery_type=vars(renpy.store).get('Gallery')
                 if isinstance(gallery_type,type):
-                    for value in vars(renpy.store).values():
-                        if type(value) is not gallery_type:continue
+                    for value in self.registered_galleries(gallery_type,cg_truncated):
                         for button in vars(value).get('buttons',{}).values():
                             for entry in [button]+vars(button).get('images',[]):
                                 for condition in vars(entry).get('conditions',[]):
@@ -671,8 +738,24 @@ init 998 python hide:
                                     expression=fields.get('condition','')
                                     try:tree=ast.parse(expression,mode='eval')
                                     except Exception:continue
+                                    condition_node=tree.body
+                                    if isinstance(condition_node,ast.Attribute) and isinstance(condition_node.value,ast.Name) and condition_node.value.id=='persistent':
+                                        positive_gallery_flags.add(condition_node.attr)
+                                    owner=None;key_node=None
+                                    if isinstance(condition_node,ast.Call) and isinstance(condition_node.func,ast.Attribute) and condition_node.func.attr=='get' and len(condition_node.args) in (1,2):
+                                        owner=condition_node.func.value;key_node=condition_node.args[0]
+                                    elif isinstance(condition_node,ast.Subscript):
+                                        owner=condition_node.value;key_node=condition_node.slice
+                                        if isinstance(key_node,ast.Index):key_node=key_node.value
+                                    if isinstance(owner,ast.Attribute) and not owner.attr.startswith('_') and isinstance(owner.value,ast.Name) and owner.value.id=='persistent' and isinstance(key_node,ast.Str):
+                                        mapping=persistent.get(owner.attr);key=key_node.s
+                                        if isinstance(key,string_types) and len(key)<=200 and self.safe_dict(mapping) and type(n.dict.get(mapping,key)) is n.bool:
+                                            gallery_dict_keys.add((owner.attr,key))
                                     for node in ast.walk(tree):
                                         if isinstance(node,ast.Attribute) and isinstance(node.value,ast.Name) and node.value.id=='persistent':self.cg.add(node.attr)
+                for field,key in sorted(gallery_dict_keys):
+                    path=['persistent',('a',field),('d',key)]
+                    add(path,'persistent.'+field+'['+json.dumps(key,ensure_ascii=False)+']',self.read(path),'cg','标准画廊注册条件 · 已保存到跨存档记录')
                 for image in sorted(images):add(['image',image],'图片记录：'+image,self.read(['image',image]),'cg','标准画廊已看过标记 · 已保存到跨存档记录')
                 for label in sorted(self.replays):add(['label',label],'回想记录：'+label,self.read(['label',label]),'cg','标准回想已看过标记 · 已保存到跨存档记录')
                 for key in sorted(self.cg):
@@ -735,7 +818,7 @@ init 998 python hide:
                 cg_state='ready' if cg_rows else 'unsupported' if any(x['kind']=='unsupportedLedger' for x in cg_diagnostics) else 'notLoaded' if cg_diagnostics else 'notRecognized'
                 if cg_truncated[0]:cg_diagnostics.append({'kind':'limitReached','path':'','detail':'部分画廊数据超过本次读取上限。'})
                 main_menu=bool(getattr(renpy.store,'main_menu',False))
-                return {'rows':rows,'generation':self.generation,'undo':len(self.undo),'savedir':config.savedir,'truncated':data_truncated[0] or cg_truncated[0],'mainMenu':main_menu,'dataState':'saveNotLoaded' if main_menu else 'ready','cgState':cg_state,'cgRows':cg_rows,'cgDiagnostics':cg_diagnostics,'cgMembershipCandidates':len(membership_candidates),'cgMembershipRows':membership_rows,'cgMembershipSkipped':len(membership_candidates)-membership_rows}
+                return {'rows':rows,'generation':self.generation,'undo':len(self.undo),'savedir':reported_path(config.savedir),'truncated':data_truncated[0] or cg_truncated[0],'mainMenu':main_menu,'dataState':'saveNotLoaded' if main_menu else 'ready','cgState':cg_state,'cgRows':cg_rows,'cgDiagnostics':cg_diagnostics,'cgMembershipCandidates':len(membership_candidates),'cgMembershipRows':membership_rows,'cgMembershipSkipped':len(membership_candidates)-membership_rows}
 
             def current(self, path):
                 try:return self.read(path)
@@ -745,7 +828,7 @@ init 998 python hide:
                 except (IndexError,TypeError,AttributeError):raise DataError('数据已改变，请刷新列表。')
 
             def journal(self, path, before, after):
-                directory=os.environ.get('FUSION_RENPY_DATA_LOG')
+                directory=environment_path('FUSION_RENPY_DATA_LOG')
                 if not directory: raise DataError('没有可用的修改记录目录。')
                 if not os.path.isdir(directory): os.makedirs(directory)
                 with open(os.path.join(directory,'changes.jsonl'),'ab') as f:

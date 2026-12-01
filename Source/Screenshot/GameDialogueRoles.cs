@@ -20,33 +20,8 @@ internal sealed record GameDialogueRoles(string Speaker,string[] PreviousSpeaker
     // Only complete, affirmative English self-declarations qualify in v1.
     // Unknown prose keeps the old identity/prompt/cache exactly as before.
     internal sealed record SpeakerEvidence(int SourceIndex,string Original,string? SelfDescription,string? Pronouns);
-    internal SpeakerEvidence[] Evidence(string[] previous)
-    {
-        if(!Valid(previous.Length))return [];
-        var evidence=new List<SpeakerEvidence>();
-        for(int i=0;i<previous.Length;i++)
-        {
-            if(PreviousSpeakers[i]!=Speaker)continue;
-            var gender=Regex.Match(previous[i],@"^\s*I(?: am|['’]m)\s+(?:(?:a|an)\s+)?(?:trans(?:gender)?\s+)?(man|woman|male|female|boy|girl)\s*[.!]?\s*$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
-            var pronoun=Regex.Match(previous[i],@"^\s*My pronouns(?: are|\s*:)\s*(he\s*/\s*him(?:\s*/\s*his)?|she\s*/\s*her(?:\s*/\s*hers)?|they\s*/\s*them(?:\s*/\s*theirs)?)\s*[.!]?\s*$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
-            if(gender.Success||pronoun.Success)evidence.Add(new(i,previous[i],gender.Success?gender.Groups[1].Value.ToLowerInvariant():null,
-                pronoun.Success?Regex.Replace(pronoun.Groups[1].Value.ToLowerInvariant(),@"\s+",""):null));
-        }
-        return evidence.ToArray();
-    }
-    internal bool HasExplicitEvidence(string[] previous)
-    {
-        if(!Valid(previous.Length))return false;
-        var genders=new HashSet<string>(StringComparer.Ordinal);var pronouns=new HashSet<string>(StringComparer.Ordinal);
-        foreach(var evidence in Evidence(previous))
-        {
-            if(evidence.SelfDescription is {} description)genders.Add(description is "woman" or "female" or "girl"?"feminine":"masculine");
-            if(evidence.Pronouns is {} pronoun)pronouns.Add(pronoun);
-        }
-        bool inconsistent=genders.Contains("feminine")&&pronouns.Any(p=>p.StartsWith("he/",StringComparison.Ordinal))
-            ||genders.Contains("masculine")&&pronouns.Any(p=>p.StartsWith("she/",StringComparison.Ordinal));
-        return !inconsistent&&genders.Count<=1&&pronouns.Count<=1&&genders.Count+pronouns.Count>0;
-    }
+    internal SpeakerEvidence[] Evidence(string[] previous) => [];
+    internal bool HasExplicitEvidence(string[] previous) => false;
     internal static GameDialogueRoles? Read(JsonElement row,int previousCount)
     {
         if(!row.TryGetProperty("speakerAttribution",out var item)||item.ValueKind!=JsonValueKind.Object

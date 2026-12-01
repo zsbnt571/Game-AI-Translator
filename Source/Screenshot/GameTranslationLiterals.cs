@@ -9,6 +9,9 @@ namespace ScreenshotTranslationUiTester;
 // terms qualify; this never infers character names or evaluates game variables.
 internal static class GameTranslationLiterals
 {
+    private sealed class Scope(IDisposable wolf,IDisposable rgss):IDisposable
+    {public void Dispose(){rgss.Dispose();wolf.Dispose();}}
+    internal static IDisposable ForGame(string exe)=>new Scope(WolfInterpreterRules.ForGame(exe),RgssMessageEscapes.ForGame(exe));
     private static readonly Regex Token=new(@"⟦RPG\d+⟧",RegexOptions.Compiled);
     // Normalize only explicit numeric range connectors. This preserves the
     // existing compact date/time/fraction checks and lets target grammar use
@@ -19,6 +22,7 @@ internal static class GameTranslationLiterals
         EmbeddedTextSyntax.Renpy=>RenpyTranslationText.Protect(source),
         EmbeddedTextSyntax.Wolf=>WolfTranslationText.Protect(source,lineBreaks),
         EmbeddedTextSyntax.Generic=>EmbeddedTranslationText.Protect(source,lineBreaks:lineBreaks),
+        EmbeddedTextSyntax.Resource=>EmbeddedTranslationText.Protect(source,lineBreaks:lineBreaks,resource:true),
         EmbeddedTextSyntax.Yukar=>EmbeddedTranslationText.Protect(source,lineBreaks:lineBreaks,yukar:true),
         _=>RpgTranslationText.Protect(source)
     };
@@ -28,7 +32,7 @@ internal static class GameTranslationLiterals
         foreach(Match token in Token.Matches(text)){result.Append(transform(text[position..token.Index]));result.Append(token.Value);position=token.Index+token.Length;}
         return result.Append(transform(text[position..])).ToString();
     }
-    internal static (string Text,string[] Codes) Protect(string text,string[] codes,ApiSettings settings,IReadOnlyDictionary<string,string>? terms)
+    internal static (string Text,string[] Codes) Protect(string text,string[] codes,ApiSettings settings,IReadOnlyDictionary<string,string>? terms,bool displayTitle=false)
     {
         var all=new List<string>(codes);
         string Add(string literal){string marker="⟦RPG"+all.Count+"⟧";all.Add(literal);return marker;}
@@ -42,7 +46,12 @@ internal static class GameTranslationLiterals
             foreach(Match connector in connectors){result.Append(Add(literal[position..connector.Index])).Append(connector.Value);position=connector.Index+connector.Length;}
             return result.Append(Add(literal[position..])).ToString();
         }
-        if(terms is {Count:>0})text=OutsideTokens(text,part=>TranslationGlossary.ProtectIdentity(part,terms,Add));
+        text=OutsideTokens(text,part=>TranslationGlossary.ProgramField.Replace(part,m=>Add(m.Value)));
+        text=OutsideTokens(text,part=>GameNameConsistency.Resources.Replace(part,m=>Add(m.Value)));
+        if(!GameBrandNames.Whole(text)||GameBrandNames.Keep(text,settings))text=GameBrandNames.Protect(text,Add);
+        if(terms is {Count:>0})text=OutsideTokens(text,part=>GameNameConsistency.OutsideResources(part,chunk=>TranslationGlossary.ProtectIdentity(chunk,terms,Add)));
+        if(terms is {Count:>0})
+            text=OutsideTokens(text,part=>GameNameConsistency.OutsideResources(part,chunk=>TranslationGlossary.ProtectEstablishedNames(chunk,terms,Add,settings.RequestNames,displayTitle,settings.TargetLanguage)));
         if(settings.PreserveNumbers)text=OutsideTokens(text,part=>
         {
             var result=new StringBuilder();int position=0;
@@ -58,6 +67,9 @@ internal static class GameTranslationLiterals
         });
         return(text,all.ToArray());
     }
+    internal static (string Text,string[] Codes) ProtectForNames(string value,EmbeddedTextSyntax syntax)=>
+        Syntax(value,syntax);
+
     internal static string Visible(string text,EmbeddedTextSyntax syntax)=>Token.Replace(Syntax(text,syntax).Text," ");
     internal static bool NumbersPreserved(string source,string translated,ApiSettings settings,EmbeddedTextSyntax syntax)
         =>!settings.PreserveNumbers||NumericFidelityV2.Matches(RangeWords.Replace(Visible(source,syntax),"~"),RangeWords.Replace(Visible(translated,syntax),"~"));
@@ -65,13 +77,22 @@ internal static class GameTranslationLiterals
     {
         if(terms is not {Count:>0})return [];
         var values=new List<string>();
-        OutsideTokens(Syntax(source,syntax).Text,part=>{TranslationGlossary.ProtectIdentity(part,terms,value=>{values.Add(value);return value;});return part;});
+        var rules=TranslationGlossary.Rules(terms);
+        OutsideTokens(Syntax(source,syntax).Text,part=>
+        {
+            TranslationGlossary.ProtectIdentity(part,terms,value=>{values.Add(value);return value;},
+                key=>rules.GetValueOrDefault(key) is not {Origin:"automatic",Scope:"entity"});
+            return part;
+        });
         return values.ToArray();
     }
     internal static bool IdentityPreserved(string source,string translated,IReadOnlyDictionary<string,string>? terms,EmbeddedTextSyntax syntax)
     {
         string visible=Visible(translated,syntax);
-        return IdentityPassages(source,terms,syntax).GroupBy(s=>s,StringComparer.Ordinal)
+        var perGame=IdentityPassages(source,terms,syntax);
+        var required=new List<string>();
+        if(!GameBrandNames.Whole(source))GameBrandNames.Protect(Syntax(source,syntax).Text,token=>{required.Add(token);return token;});
+        return required.Concat(perGame.Where(v=>!required.Contains(v,StringComparer.Ordinal))).GroupBy(s=>s,StringComparer.Ordinal)
             .All(group=>
             {
                 static bool Word(char value)=>value<128&&(char.IsLetterOrDigit(value)||value=='_');

@@ -3,31 +3,17 @@ namespace ScreenshotTranslationUiTester;
 public sealed partial class MainForm
 {
     private readonly WorkspaceMenu _libraryContextMenu = new();
-    private readonly WorkspaceMenu _gameLaunchMenu = new();
     private int _libraryCapabilityMenuEpoch;
     private Func<string,CancellationToken,Task<GameInfo>> _libraryCapabilityDetector =
         (path,token)=>Task.Run(()=>GameDetector.Detect(path),token);
 
     private async Task OpenLibraryGameAsync(string path)
     {
+        WpfFluencyRecorder.Navigate(new(FluencyPage.Details), FluencyAction.OpenDetails);
         int navigation=++_libraryNavigationEpoch;
         await SelectFusionGameAsync(path,recordSelection:false);
         if(IsDisposed||navigation!=_libraryNavigationEpoch||_gameDetecting||!SameGame(path,_selectedGame?.ExePath))return;
         OpenGameSession(_selectedGame!);
-    }
-
-    private void ShowGameLaunchMenu(Control? anchor,System.Windows.FrameworkElement? nativeAnchor=null)
-    {
-        if(_selectedGame is not { } game)return;
-        _gameLaunchMenu.ClearActions();
-        _gameLaunchMenu.Font=Font;
-        var session=_gameSessions.Find(game.ExePath);
-        bool stopped=SameGame(_desktopGameState?.Game.ExePath,game.ExePath)&&_desktopGameState?.Process==FusionGameProcessState.Stopped;
-        bool busy=_gameDetecting||session?.Busy==true||session?.LaunchPending==true;
-        _gameLaunchMenu.AddAction("普通启动","play",async(_,_)=>await RunLibraryActionAsync(game.ExePath,"plain"),stopped&&!busy);
-        var translation=_gameLaunchMenu.AddAction("翻译并启动","translate",async(_,_)=>await RunLibraryActionAsync(game.ExePath,"launch"));
-        UpdateTranslationMenuItem(translation,game,stopped,busy);
-        if(nativeAnchor is not null)WpfNativeMenus.Show(_gameLaunchMenu,nativeAnchor:nativeAnchor);else if(anchor is not null)_gameLaunchMenu.Show(anchor,new Point(0,anchor.Height));
     }
 
     private void UpdateTranslationMenuItem(ToolStripItem item,GameInfo game,bool stopped,bool busy)
@@ -75,6 +61,7 @@ public sealed partial class MainForm
         var source=_libraryContextSource??_libraryGrid;
         var selected=source.SelectedGames;
         var games=!single&&selected.Any(x=>x.Id==game.Id)?selected:[game];
+        _libraryContextMenu.AddAction("后台读取 / 预译…","list",async(_,_)=>await OpenCatalogJobs182(games));
         if(games.Length==1)
         {
             bool available=File.Exists(game.ExePath);
@@ -148,7 +135,7 @@ public sealed partial class MainForm
         await _rememberSelectedTask;
         var store=await RecentStore();
         if(store.Find(game.ExePath) is not { } record)return;
-        using var dialog=new OpenFileDialog{Title="重新定位："+record.Name,Filter="游戏程序 (*.exe)|*.exe",CheckFileExists=true,Multiselect=false};
+        using var dialog=new OpenFileDialog{Title="重新定位："+record.Name,Filter=UiLanguage.Text("游戏程序 (*.exe)|*.exe"),CheckFileExists=true,Multiselect=false};
         if(dialog.ShowDialog(this)!=DialogResult.OK)return;
         await RelocateLibraryRecordAsync(record.Id,dialog.FileName);
     }
@@ -158,7 +145,12 @@ public sealed partial class MainForm
         // install anything into the selected game.
         await Task.Run(()=>GameDetector.Detect(path));
         var store=await RecentStore();
+        var previous=store.SnapshotAll().FirstOrDefault(g=>g.Id==id);
         var moved=await Task.Run(()=>store.RelocateExisting(id,path));
+        if(_fusion is {} config && previous is not null)
+        {
+            config.SelectGameProfile(path,config.GameProfileId(previous.ExePath));
+        }
         await SelectFusionGameAsync(moved.ExePath,recordSelection:false);
         await _rememberSelectedTask;
         if(!IsDisposed&&SameGame(moved.ExePath,_selectedGame?.ExePath))

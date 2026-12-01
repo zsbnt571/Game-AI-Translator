@@ -22,7 +22,7 @@ internal sealed class WpfRenpyModificationWorkspace : WC.StackPanel, IDisposable
     private bool syncing;
     private bool disposed;
     private RenpyEditSession? edit;
-    internal WpfRenpyModificationWorkspace(IRenpyWorkspaceHost host, System.Windows.FrameworkElement? gameSpeed = null)
+    internal WpfRenpyModificationWorkspace(IRenpyWorkspaceHost host, System.Windows.FrameworkElement? gameSpeed = null, WC.Panel? launchSlot=null)
     {
         this.host = host; var state = host.NativeRenpy;
         bindings.Add(() => { changedOnly.Content=UiLanguage.Text("只看变化"); boolean.Content=UiLanguage.Text("开启 / 已拥有"); });
@@ -34,18 +34,27 @@ internal sealed class WpfRenpyModificationWorkspace : WC.StackPanel, IDisposable
             var tab=WpfThemeResources.Button(item.Item2,null,()=>host.NativeRenpyScope(item.Item1));tab.Height=36;tab.Margin=new(0,3,8,3);Id(tab,"RenpyScope"+item.Item1);categories.Children.Add(tab);
             bindings.Add(()=>WpfThemeResources.SetButton(tab,item.Item2,null,state.Scope==item.Item1));
         }
-        Add(Row(Button(state.Launch,"play","launch",true),Button(state.Toggle,"play","toggle"),Button(state.Refresh,"refresh","refresh"),Button(state.Undo,"back","undo")));
-        Add(categories);
+        var start=Button(state.Launch,"tool","launch");
+        var tools=Row(Button(state.Toggle,"tool","toggle"),Button(state.Refresh,"refresh","refresh"),Button(state.Undo,"back","undo"));
+        if(launchSlot==null){tools.Children.Insert(0,start);Add(tools);Add(categories);}
+        else{launchSlot.Children.Add(start);Add(WpfGameSessionWorkspace.BalancedRow(categories,tools));}
+        var gallery=Button("开启已识别的画廊记录","check","galleryAll",true);
+        gallery.HorizontalAlignment=W.HorizontalAlignment.Left;
+        Add(gallery);
+        bindings.Add(()=>{
+            Show(gallery,state.Scope is 2 or 5 && state.GalleryRecords>0);
+            gallery.IsEnabled=state.GalleryLocked>0 && state.Refresh.Enabled;
+        });
         if(gameSpeed is not null){Add(gameSpeed);bindings.Add(()=>Show(gameSpeed,state.Scope==5));}
-        var commonHint=Text("常用显示金钱、已收藏的变量及名称明确的属性候选。请核对原始变量路径和当前值；未识别的项目仍可在变量中查找。");Add(commonHint);bindings.Add(()=>Show(commonHint,state.Scope==5));
-        Add(Row(Button(state.FinderToggle, "search", "finder"), Label(() => state.Status)));
-        var finder = new WC.StackPanel(); finder.Children.Add(Row(finderValue, Button(state.FinderBegin, "search", "begin"), comparison, Button(state.FinderNarrow, "search", "narrow"), Button(state.FinderReset, "back", "reset"))); finder.Children.Add(Label(() => state.FinderStatus)); Add(finder);
+        var commonHint=Text("常用显示金钱、已收藏的变量及名称明确的属性候选。请核对原始变量路径和当前值；未识别的项目仍可在变量中查找。");var finderCard=new WC.StackPanel();finderCard.Children.Add(commonHint);bindings.Add(()=>Show(commonHint,state.Scope==5));
+        finderCard.Children.Add(Row(Button(state.FinderToggle, "search", "finder"), Label(() => state.Status)));
+        var finder = new WC.StackPanel(); finder.Children.Add(Row(finderValue, Button(state.FinderBegin, "search", "begin"), comparison, Button(state.FinderNarrow, "search", "narrow"), Button(state.FinderReset, "back", "reset"))); finder.Children.Add(Label(() => state.FinderStatus)); finderCard.Children.Add(finder);Add(WpfGameSessionWorkspace.Card(finderCard));
         bindings.Add(() => Show(finder, state.FinderVisible));
+        var searchField=WpfModificationLayout.Search(search,"搜索原名、译名或当前数值");searchField.Margin=new(0,4,0,8);Add(searchField);
+        Add(Row(changedOnly,Label(()=>state.SortStatus)));
+        Add(Row(Button("全选当前结果", "check", "selectAll"), Button("开启所选", "check", "enableMany"), Button("关闭所选", "close", "disableMany")));
         var columns=new WpfModificationColumns();Id(columns,"RenpyDataBrowser");Add(columns);
         var list=new WC.StackPanel();columns.Children.Add(list);
-        var searchField=WpfModificationLayout.Search(search,"搜索原名、译名或当前数值");searchField.Margin=new(0,4,0,8);list.Children.Add(searchField);
-        list.Children.Add(Row(changedOnly,Label(()=>state.SortStatus)));
-        list.Children.Add(Row(Button("全选当前结果", "check", "selectAll"), Button("开启所选", "check", "enableMany"), Button("关闭所选", "close", "disableMany")));
         foreach (var column in new[] { ("译名 / 备注", "Label", 25), ("原文 / 变量路径", "Name", 30), ("当前值", "Value", 16), ("生效范围", "Hint", 29) })
         {
             var view=new WC.DataGridTextColumn { Header = UiLanguage.Text(column.Item1), Binding = new WD.Binding(column.Item2), SortMemberPath = column.Item2, Width = new(column.Item3, WC.DataGridLengthUnitType.Star) };
@@ -54,7 +63,7 @@ internal sealed class WpfRenpyModificationWorkspace : WC.StackPanel, IDisposable
         Id(grid, "RenpyVariables");WpfModificationLayout.Table(grid);list.Children.Add(grid);
         list.Children.Add(Label(()=>$"{state.Rows.Length} 项"));
         var detail=new WC.StackPanel();var details=WpfModificationLayout.Details(detail);Id(details,"RenpyDetails");columns.Children.Add(details);
-        var selection=Label(()=>state.Selected.Length==1?state.Selection:UiLanguage.Text(state.Selection),localize:false);selection.FontSize=20;selection.FontWeight=W.FontWeights.SemiBold;detail.Children.Add(selection);
+        var selection=Label(()=>state.Selected.Length==1?state.Selection:UiLanguage.Text(state.Selection),localize:false);selection.FontSize=16;selection.FontWeight=W.FontWeights.SemiBold;detail.Children.Add(selection);
         detail.Children.Add(Label(()=>state.Selected.Length==1?state.Selected[0].Label:UiLanguage.Text("在左侧选择项目，查看详情并修改。"),localize:false));
         detail.Children.Add(Label(()=>state.Selected.Length==1?UiLanguage.Format($"当前值  {state.Selected[0].Value}"):"",localize:false));
         detail.Children.Add(Text("目标值"));

@@ -4,14 +4,20 @@ public sealed partial class MainForm
 {
     private readonly Dictionary<string,NativeTranslationWorkspace> _nativeTranslationManagers=new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,TranslationWorkspaceForm> _translationManagers=new(StringComparer.OrdinalIgnoreCase);
+    private static bool CanManageGameTranslations(GameInfo? game) =>
+        game is not null && (GameCapabilities.EmbeddedTranslation(game) || OfflineTranslationCapabilities.Inspect(game).CanRead);
+    private static void RequireTranslationManager(GameInfo game)
+    {
+        if(!CanManageGameTranslations(game))
+            throw new IOException("这款游戏暂时不能读取原文，也没有游戏内翻译组件。");
+    }
     private void OpenTranslationManager()
     {
         if(_selectedGame is not {} game||_fusion is null)return;
         try
         {
-            if(!(EmbeddedGameAdapters.Handles(game)||game.AdapterId=="renpy"||game.AdapterId?.StartsWith("rpg-maker-")==true))
-                throw new IOException("此游戏尚未接入通用翻译队列，暂没有可管理的内嵌译文。");
-            var settings=_fusion.GameSettings(UiSettings,game.ExePath);
+            RequireTranslationManager(game);
+            var settings=NativeGameTextProfile(game.ExePath);
             string key=TranslationWorkspaceStore.For(game.ExePath,settings).FilePath;
             if(WpfWorkspace.Enabled)
             {
