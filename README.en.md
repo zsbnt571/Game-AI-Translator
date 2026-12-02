@@ -8,12 +8,13 @@ Fusion is an open-source game translation and management application for Windows
 
 Alongside translation, Fusion includes a game library, rich notes, tags, screenshots, recording, and experimental AI project and Mod tools. If you only need translation, configure a translation profile and import a game; the other tools are optional.
 
-**Current public version: 1.1.165 · Pre-release**
+**Current public version: 1.1.241 · Pre-release**
 
-[Download for Windows](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.1.165/Fusion-1.1.165.zip) · [Release page](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.1.165) · [Full release notes](docs/RELEASE-NOTES-1.1.165.md)
+[Download for Windows](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.1.241/Fusion-1.1.241.zip) · [Release page](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.1.241) · [Full release notes](docs/releases/1.1.241/CUMULATIVE-CHANGES-1.1.241.md#english)
 
 ## What you can do
 
+- **Export and share translations:** save source lines, translations and the glossary in one file under Translation → Translation texts, or import another player’s edits for the same game.
 - **Translate games:** read text and display translations through supported engine integrations. Compatible games can have text extracted and translated in advance, then reuse the cache at launch. The translation manager supports terminology, manual edits and selective retries.
 - **Translate screenshots:** capture a screen region, recognize its text with OCR and translate it independently of an engine integration. This is separate from saving game screenshots or recording video.
 - **Choose prompts and glossaries:** select a translation preset, combine glossary packs or use per-game terms. Inspect entries, create editable copies and import your own packs. Translation trials help compare wording and terminology.
@@ -33,7 +34,7 @@ The prompt and glossary manager lets you inspect entries, combine packs or creat
 
 ## Download and get started
 
-1. Download **Fusion-1.1.165.zip** above, extract the entire folder to a writable location and run **GameTranslator.exe**.
+1. Download **Fusion-1.1.241.zip** above, extract the entire folder to a writable location and run **GameTranslator.exe**.
 2. Configure a compatible API or an already-running local model service under **Settings → Translation profiles**, then test the connection.
 3. Select the source-language scope, target language, prompt preset and optional glossary packs, and save the translation-content settings.
 4. Import a game and use its available translation mode, or use screenshot translation directly. To compare results first, open a translation trial in the test workspace.
@@ -42,19 +43,18 @@ The package includes the desktop .NET, Python and OCR components, but **no large
 
 For everyday use, download the application package from Releases. **Code → Download ZIP** at the top of the repository downloads source code, not a ready-to-run application.
 
-## Latest update · 1.1.165
+## Latest update · 1.1.241
 
-The cumulative changes since the previous public version, 1.1.128, include:
+Highlights since the previous public release, 1.1.165.
 
-- Expanded game-font integrations, character profiles and gender assistance, with improved caching and status messages.
-- Six scenario prompt presets, six glossary packs with 369 entries, custom imports and translation-comparison trials.
-- Rich game notes, tag browsing, batch tagging, real-folder navigation and compact context menus.
-- Game screenshots and silent video recording, with capture shortcuts consolidated in settings.
-- Reorganized settings and test tools, plus improvements to experimental AI conversations, projects and Mod workflows.
-- Monochrome/original engine icons and size previews, and a fix for the maximized AI workspace layout.
-- Completed nine-language coverage for recent interfaces, notifications and errors.
+- **Export, import and share translations.** Open Translation → Translation texts, select a version and choose Export. The JSON file includes source lines, your corrected translations and the glossary. Another player can import it for the same game and pick up where you left off.
+- **Keep translations when a game moves or updates.** Relocate a game after moving its folder. Before linking two versions, preview how many lines they can share. Matching source lines are checked against the new version’s control codes.
+- **Translate before you play.** Offline pretranslation shows the line count and estimated cost. During play, on-screen dialogue takes priority. The untranslated list explains what each group is waiting for and lets you confirm the language or retry.
+- **Read more dialogue and menus.** Ren’Py can read stories stored in data tables, RPG Maker MV/MZ can read text from plugin scripts, and Unreal can read Blueprint text. Each game’s translation page lists the features available for that title.
+- **Review character and place names in context.** The glossary links conflicting translations to their source lines. After changing a name, you can review just the affected lines.
+- **Customize game cards.** Idle, running and hovered cards can have separate borders. Cards can tilt in perspective, wheel scrolling is smooth, and animations follow the display’s refresh rate.
 
-[Full changes and limitations](docs/RELEASE-NOTES-1.1.165.md) · [Validation scope](docs/VALIDATION-1.1.165.md) · [Previous releases](https://github.com/zsbnt571/Game-AI-Translator/releases)
+[Full changelog](docs/releases/1.1.241/CUMULATIVE-CHANGES-1.1.241.md#english) · [Release verification](docs/releases/1.1.241/VALIDATION-1.1.241.md#english) · [Previous releases](https://github.com/zsbnt571/Game-AI-Translator/releases)
 
 ## Compatibility and experimental features
 
@@ -64,7 +64,7 @@ Game compatibility depends on the engine version and text components, not just t
 
 AI tools remain experimental. The selected permission mode determines what they can access or change, and operations may affect game files or saves; back them up before making changes. The built-in Mod manager currently handles supported standalone UTF-8 text files. Generic CE memory scanning, integrated F95 browsing, upscaling/DLSS and recording audio are not implemented.
 
-Version 1.1.165 passed **3,967 controlled checks with zero failures, covering 207 UI states**. This round did not repeat original-game sessions, live translation API requests or AI generation, and does not establish that every game, model or Mod has been tested.
+The 1.1.241 Windows package passed a first-run write and a second-run readback with sample data. The checks sent zero translation requests. The game mini-window and game modification features are experimental.
 
 ## Data storage and upgrading
 
@@ -76,6 +76,6 @@ Before upgrading, exit Fusion through its tray menu, back up the entire old fold
 
 `Source/` contains the application and engine integrations; `tools/` contains build and check tools; `docs/` holds documentation; and `licenses/` and `third-party-source/` provide dependency licenses and corresponding source. A directory's commit date reflects its last change, so not every directory needs to share the latest release date.
 
-Developers can download [Fusion-1.1.165-Source.zip](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.1.165/Fusion-1.1.165-Source.zip) and follow the [build instructions](docs/BUILD.en.md). GitHub's generated source archives omit some binary build inputs. The published desktop application was rebuilt; unchanged auxiliary components were reused and hash-verified. A complete clean-machine rebuild of every auxiliary component remains unverified.
+Developers can download [Fusion-1.1.241-Source.zip](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.1.241/Fusion-1.1.241-Source.zip). Follow the README inside the archive to install the .NET SDK specified in `global.json` and run the [desktop build script](tools/Build-Desktop.ps1) from the extracted folder. The desktop output is in `Build/Publish`. The matching Windows archive supplies the OCR runtime and additional tools.
 
 Project-owned code is **GPL-3.0-only**; dependencies retain their own licenses. See the [third-party notices](THIRD_PARTY_NOTICES.md). Submit reproducible problems or suggestions through [Issues](https://github.com/zsbnt571/Game-AI-Translator/issues), including the version, steps and any necessary sanitized logs.
