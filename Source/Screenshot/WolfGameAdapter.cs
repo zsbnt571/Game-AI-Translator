@@ -99,12 +99,38 @@ internal static class WolfGameAdapter
         catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException){return false;}
     }
     internal static string InspectionStamp(string exe)=>exe+"|"+WolfResources.Stamp(exe)+"|"+string.Join("|",new[]{Folder+"/install.json",Folder+"/FusionWolf.dll"}.Select(n=>{var f=new FileInfo(InGame(exe,n));return f.Exists?f.Length+":"+f.LastWriteTimeUtc.Ticks:"missing";}));
+    private static Dictionary<string,string>? TransferredFiles(string exe)
+    {
+        if(HasRecord(exe)||!Directory.Exists(InGame(exe,Folder)))return null;
+        var current=Owned.ToDictionary(n=>n,n=>Hash(Payload(n)));
+        var actual=Owned.ToDictionary(n=>n,n=>Hash(InGame(exe,Folder+"/"+n)));
+        bool matchesCurrent=current.All(pair=>actual[pair.Key]==pair.Value);
+        // The previous release used this exact pair before the diagnostic paths were removed.
+        bool matchesPrevious=actual["FusionWolf.dll"]=="18C668BE76EA94BAC6FC3CBABF5B2D96B0CB1463847388D461D11A7B7FB9FB2B" &&
+            actual["FusionWolfLaunch.exe"]=="CDD62E99FD10167264D570673B8F952CF0BDD48F9914BCF661EAAD21A3E12314" && actual["bridge-font.otf"]==current["bridge-font.otf"];
+        if(!matchesCurrent&&!matchesPrevious)return null;
+        ValidateOwned(exe,Folder,new(133,"","",actual));
+        return actual;
+    }
+    internal static bool HasTransferred(string exe)
+    {
+        try{return TransferredFiles(exe) is not null;}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException){return false;}
+    }
     internal static void Install(string exe)
     {
         Stopped(exe);if(IsInstalled(exe))return;
         if(!Candidate(exe))throw new EmbeddedCompatibilityException("此 WOLF 版本尚未找到已验证的文字入口，未修改或启动游戏。");
         GameFontCoverage.RequireChinesePayload(Payload("bridge-font.otf"));
         string folder=InGame(exe,Folder);string? priorHash=null;
+        if(TransferredFiles(exe) is {} transferred)
+        {
+            OwnedGameFiles.BackupComponents(exe,transferred.ToDictionary(p=>Folder+"/"+p.Key,p=>p.Value));
+            var record=new Ledger(133,Hash(exe),GameHash(exe),transferred);
+            ValidateOwned(exe,Folder,record);
+            using var output=new FileStream(InGame(exe,Folder+"/install.json"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            JsonSerializer.Serialize(output,record);output.Flush(true);
+        }
         if(Directory.Exists(folder)){ValidateOwned(exe,Folder,ReadLedger(exe));priorHash=Hash(InGame(exe,Folder+"/install.json"));}
         string stage=InGame(exe,Folder+"-stage-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
         try

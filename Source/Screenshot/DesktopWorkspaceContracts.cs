@@ -73,7 +73,13 @@ internal interface IGameDetailsHost
     void NativeGameMenu(System.String menu, System.Windows.FrameworkElement anchor);
     System.String NativeGameProfileSummary { get; }
     string NativeTranslationTarget { get; }
-    void RefreshNativeTranslationPreference();
+    string ChoicePreviewIdentity {get;}
+    Task<ChoiceRetranslation?> ChoicePreview(CancellationToken token);
+    Task<bool> RetranslateChoiceGroups(ChoiceRetranslation preview);
+    bool ManagementHelp { get; }
+    void SetManagementHelp(bool open);
+    (bool? Value,bool Default) ManagementPreference(string id);
+    Task SetManagementPreference(string id,bool? value);
     System.Windows.FrameworkElement NativeRpgView { get; }
     System.Windows.Controls.ContentControl? NativeRpgCommonSpeedSlot => null;
     void NativeSelectWorkspaceProfile(System.Boolean embedded, System.String id);
@@ -147,9 +153,9 @@ internal interface IDesktopSettingsHost
     GameMediaPreferences NativeMediaPreferences => GameMediaPreferences.Default;
     string NativeMediaShortcutStatus => "";
     void NativeConfigureMediaKeys() {}
-    string NativeMediaBindingText(bool recording)=>(recording?NativeMediaPreferences.Recording:NativeMediaPreferences.Screenshot).DisplayName;
-    void NativeBeginMediaBinding(bool recording) {}
-    void NativeSetMediaBinding(bool recording,InputBinding binding) {}
+    string NativeMediaBindingText(MediaShortcut action)=>NativeMediaPreferences.Get(action).DisplayName;
+    void NativeBeginMediaBinding(MediaShortcut action) {}
+    void NativeSetMediaBinding(MediaShortcut action,InputBinding binding) {}
     string? NativePickAppearanceColor(string color)=>null;
     void NativeApplyAppearance(LibraryPreferences preferences,ThemeColorProfile custom,ApplicationThemeMode mode) { NativeSaveLibraryPreferences(preferences); }
     AiStorageInfo147 NativeAiStorageInfo => AiStoragePaths147.GetCurrent();
@@ -175,7 +181,6 @@ internal interface IDesktopSettingsHost
     void NativeOpenFolder(System.String path);
     void NativeOpenGameDiagnostics();
     void NativeOpenModelManager();
-    void NativeOpenOcrComparison(System.Boolean experimental);
     void NativeResetLibraryAppearance();
     int NativeReconnectSeconds {get;}
     void NativeSetReconnectSeconds(int seconds);

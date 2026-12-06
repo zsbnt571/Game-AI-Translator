@@ -933,7 +933,7 @@ local function command(r)
    local result={epoch=epoch,stored=0,applied=0,queued=0,unchanged=0,protected=0,unresolved=0,failed=0}
   for _,p in ipairs(r.entries or {}) do
    if type(p.source)=='string' and bounded(p.text,48000,false) and (bySource[p.source] or preparedSources[p.source] or widgetText and widgetText.accepts(p.source)) then
-    local displayOnly=blueprintSources[p.source] and not translations[p.source]
+    local displayOnly=p.displayOnly==true or (blueprintSources[p.source] and not translations[p.source])
     if displayOnly then
      displayTranslations[p.source]=p.text
     else

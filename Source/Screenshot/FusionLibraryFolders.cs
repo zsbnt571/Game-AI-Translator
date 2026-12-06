@@ -16,16 +16,7 @@ public sealed partial class MainForm
     private readonly WorkspaceMenu _folderContext=new();
     private string? AskLibraryFolderName(string title,string initial="",string label="文件夹名称")
     {
-        if(WpfWorkspace.Enabled)return AskNativeLibraryName(title,initial,label);
-        int S(int value)=>value*DeviceDpi/96;
-        using var dialog=new Form{Text=title,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None,ClientSize=new(S(400),S(180)),Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false};
-        var input=new TextBox{Text=initial,MaxLength=64,Width=330,PlaceholderText=UiLanguage.Text("例如：剧情游戏、正在玩、待整理")};
-        var layout=WorkspaceColumn();layout.Dock=DockStyle.Top;layout.AutoSize=true;layout.Padding=new(S(18));
-        WorkspaceAdd(layout,WorkspaceLabel(label));WorkspaceAdd(layout,SearchField(input,label=="分类名称"?"tag":"folder"),SizeType.Absolute,S(36));
-        var save=WorkspaceButton("保存",(_,_)=>{if(input.Text.Trim().Length>0)dialog.DialogResult=DialogResult.OK;});
-        var cancel=WorkspaceButton("取消",(_,_)=>dialog.DialogResult=DialogResult.Cancel);
-        WorkspaceAdd(layout,new WorkspaceAlignedRow(save,cancel){Margin=new(0,S(12),0,0)});dialog.Controls.Add(layout);dialog.AcceptButton=save;dialog.CancelButton=cancel;UiTheme.Apply(dialog,_appliedDesktopSettings);
-        return dialog.ShowDialog(this)==DialogResult.OK?input.Text.Trim():null;
+        return AskNativeLibraryName(title,initial,label);
     }
     private void SaveLibraryFolders(IEnumerable<LibraryFolder> folders)
     {
@@ -51,7 +42,7 @@ public sealed partial class MainForm
     {
         if(target.Kind=="game")
         {
-            try{var store=await RecentStore();if(!IsDisposed&&store.Find(target.Value) is {} game)ShowLibraryGameContextMenu(game,point,_libraryNavigation as Control,true,WpfWorkspace.Enabled?_libraryNavigation.NativeView:null);}
+            try{var store=await RecentStore();if(!IsDisposed&&store.Find(target.Value) is {} game)ShowLibraryGameContextMenu(game,point,_libraryNavigation as Control,true,_libraryNavigation.NativeView);}
             catch(Exception ex){if(!IsDisposed)ShowFusionError(ex);}
             return;
         }
@@ -63,7 +54,7 @@ public sealed partial class MainForm
         {
             _folderContext.ClearActions();_folderContext.Font=Font;
             _folderContext.AddAction("管理标签组","tag",(_,_)=>ManageLibraryTags());
-            if(WpfWorkspace.Enabled)WpfNativeMenus.Show(_folderContext,point:point,nativeAnchor:_libraryNavigation.NativeView);else _folderContext.Show((Control)_libraryNavigation,point);
+            WpfNativeMenus.Show(_folderContext,point:point,nativeAnchor:_libraryNavigation.NativeView);
             return;
         }
         _folderContext.ClearActions();_folderContext.Font=Font;
@@ -84,6 +75,6 @@ public sealed partial class MainForm
                 }catch(Exception ex){ShowFusionError(ex);}
             });
         }
-        if(WpfWorkspace.Enabled)WpfNativeMenus.Show(_folderContext,point:point,nativeAnchor:_libraryNavigation.NativeView);else _folderContext.Show((Control)_libraryNavigation,point);
+        WpfNativeMenus.Show(_folderContext,point:point,nativeAnchor:_libraryNavigation.NativeView);
     }
 }

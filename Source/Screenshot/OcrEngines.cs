@@ -93,11 +93,12 @@ public sealed class OcrRuntimeManager : IAsyncDisposable
 
     public OcrRuntimeStatus GetStatus(OcrEngineKind kind)
     {
+        if (kind == OcrEngineKind.Paddle) kind = OcrEngineKind.Rapid;
         if (kind == OcrEngineKind.Windows)
             return new(kind, true, "Windows.Media.Ocr", "系统组件");
         if (kind == OcrEngineKind.Rapid && ModelManagerOperations.RapidNativePathTooLong(_applicationRoot))
             return new(kind, false, "RapidOCR", ModelManagerOperations.LongPathMessage, "PATH_TOO_LONG");
-        var spec = ResolveWorker(kind);
+        var spec = ResolveWorker();
         var ready = File.Exists(spec.PythonPath) && File.Exists(spec.ScriptPath);
         return new(kind, ready, spec.ModelName,
             ready ? spec.PythonPath : $"缺少运行环境：{spec.PythonPath}");
@@ -108,6 +109,7 @@ public sealed class OcrRuntimeManager : IAsyncDisposable
         string? requestId = null, string? imageHash = null, string? imageSessionId = null,
         bool allowAutomaticWindowsFallback = false, OcrLoad ocrLoad = OcrLoad.Standard)
     {
+        if (requested == OcrEngineKind.Paddle) requested = OcrEngineKind.Rapid;
         requestId ??= Guid.NewGuid().ToString("N");
         imageHash ??= SessionServices.ComputeImageHash(image);
         if (requested == OcrEngineKind.Windows)
@@ -121,7 +123,7 @@ public sealed class OcrRuntimeManager : IAsyncDisposable
                 if (_external is null || _external.Kind != requested || _external.Load != ocrLoad)
                 {
                     if (_external is not null) await _external.DisposeAsync();
-                    _external = new ExternalOcrEngine(ResolveWorker(requested),ocrLoad);
+                    _external = new ExternalOcrEngine(ResolveWorker(),ocrLoad);
                 }
                 var result = await _external.RecognizeAsync(image, language, token);
                 OcrQualityPipeline.Apply(result);
@@ -219,10 +221,7 @@ public sealed class OcrRuntimeManager : IAsyncDisposable
 
     public async Task<IReadOnlyList<OcrRuntimeStatus>> CheckAllAsync(CancellationToken token)
     {
-        var statuses = new List<OcrRuntimeStatus> { GetStatus(OcrEngineKind.Windows) };
-        foreach (var kind in new[] { OcrEngineKind.Rapid, OcrEngineKind.Paddle })
-            statuses.Add(await CheckAsync(kind, token));
-        return statuses;
+        return [GetStatus(OcrEngineKind.Windows), await CheckAsync(OcrEngineKind.Rapid, token)];
     }
 
     public async Task<OcrRuntimeStatus> CheckAsync(OcrEngineKind kind, CancellationToken token)
@@ -231,7 +230,7 @@ public sealed class OcrRuntimeManager : IAsyncDisposable
         if (kind == OcrEngineKind.Windows || !status.Ready) return status;
         try
         {
-            await using var engine = new ExternalOcrEngine(ResolveWorker(kind));
+            await using var engine = new ExternalOcrEngine(ResolveWorker());
             return ParseCheck(status, await engine.CheckAsync(token));
         }
         catch (Exception ex) { return status with { Ready = false, Detail = "检查未通过：" + ex.Message, Code = "CHECK_FAILED" }; }
@@ -258,7 +257,7 @@ public sealed class OcrRuntimeManager : IAsyncDisposable
         {
             // A repaired file must not be masked by an already loaded session.
             if(_external is not null){await _external.DisposeAsync();_external=null;}
-            await using var engine=new ExternalOcrEngine(ResolveWorker(OcrEngineKind.Rapid));
+            await using var engine=new ExternalOcrEngine(ResolveWorker());
             using var document=JsonDocument.Parse(await engine.RepairAsync(allowNetwork,token));
             var root=document.RootElement;
             var success=root.GetProperty("engineStatus").GetString()=="REPAIR_COMPLETE";
@@ -269,24 +268,20 @@ public sealed class OcrRuntimeManager : IAsyncDisposable
         finally{_gate.Release();}
     }
 
-    private ExternalOcrSpec ResolveWorker(OcrEngineKind kind)
+    private ExternalOcrSpec ResolveWorker()
     {
         // Portable final candidates only resolve the runtime bundled beside the
         // executable. Development location pointers must never leak into a package.
         var effectiveRoot = RuntimeRoot;
-        var scriptName = kind == OcrEngineKind.Paddle ? "paddle_worker.py" : "rapid_worker.py";
-        var model = kind == OcrEngineKind.Paddle
-            ? "PP-OCRv6_medium (Paddle CPU, oneDNN disabled)"
-            : "RapidOCR PP-OCRv6 + ONNX Runtime CPU";
         var candidates = new[]
         {
             Path.Combine(effectiveRoot, "python", "python.exe"),
-            Path.Combine(effectiveRoot, kind == OcrEngineKind.Paddle ? "paddle" : "rapid", "Scripts", "python.exe"),
+            Path.Combine(effectiveRoot, "rapid", "Scripts", "python.exe"),
             Path.Combine(effectiveRoot, "venv", "Scripts", "python.exe"),
             Path.Combine(_applicationRoot, "tools", "python", "Scripts", "python.exe")
         };
-        return new(kind, candidates.FirstOrDefault(File.Exists) ?? candidates[0],
-            Path.Combine(_applicationRoot, "workers", scriptName), model, effectiveRoot, LogsRoot);
+        return new(OcrEngineKind.Rapid, candidates.FirstOrDefault(File.Exists) ?? candidates[0],
+            Path.Combine(_applicationRoot, "workers", "rapid_worker.py"), "RapidOCR PP-OCRv6 + ONNX Runtime CPU", effectiveRoot, LogsRoot);
     }
 
     public async ValueTask DisposeAsync()
@@ -311,7 +306,7 @@ internal sealed class ExternalOcrEngine : IOcrEngine
     private bool _restartUsed;
     private readonly string _instanceId = Guid.NewGuid().ToString("N");
     public OcrEngineKind Kind => _spec.Kind;
-    public string DisplayName => Kind == OcrEngineKind.Paddle ? "PaddleOCR" : "RapidOCR";
+    public string DisplayName => "RapidOCR";
     public int? ProcessId => _process is { HasExited: false } ? _process.Id : null;
 
     public OcrLoad Load { get; }
@@ -546,11 +541,6 @@ internal sealed class ExternalOcrEngine : IOcrEngine
         info.Environment["PYTHONNOUSERSITE"]="1";
         info.Environment["PYTHONUTF8"]="1";
         info.Environment["ST_OCR_LOAD"]=Kind==OcrEngineKind.Rapid && Load==OcrLoad.Low?"low":"standard";
-        var userPaddleHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".paddlex");
-        var localPaddleHome = Path.Combine(_spec.RuntimeRoot, "models", "paddlex-home");
-        info.Environment["PADDLEX_HOME"] = AppDataPaths.HasExplicitRoot && Kind==OcrEngineKind.Rapid
-            ? Path.Combine(AppDataPaths.CacheRoot,"paddlex")
-            : !AppDataPaths.HasExplicitRoot && Directory.Exists(Path.Combine(userPaddleHome, "official_models")) ? userPaddleHome : localPaddleHome;
         info.Environment["HF_HOME"] = AppDataPaths.HasExplicitRoot ? Path.Combine(AppDataPaths.CacheRoot, "huggingface") : Path.Combine(_spec.RuntimeRoot, "models", "huggingface-home");
         _process = Process.Start(info) ?? throw new InvalidOperationException($"无法启动{DisplayName} Worker。");
         LogDiagnostic($"worker start pid={_process.Id} python={_spec.PythonPath} model={_spec.ModelName}");

@@ -52,14 +52,11 @@ internal static class ChatRequestParameters
         var host=Uri.TryCreate(settings.ApiUrl,UriKind.Absolute,out var endpoint)?endpoint.Host:"";
         bool openai=host.Equals("api.openai.com",StringComparison.OrdinalIgnoreCase);
         if(host.Equals("api.deepseek.com",StringComparison.OrdinalIgnoreCase))result["thinking"]=new JsonObject{["type"]="disabled"};
-        if(openai)
-        {
-            var model=settings.Model.Trim();
-            if (DefaultOpenAiEffort(model) is {} defaultEffort) result["reasoning_effort"]=defaultEffort;
-            string? effort=custom.ContainsKey("reasoning_effort")?custom["reasoning_effort"]?.ToString():result["reasoning_effort"]?.ToString();
-            // Reasoning models reject sampling controls except in none mode.
-            if(IsReasoningModel(model)&&effort!="none")result["temperature"]=null;
-        }
+        var model=settings.Model.Trim();
+        if(openai && DefaultOpenAiEffort(model) is {} defaultEffort) result["reasoning_effort"]=defaultEffort;
+        string unqualified=model[(model.LastIndexOf('/')+1)..];
+        string? effort=custom.ContainsKey("reasoning_effort")?custom["reasoning_effort"]?.ToString():result["reasoning_effort"]?.ToString();
+        if(IsReasoningModel(openai?model:unqualified) && (!openai || effort!="none"))result["temperature"]=null;
         foreach(var pair in custom)result[pair.Key]=pair.Value?.DeepClone();
         return result;
     }

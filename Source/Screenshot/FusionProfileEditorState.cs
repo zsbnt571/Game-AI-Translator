@@ -5,19 +5,19 @@ public sealed partial class MainForm
     private readonly ApiProfileEditorState _profileDraft = new();
     internal ApiProfileEditorState ProfileDraft => _profileDraft;
     internal event Action? ProfileNameFocusRequested;
-    private string ProfileDraftName => WpfWorkspace.Enabled ? _profileDraft.Name : _schemeName.Text;
+    private string ProfileDraftName => _profileDraft.Name;
     private string ProfileAdvancedParameters
     {
-        get => WpfWorkspace.Enabled ? _profileDraft.AdvancedParameters : _advancedApiParameters.Text;
-        set { if (WpfWorkspace.Enabled) _profileDraft.AdvancedParameters = value; else _advancedApiParameters.Text = value; }
+        get => _profileDraft.AdvancedParameters;
+        set { _profileDraft.AdvancedParameters = value; }
     }
     private string ProfileSaveMessage
-    { set { _profileDraft.SaveStatus = value; if (!WpfWorkspace.Enabled) _profileSaveStatus.Text = value; } }
+    { set { _profileDraft.SaveStatus = value; } }
     private string ProfileTestMessage
-    { set { _profileDraft.TestStatus = value; if (!WpfWorkspace.Enabled) _profileTestStatus.Text = value; } }
+    { set { _profileDraft.TestStatus = value; } }
     private void UpdateNativeProfileChoices()
     {
-        var all = _fusion!.State.Profiles.OrderBy(x => FusionConfiguration.MissingConnection(x.Value).Count > 0)
+        var all = _fusion!.AvailableProfiles().OrderBy(x => FusionConfiguration.MissingConnection(x.Value).Count > 0)
             .Select(pair => new ApiProfileChoice(pair.Key, _fusion.Name(pair.Key), FusionConfiguration.MissingConnection(pair.Value).Count > 0)).ToArray();
         var editor = all.AsEnumerable();
         if (_draftNew && _editingProfile is not null) editor = editor.Append(new(_editingProfile, ProfileDraftName, Unsaved: true));
@@ -26,8 +26,7 @@ public sealed partial class MainForm
     }
     private void FocusProfileName()
     {
-        if (WpfWorkspace.Enabled) ProfileNameFocusRequested?.Invoke();
-        else { _schemeName.Focus(); _schemeName.SelectAll(); }
+        ProfileNameFocusRequested?.Invoke();
     }
     internal void NativeRenameProfile() { FocusProfileName(); ProfileSaveMessage = "修改名称后点击“保存 API 方案”，所有引用保持不变。"; }
     internal void NativeNewProfile() => NewProfile();

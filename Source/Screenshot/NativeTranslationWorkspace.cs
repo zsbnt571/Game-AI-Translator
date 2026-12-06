@@ -33,13 +33,14 @@ internal sealed partial class WpfTranslationManager : WpfDetailTool
     private readonly NativeRecordGrid historyLines=new(("原文",30),("改前",28),("改后",28),("原因",14));
     private Dictionary<string,string> ruleConflicts=new(StringComparer.Ordinal);
     private Dictionary<string,TranslationNameBody.Usage> usages=new();
+    private ILookup<string,TranslationNameSightings.Row>? sightings;
     private TranslationReviewHistory.Entry[] journals=[];
     private TranslationWorkspaceStore.Document termDocument=new();
     private string savedKind="";
     private GameTerminology.View[] termRows=[];
     private readonly GameCharacterProfiles characterProfiles;
     private readonly NativeCharacterPanel termCharacter;
-    private readonly WC.TextBlock termCharacterNote=NativeDialogControls.Text("人物名称仍按术语设置翻译；性别设置仅在角色增强开启时使用。中文和已有译文保持不变。");
+    private readonly WC.TextBlock termCharacterNote=NativeDialogControls.Text("人名按术语表翻译。手动选男或女对所有目标语言都有效。要让 Fusion 自动判断性别，请打开“使用角色性别”。改性别不会自动重翻已有译文。在游戏详情页打开“角色性别”，选中人物，点“按新性别重翻相关句子（N 句）”可分批重翻。也可以在这里选中一句，点“重译所选”。手改过的译文会保留。");
     private GameCharacterWorkspaceRows.Row[] nameRows=[];
     private string selectedNameKey="";
     private bool onlyUnresolved;
@@ -177,9 +178,9 @@ internal sealed partial class WpfTranslationManager : WpfDetailTool
             var index=TranslationNameBody.Index(values.Where(v=>v.Text.Length>0).ToDictionary(v=>v.Source,v=>v.Text),d,TranslationNameBody.Known(store,d),syntax,TranslationNameBody.Evidence(store));
             var legacy=d.History.Select(e=>new TranslationReviewHistory.Entry(e.Id,e.At,e.Action,e.Changes.Select(c=>new TranslationReviewHistory.Line(c.Source,c.Before??a.GetValueOrDefault(c.Source),c.After??a.GetValueOrDefault(c.Source),c.Before,c.After)).ToArray()));
             var logs=TranslationReviewHistory.Read(store).Concat(d.PendingReview==null?[]:[d.PendingReview]).Concat(legacy).DistinctBy(j=>j.Id).OrderByDescending(j=>j.At).ToArray();
-            return(a,d,values,names:names.Rows(a),index,logs,conflicts);
+            return(a,d,values,names:names.Rows(a),index,logs,conflicts,sightings:TranslationNameSightings.Read(store).ToLookup(r=>r.Name));
         });
-        if(IsDisposed)return;automatic=loaded.a;rows=loaded.values;hasReadRows=true;manualSources=loaded.d.Manual.Keys.ToHashSet(StringComparer.Ordinal);journals=loaded.logs;termDocument=loaded.d;usages=loaded.index;ruleConflicts=loaded.conflicts;SetNameButton(originalPeople,loaded.d.OriginalPeople?"人名使用原文 · 开":"人名使用原文 · 关",false);hasHistory=journals.Length>0;refreshing=true;
+        if(IsDisposed)return;automatic=loaded.a;rows=loaded.values;hasReadRows=true;manualSources=loaded.d.Manual.Keys.ToHashSet(StringComparer.Ordinal);journals=loaded.logs;termDocument=loaded.d;usages=loaded.index;sightings=loaded.sightings;ruleConflicts=loaded.conflicts;SetNameButton(originalPeople,loaded.d.OriginalPeople?"人名使用原文 · 开":"人名使用原文 · 关",false);hasHistory=journals.Length>0;refreshing=true;
         try
         {
             termRows=loaded.names;characterProfiles.ObserveTerms(termRows.Where(n=>n.Kind=="人物"&&loaded.d.Terms.ContainsKey(n.Source)).Select(n=>n.Source));FilterTerms();
@@ -263,7 +264,8 @@ internal sealed partial class WpfTranslationManager : WpfDetailTool
         if(!DiscardEdit())return;
         bool enabled=!termDocument.OriginalPeople;
         var people=termRows.Where(r=>r.Kind=="人物" && termDocument.Terms.ContainsKey(r.Source)).ToDictionary(r=>r.Source,r=>(r.Kind,termDocument.LocalizedNames.GetValueOrDefault(r.Source)??(r.KeepOriginal?termDocument.NameAliases.GetValueOrDefault(r.Source)?.FirstOrDefault(v=>v!=r.Source)??r.Source:r.Translation),enabled));
-        await Task.Run(()=>store.ApplyNames(settings,syntax,automatic,people,enabled));await RefreshAsync();
+        if(await TermImpactDialog.EditAsync(DialogOwner,store,settings,syntax,people,UiLanguage.Text("人物"),
+            UiLanguage.Text(enabled?"人名使用原文 · 开":"人名使用原文 · 关"),enabled,()=>IsDisposed)!=null)await RefreshAsync();
     }
     private Task RetryAsync()=>RequestAsync(selectedSource.Length>0?[selectedSource]:[]);
     private async Task RetryNowAsync()
@@ -302,7 +304,9 @@ internal sealed partial class WpfTranslationManager : WpfDetailTool
     {
         string s=termSource.Text.Trim(),t=keepTerm.IsChecked==true?s:termText.Text.Trim();
         var choice=new Dictionary<string,(string Kind,string Localized,bool Keep)>{{s,(editKind.SelectedItem as string??"其他",termText.Text.Trim(),keepTerm.IsChecked==true)}};
-        var entry=await Task.Run(()=>store.ApplyNames(settings,syntax,automatic,choice,null));int count=entry.Lines.Length;
+        var entry=await TermImpactDialog.EditAsync(DialogOwner,store,settings,syntax,choice,s,t,isClosed:()=>IsDisposed);
+        if(entry==null)return;
+        int count=entry.Lines.Length;
         RememberTermEdit();
         await RefreshAsync();
         if(IsDisposed)return;
@@ -401,6 +405,12 @@ internal sealed partial class WpfTranslationManager : WpfDetailTool
         var matches=current==null?null:usages.GetValueOrDefault(current.Term.Source)?.Lines;
         if(onlyUnresolved && matches!=null)matches=matches.Where(line=>line.Unresolved).ToArray();
         string? ruleDetail=current==null?null:ruleConflicts.GetValueOrDefault(current.Term.Source);
+        var seen=current==null||sightings==null?[]:sightings[current.Term.Source].OrderByDescending(r=>r.Count).ToArray();
+        if(seen.Length>0){
+            var evidence=string.Join("\n\n",seen.Select(r=>r.Source+(r.Count>0?"  ×"+r.Count:"")+"\n"+r.ModelText+
+                (TargetNameGrammar.CountInNewTranslation(TranslationGlossary.FoldWidth(r.ModelText),TranslationGlossary.FoldWidth(current!.Term.Translation),settings.TargetLanguage)>0?"":"  · "+UiLanguage.Text("可核对"))));
+            ruleDetail=ruleDetail==null?evidence:ruleDetail+"\n"+evidence;
+        }
         bool found=matches is { Length:>0 };
         evidenceRows.Visibility=found?W.Visibility.Visible:W.Visibility.Collapsed;
         termEvidence.Visibility=found&&ruleDetail==null?W.Visibility.Collapsed:W.Visibility.Visible;
@@ -453,12 +463,6 @@ internal sealed partial class WpfTranslationManager : WpfDetailTool
     {
         var row=terms.CurrentRow?.Tag as GameCharacterWorkspaceRows.Row;
         characterOptions.Visibility=row?.Term.Kind=="人物"||row?.Character!=null?W.Visibility.Visible:W.Visibility.Collapsed;
-        if(!CharacterGenderEnhancementPolicy.SupportsLanguage(settings))
-        {
-            termCharacter.Visibility=W.Visibility.Collapsed;termCharacterNote.Visibility=W.Visibility.Visible;
-            termCharacterNote.Text=TranslationLanguagePolicy.Canonical(settings.TargetLanguage).StartsWith("zh")?"中文不需要性别设置。":"当前目标语言无需性别设置。";
-            return;
-        }
         termCharacter.SelectCharacter(row?.Character?.CharacterId??"");
         termCharacter.Visibility=row?.Character is null?W.Visibility.Collapsed:W.Visibility.Visible;
         termCharacterNote.Visibility=row?.Term.Kind=="人物"?W.Visibility.Visible:W.Visibility.Collapsed;

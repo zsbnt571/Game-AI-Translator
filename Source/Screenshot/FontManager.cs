@@ -43,7 +43,6 @@ public static class FontManager
     private static readonly ConditionalWeakTable<DesktopApplicationController,UiFontPool> ControllerFonts=new();
     public static void ApplyUi(DesktopApplicationController root, ApiSettings settings)
     {
-        if (root.HasLegacyWindow) { ApplyUi(root.LegacyWindow, settings); return; }
         var pool = ControllerFonts.GetValue(root, controller =>
         {
             var value = new UiFontPool();

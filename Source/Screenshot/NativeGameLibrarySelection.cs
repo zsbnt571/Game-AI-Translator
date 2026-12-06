@@ -45,12 +45,26 @@ internal sealed partial class NativeGameLibraryGrid
         selecting=true;Capture=true;selectionBox=Rectangle.Empty;
         boxScrollTimer??=new(){Interval=TimeSpan.FromMilliseconds(40)};boxScrollTimer.Tick-=BoxScrollTick;boxScrollTimer.Tick+=BoxScrollTick;boxScrollTimer.Start();Invalidate();SelectionChanged?.Invoke();
     }
+    internal void ParentScrolledWhileSelecting(int physicalDelta)
+    {
+        if(selecting && physicalDelta!=0)UpdateBoxSelection(new Point(boxPointer.X,boxPointer.Y+physicalDelta));
+    }
+    internal void EndBoxSelection()
+    {
+        if (!selecting) return;
+        selecting = false;
+        selectionBox = Rectangle.Empty;
+        wpfCanvas?.ClearSelectionDrawing();
+        boxScrollTimer?.Stop();
+        Capture = false;
+        Invalidate();
+    }
     private void BoxScrollTick(object? sender,EventArgs e)
     {
         if(!selecting){boxScrollTimer?.Stop();return;}
         int position=ShelfMode?boxPointer.X:boxPointer.Y,extent=ShelfMode?ContentViewport.Width:ContentViewport.Height;
         int step=position<S(18)?-S(16):position>extent-S(18)?S(16):0;
-        if(step!=0){SetScrollValue(ScrollValue+step);UpdateBoxSelection(boxPointer);}
+        if(step!=0)SetScrollValue(ScrollValue+step);
     }
     private void UpdateBoxSelection(Point point)
     {
@@ -58,6 +72,7 @@ internal sealed partial class NativeGameLibraryGrid
         var box=Rectangle.FromLTRB(Math.Min(boxStart.X,end.X),Math.Min(boxStart.Y,end.Y),Math.Max(boxStart.X,end.X),Math.Max(boxStart.Y,end.Y));
         selectionBox=new(box.X-scrollOffset.X,box.Y-scrollOffset.Y,box.Width,box.Height);selection=new(boxBefore);
         for(int i=0;i<tiles.Length;i++)if(selectionBox.IntersectsWith(BoundsFor(i)))selection.Add(tiles[i].Game.Id);
+        wpfCanvas?.UpdateSelectionDrawing();
         Invalidate();SelectionChanged?.Invoke();
     }
 

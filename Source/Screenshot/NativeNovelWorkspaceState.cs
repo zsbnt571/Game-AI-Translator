@@ -31,17 +31,15 @@ public sealed partial class MainForm
     // Keep the previous list visible during navigation, but never let its
     // selection be written under a different category's heading.
     private bool NovelRowsReady=>_novelRowsKey.Length>0&&(_selectedGame?.AdapterId!="wolf"||_novelRowsKey.StartsWith(NativeNovel.Scope+"|",StringComparison.Ordinal));
-    private JsonElement? NovelSelectedRow=>WpfWorkspace.Enabled?NativeNovel.Selected?.Source:_novelDataGrid.CurrentRow?.Tag as JsonElement?;
-    private string NovelValueInput {get=>WpfWorkspace.Enabled?NativeNovel.Value:_novelDataValue.Text;set{if(WpfWorkspace.Enabled){NativeNovel.Value=value;NativeNovelChanged?.Invoke();}else _novelDataValue.Text=value;}}
-    private string NovelDataFeedback {get=>WpfWorkspace.Enabled?NativeNovel.Feedback:_novelDataFeedback.Text;set{if(WpfWorkspace.Enabled){NativeNovel.Feedback=value;NativeNovelChanged?.Invoke();}else _novelDataFeedback.Text=value;}}
-    private string NovelSnapshotFeedback {get=>WpfWorkspace.Enabled?NativeNovel.SnapshotFeedback:_novelSnapshotFeedback.Text;set{if(WpfWorkspace.Enabled){NativeNovel.SnapshotFeedback=value;NativeNovelChanged?.Invoke();}else _novelSnapshotFeedback.Text=value;}}
-    private NovelStateRecord? NovelSelectedSnapshot=>WpfWorkspace.Enabled?NativeNovel.Snapshot:_novelSnapshots.SelectedItem as NovelStateRecord;
-    private void ClearNovelGrid(){if(WpfWorkspace.Enabled){NativeNovel.Rows=[];NativeNovel.CommonRows=[];NativeNovel.CommonCandidates=[];NativeNovel.Selected=null;NativeNovel.Value="";NativeNovelChanged?.Invoke();}else _novelDataGrid.Rows.Clear();}
+    private JsonElement? NovelSelectedRow=>NativeNovel.Selected?.Source;
+    private string NovelValueInput {get=>NativeNovel.Value;set{NativeNovel.Value=value;NativeNovelChanged?.Invoke();}}
+    private string NovelDataFeedback {get=>NativeNovel.Feedback;set{NativeNovel.Feedback=value;NativeNovelChanged?.Invoke();}}
+    private string NovelSnapshotFeedback {get=>NativeNovel.SnapshotFeedback;set{NativeNovel.SnapshotFeedback=value;NativeNovelChanged?.Invoke();}}
+    private NovelStateRecord? NovelSelectedSnapshot=>NativeNovel.Snapshot;
+    private void ClearNovelGrid(){NativeNovel.Rows=[];NativeNovel.CommonRows=[];NativeNovel.CommonCandidates=[];NativeNovel.Selected=null;NativeNovel.Value="";NativeNovelChanged?.Invoke();}
     private void SetNovelSnapshots(IEnumerable<NovelStateRecord> records)
     {
-        if(WpfWorkspace.Enabled){NativeNovel.Snapshots=records.ToArray();NativeNovel.Snapshot=NativeNovel.Snapshots.FirstOrDefault();NativeNovelChanged?.Invoke();return;}
-        _novelSnapshots.Items.Clear();foreach(var record in records)_novelSnapshots.Items.Add(record);if(_novelSnapshots.Items.Count>0)_novelSnapshots.SelectedIndex=0;
-    }
+NativeNovel.Snapshots=records.ToArray();NativeNovel.Snapshot=NativeNovel.Snapshots.FirstOrDefault();NativeNovelChanged?.Invoke();    }
     internal void NativeNovelSearch(string text)
     {
         if(NativeNovel.Scope=="common")return;

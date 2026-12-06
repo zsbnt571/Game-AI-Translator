@@ -98,6 +98,19 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
             foreach (var (category, link) in links)
             {
                 var p = UiTheme.Current; WpfThemeResources.SetButton(link, category == 10 ? AiToolsText.Text("AiTools") : host.WpfSettingsNames[category], null);
+                if (category is 0 or 3)
+                {
+                    link.ToolTip = UiLanguage.Text("第一次用先看这里");
+                    W.Automation.AutomationProperties.SetName(link, UiLanguage.Text(host.WpfSettingsNames[category]));
+                    // SetButton reuses the caption until the language or theme changes.
+                    if (link.Content is WC.DockPanel caption && caption.Children.Count == 1)
+                    {
+                        var star = new WC.TextBlock { Text = "★", Margin = new(5, 0, 0, 0), VerticalAlignment = W.VerticalAlignment.Center };
+                        WC.DockPanel.SetDock(star, WC.Dock.Right);
+                        caption.Children.Insert(0, star);
+                    }
+                }
+                if(category==10)link.Opacity=AiToolsAvailability.Enabled?1:.55;
                 link.BorderBrush = WpfDrawing.Brush(category == index ? p.Accent : p.Main); link.Background = WpfDrawing.Brush(category == index ? p.Control : p.Main);
                 link.Foreground = WpfDrawing.Brush(category == index ? p.Accent : p.Text);
             }
@@ -107,8 +120,12 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
                 if (index == 3) BuildProfilePage(body);
                 else if (index == 10)
                 {
-                    aiSettings ??= new(host.CreateAiToolsController(), ownsController: false);
-                    body.Children.Add(aiSettings);
+                    if(AiToolsAvailability.Enabled)
+                    {
+                        aiSettings ??= new(host.CreateAiToolsController(), ownsController: false);
+                        body.Children.Add(aiSettings);
+                    }
+                    else body.Children.Add(AiToolsAvailability.Preview(true));
                 }
                 else
                 {
@@ -223,8 +240,8 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
 public sealed partial class MainForm
 {
     internal string[] WpfSettingsNames => NativeSettingsNames;
-    internal bool WpfSettingsPreparing => _preparingSettings;
-    internal int WpfSettingsCategory => WpfWorkspace.Enabled ? _lastSettingsCategory : Math.Max(0, _settingsNavigation.SelectedIndex);
-    internal void WpfSelectSettings(int index) { if (WpfWorkspace.Enabled) NativeSelectSettings(index); else _settingsNavigation.SelectedIndex = index; }
+    internal bool WpfSettingsPreparing => false;
+    internal int WpfSettingsCategory => _lastSettingsCategory;
+    internal void WpfSelectSettings(int index) { NativeSelectSettings(index); }
     internal void NativePrepareProfilePage() => EnsureSettingsCategory(3);
 }

@@ -45,7 +45,7 @@ internal static class RpgTranslationCache
         foreach(var pair in valid)normalized[pair.Key]=pair.Value;
         return normalized;
     }
-    internal sealed record Loaded(string Path,Dictionary<string,string> Entries,bool NeedsSave,IReadOnlyDictionary<string,TranslationGlossaryCache.Receipt>? Receipts=null, IReadOnlySet<string>? PreparedLiterals=null);
+    internal sealed record Loaded(string Path,Dictionary<string,string> Entries,bool NeedsSave,IReadOnlyDictionary<string,TranslationGlossaryCache.Receipt>? Receipts=null, IReadOnlySet<string>? PreparedLiterals=null){internal IReadOnlySet<string>? PreparedSources {get;init;}}
     internal static Loaded Normalize(Loaded loaded,EmbeddedTextSyntax syntax)
     {
         if(syntax!=EmbeddedTextSyntax.Generic)return loaded;
@@ -89,13 +89,16 @@ internal static class RpgTranslationCache
     private static string DirectoryFor(string exe,TranslationCacheScope scope)
         =>TranslationCacheReset.DirectoryFor(exe,scope);
     internal static Loaded Load(string exe,ApiSettings settings,TranslationCacheScope scope=TranslationCacheScope.Native)
+        =>Load(exe,settings,scope,null);
+    internal static Loaded Load(string exe,ApiSettings settings,TranslationCacheScope scope,RpgStartupChecks? checks)
     {
         using var renpyScope=RenpyTranslationText.ForGame(exe);
         using var wolfScope=GameTranslationLiterals.ForGame(exe);
-        var local=LoadLocal(exe,settings,scope);
-        if(scope==TranslationCacheScope.Native)local=CatalogTranslationPreparation.Merge(exe,settings,local);
+        var local=LoadLocal(exe,settings,scope);checks?.Mark("local-cache");
+        if(scope==TranslationCacheScope.Native)local=CatalogTranslationPreparation.Merge(exe,settings,local,checks);
+        checks?.Mark("prepared-merge");
         var reused=TranslationMemory.Reuse(exe,settings,scope,false,local);
-        return scope==TranslationCacheScope.Native?RpgLocalizedMigration.Reuse(exe,settings,reused):reused;
+        return RemovedTypingPrefixes.Project(scope==TranslationCacheScope.Native?RpgLocalizedMigration.Reuse(exe,settings,reused):reused);
     }
     internal static Loaded LoadLocal(string exe,ApiSettings settings,TranslationCacheScope scope)
     {
@@ -139,7 +142,7 @@ internal static class RpgTranslationCache
     // exposes the same source as writable. Unreal may preload them into a separate
     // lookup-only startup map; live widget checks still grant writeback authority.
     internal static Loaded LoadDisplay(string exe,ApiSettings settings,TranslationCacheScope scope=TranslationCacheScope.Native)
-        =>TranslationMemory.Reuse(exe,settings,scope,true,LoadDisplayLocal(exe,settings,scope));
+        =>RemovedTypingPrefixes.Project(TranslationMemory.Reuse(exe,settings,scope,true,LoadDisplayLocal(exe,settings,scope)));
     internal static Loaded LoadDisplayLocal(string exe,ApiSettings settings,TranslationCacheScope scope)
     {
         string path=Path.Combine(DirectoryFor(exe,scope),Id(settings,Endpoint(settings.ApiUrl))+".display.json");

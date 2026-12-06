@@ -22,17 +22,7 @@ public sealed partial class MainForm
 
     private void RefreshRenpyDataNames()
     {
-        if(WpfWorkspace.Enabled){RefreshNativeRenpyNames();return;}
-        // A translation arriving in the background must never reset an edit or selection.
-        foreach(DataGridViewRow cell in _renpyDataGrid.Rows)
-            if(cell.Tag is System.Text.Json.JsonElement row)
-            {
-                string name=row.GetProperty("name").GetString()!;
-                cell.Cells[0].Value=RenpyDataLabel(name);
-                cell.Cells[0].ToolTipText=_renpyDataPresentation.Notes.ContainsKey(name)?"你的备注":SelectedScriptTranslationSession()?.Labels?.Lookup(RenpyDataPresentation.Readable(name)).Length>0?"机器译名，请结合原文和当前值核对":"通用词义提示";
-            }
-        if(SelectedScriptTranslationSession()?.Labels is {} labels)RenpyNamesStatus=labels.Status.Length>0?labels.Status:"译名已更新，原文和游戏变量保持不变。";
-    }
+RefreshNativeRenpyNames();    }
 
     private void RequestRenpyDataNames()=>RequestRenpyNamesCore(false);
     private void RequestRenpyNamesCore(bool automatic)
@@ -65,7 +55,7 @@ public sealed partial class MainForm
         try
         {
             next.Save(game.ExePath);_renpyDataPresentation=next;
-            if(WpfWorkspace.Enabled)NativeRenpy.Favorite.Text=next.Favorites.Contains(name)?"移出常用":"加入常用";else _renpyDataFavorite!.Text=next.Favorites.Contains(name)?"移出常用":"加入常用";
+            NativeRenpy.Favorite.Text=next.Favorites.Contains(name)?"移出常用":"加入常用";
             RefreshRenpyDataNames();
             if(favorite&&RenpyScope==4)FilterRenpyData();
             RenpyNamesStatus=favorite?(next.Favorites.Contains(name)?"已加入“我的常用”。":"已移出常用。"):"备注已保存，游戏变量名未改变。清空备注再保存可恢复自动名称。";

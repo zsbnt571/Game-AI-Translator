@@ -89,17 +89,15 @@ internal static class PortableDataStorage
         if(Directory.Exists(target))Directory.Delete(target,false);
         Directory.Move(stage,target);
     }
+    internal static void WriteEncoded(string path,Action<Stream> encode,bool overwrite=true)
+    {
+        using var output=new MemoryStream();
+        encode(output);
+        TranslationStorage.WriteBytes(path,output.ToArray(),overwrite:overwrite);
+    }
     internal static void WriteJson<T>(string path,T value)
     {
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-        AtomicDataRead.VerifyWritable(path);
-        var temp=path+"."+Guid.NewGuid().ToString("N")+".pending";
-        try
-        {
-            using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            {JsonSerializer.Serialize(stream,value,new JsonSerializerOptions{WriteIndented=true});stream.Flush(true);}
-            if(File.Exists(path))File.Replace(temp,path,path+".previous");else File.Move(temp,path);
-        }
-        finally{if(File.Exists(temp))File.Delete(temp);}
+        byte[] bytes=JsonSerializer.SerializeToUtf8Bytes(value,new JsonSerializerOptions{WriteIndented=true});
+        TranslationStorage.WriteBytes(path,bytes,path+".previous");
     }
 }

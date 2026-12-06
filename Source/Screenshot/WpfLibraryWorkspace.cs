@@ -7,7 +7,7 @@ namespace ScreenshotTranslationUiTester;
 internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
 {
     private readonly ILibraryWorkspaceHost host;
-    private readonly WC.TextBlock heading=new(),count=new(),status=new(),navigationTitle=new(),placeholder=new(){IsHitTestVisible=false,VerticalAlignment=W.VerticalAlignment.Center,Margin=new W.Thickness(34,0,10,0)};
+    private readonly WC.TextBlock heading=new(),count=new(),status=new(),navigationTitle=new(),placeholder=new(){TextTrimming=W.TextTrimming.CharacterEllipsis,TextWrapping=W.TextWrapping.NoWrap,IsHitTestVisible=false,VerticalAlignment=W.VerticalAlignment.Center,Margin=new W.Thickness(34,0,10,0)};
     private readonly WC.TextBox search=new(){Height=34,MaxWidth=430,HorizontalAlignment=W.HorizontalAlignment.Stretch};
     private readonly WC.ComboBox filter=new(){Width=125,Height=34};
     private readonly WC.CheckBox showNames=new(){VerticalAlignment=W.VerticalAlignment.Center,Margin=new(12,3,0,3)},showFrames=new(){VerticalAlignment=W.VerticalAlignment.Center,Margin=new(12,3,0,3)};
@@ -78,6 +78,7 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
         import=WpfThemeResources.Button("导入游戏","plus",host.WpfImport,true);importMenu=WpfThemeResources.Button("","down",host.WpfImportMenu,true);importMenu.Margin=new W.Thickness(8,0,0,0);importMenu.Padding=new W.Thickness(7);
         if(host is MainForm main182)
         {
+            actions.Children.Add(WpfThemeResources.Button("旧组件清单","list",()=>main182.OpenComponentInventory()));
             var tasks182=WpfThemeResources.Button("后台任务","list",()=>{_=main182.OpenCatalogJobs182(showRecords:true);});
             W.Automation.AutomationProperties.SetAutomationId(tasks182,"LibraryCatalogJobs182");actions.Children.Add(tasks182);
         }
@@ -95,6 +96,7 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
         searchFrame.SetBinding(WidthProperty,new System.Windows.Data.Binding("ActualWidth"){Source=filters,Converter=new SearchWidthConverter()});
         searchFrame.Children.Add(search);search.Padding=new W.Thickness(34,6,10,6);
         searchFrame.Children.Add(placeholder);
+        search.SetBinding(ToolTipProperty,TrimmedCaption.Tip(placeholder));
         W.Automation.AutomationProperties.SetAutomationId(search, "LibrarySearch");
         WpfSearchInteraction.AddClearButton(searchFrame, search);
         WpfSearchInteraction.EnableFind(this, search);
@@ -124,8 +126,8 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
             displayOptions.Visibility=compact?W.Visibility.Collapsed:W.Visibility.Visible;
             displayButton.Visibility=compact?W.Visibility.Visible:W.Visibility.Collapsed;
         };
-        W.Automation.AutomationProperties.SetName(search,UiLanguage.Text("搜索名称、标签或便签"));search.ToolTip=UiLanguage.Text("搜索名称、标签或便签");
-        WpfUiLanguage.Property(search,W.Automation.AutomationProperties.NameProperty,"搜索名称、标签或便签");WpfUiLanguage.Property(search,W.FrameworkElement.ToolTipProperty,"搜索名称、标签或便签");
+        W.Automation.AutomationProperties.SetName(search,UiLanguage.Text("搜索名称、标签或便签"));
+        WpfUiLanguage.Property(search,W.Automation.AutomationProperties.NameProperty,"搜索名称、标签或便签");
         var view=new WC.StackPanel{Orientation=WC.Orientation.Horizontal,VerticalAlignment=W.VerticalAlignment.Center};
         view.Children.Add(filter);covers=WpfThemeResources.Button("","grid",()=>{host.WpfSetLibraryList(false);Refresh();},true);list=WpfThemeResources.Button("","list",()=>{host.WpfSetLibraryList(true);Refresh();});
         covers.Margin=list.Margin=new W.Thickness(10,0,0,0);covers.Padding=list.Padding=new W.Thickness(7);view.Children.Add(covers);view.Children.Add(list);WC.Grid.SetColumn(view,1);filters.Children.Add(view);WC.Grid.SetRow(filters,1);body.Children.Add(filters);
@@ -150,7 +152,7 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
         filter.SelectionChanged+=(_,_)=>{if(!refreshing)host.WpfFilterIndex=filter.SelectedIndex;};
         filter.PreviewMouseWheel+=(_,e)=>{if(!filter.IsDropDownOpen)e.Handled=true;};
         AllowDrop=true;DragOver+=(_,e)=>{e.Effects=e.Data.GetDataPresent(W.DataFormats.FileDrop)?W.DragDropEffects.Copy:W.DragDropEffects.None;e.Handled=true;};
-        Drop+=async(_,e)=>{if(e.Data.GetData(W.DataFormats.FileDrop) is string[] files)await host.WpfImportPaths(files);};
+        Drop+=async(_,e)=>await ImportDroppedFiles(e.Data);
         host.WpfStatusChanged+=RefreshStatus;
         Refresh();
     }
@@ -168,6 +170,8 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
         status.Text=show?host.WpfStatusText:string.Empty;
         status.Visibility=show?W.Visibility.Visible:W.Visibility.Collapsed;
     }
+    internal Task ImportDroppedFiles(W.IDataObject data)=>DesktopActionErrors.Run(()=>
+        data.GetData(W.DataFormats.FileDrop) is string[] files?host.WpfImportPaths(files):Task.CompletedTask);
     internal void Refresh()
     {
         refreshing=true;
@@ -232,7 +236,7 @@ public sealed partial class MainForm
     internal string WpfLibraryHeading=>UiLanguage.Text(LibraryHeadingText);
     internal string WpfLibraryCount=>LibraryCountText;
     internal string WpfStatusText=>UiLanguage.Text(DesktopStatus);
-    internal string WpfStatusSource=>WpfWorkspace.Enabled ? DesktopStatus : UiLanguage.Source(_statusLabel);
+    internal string WpfStatusSource=>DesktopStatus;
     internal string WpfRetentionText=>LibraryRetentionText;
     internal event Action? WpfStatusChanged;
     internal string WpfSearchText{get=>LibrarySearchText;set=>LibrarySearchText=value;}
@@ -240,13 +244,12 @@ public sealed partial class MainForm
     internal string[] WpfFilterItems=>["全部游戏","已保存","最近玩过","有书签"];
     internal bool WpfShowShelf=>_showRecentShelf;
     internal bool WpfListMode=>_libraryGrid.ListMode;
-    internal double WpfShelfHeight=>_recentShelf.ShelfContentHeight*96d/_recentShelf.DeviceDpi;
     internal string WpfUpperSection=>LibraryUpperSectionText;
     internal string WpfLowerSection=>LibraryLowerSectionText;
     internal W.FrameworkElement? WpfUpperHeader {get;set;}
     internal W.FrameworkElement? WpfLowerHeader {get;set;}
     internal void WpfImport()=>ChooseLibraryGame();
-    internal async void WpfEditRetention()=>await EditLibraryRetentionAsync();
+    internal async void WpfEditRetention()=>await DesktopActionErrors.Run(EditLibraryRetentionAsync);
     internal Task WpfImportPaths(string[] files)=>ImportLibraryPathsAsync(files,true);
     internal void WpfSetLibraryList(bool list)=>_libraryGrid.SetListMode(list);
     internal void WpfSectionMenu(bool upper)=>ShowLibrarySectionMenu(upper,upper?WpfUpperHeader:WpfLowerHeader);
@@ -257,16 +260,13 @@ public sealed partial class MainForm
     }
     internal void WpfImportMenu()
     {
-        var menu=new WorkspaceMenu{Font=Font};menu.AddAction("选择游戏程序（可多选）","game",(_,_)=>ChooseLibraryGame());menu.AddAction("扫描文件夹","folder",async(_,_)=>await ImportLibraryFolderAsync());
-        menu.AddAction("找回失效游戏…","folder",async(_,_)=>await FindMissingLibraryGames());
+        var menu=new WorkspaceMenu{Font=Font};menu.AddAction("选择游戏程序（可多选）","game",(_,_)=>ChooseLibraryGame());menu.AddAction("扫描文件夹","folder",async(_,_)=>await DesktopActionErrors.Run(()=>ImportLibraryFolderAsync()));
+        menu.AddAction("找回失效游戏…","folder",async(_,_)=>await DesktopActionErrors.Run(FindMissingLibraryGames));
         // Keep the popup alive through its click callback; dispose on the next UI turn.
         menu.Closed+=(_,_)=>BeginInvoke((Action)(()=>menu.Dispose()));menu.Show(Cursor.Position);
     }
     internal void WpfLibraryAttached()
     {
-        if(!WpfWorkspace.Enabled){var grid=(GameLibraryGrid)_libraryGrid;var recent=(GameLibraryGrid)_recentShelf;grid.Dock=recent.Dock=DockStyle.None;_=grid.Handle;_=recent.Handle;}
         if(_libraryNavigation is LibraryNavigationTree legacy){legacy.Dock=DockStyle.None;_=legacy.Handle;}NativeLibraryPresentation();
-        if (!WpfWorkspace.Enabled) UiLanguage.Bind(_statusLabel);
-        if (!WpfWorkspace.Enabled) _statusLabel.TextChanged+=(_,_)=>WpfStatusChanged?.Invoke();
     }
 }

@@ -73,12 +73,16 @@ internal sealed partial class WpfTranslationEditions
                     string x=left.Snapshot().Terms[key],y=right.Snapshot().Terms[key];
                     var row=new C.WrapPanel();
                     row.Children.Add(NativeDialogControls.Text(key));
-                    void Option(string value,TranslationWorkspaceStore target){
+                    void Option(string value,TranslationWorkspaceStore target,ApiSettings profile,string exe){
                         row.Children.Add(WpfThemeResources.Button(value,"check",()=>_=Run(async()=>{
-                            await Task.Run(()=>target.SetTerm(key,value));await CompareSelected();
+                            var syntax=await Task.Run(()=>EmbeddedGameAdapters.TextSyntax(GameDetector.Detect(exe)));
+                            var kind=target.Snapshot(true).NameKinds.GetValueOrDefault(key)??"其他";
+                            var changes=new Dictionary<string,(string,string,bool)>{{key,(kind,value,key==value)}};
+                            if(await TermImpactDialog.EditAsync(DialogOwner,target,profile,syntax,changes,key,value,isClosed:()=>IsDisposed)!=null)
+                                await CompareSelected();
                         })));
                     }
-                    Option(x,right);Option(y,left);details.Children.Add(row);
+                    Option(x,right,choice.Text.Bind(choice.Text.Settings),choice.Game.ExePath);Option(y,left,a.Bind(settings),game.ExePath);details.Children.Add(row);
                 }
             }else{
                 if(data.Conflicts.Length>0)details.Children.Add(NativeDialogControls.Text(UiLanguage.Text("术语冲突")+ " · "+string.Join("、",data.Conflicts)));

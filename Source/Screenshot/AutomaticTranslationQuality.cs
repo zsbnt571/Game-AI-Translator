@@ -9,14 +9,40 @@ internal static class AutomaticTranslationQuality
     internal static bool Valid(string source,string text,ApiSettings settings,IReadOnlyDictionary<string,string>? terms=null,EmbeddedTextSyntax syntax=EmbeddedTextSyntax.Generic)
         =>Reason(source,text,settings,terms,syntax).Length==0;
     internal static bool Soft(string reason)=>reason is "term-mismatch" or "untranslated-content";
+    internal static bool Valid(string source,string text,ApiSettings settings,IReadOnlyDictionary<string,string>? terms,EmbeddedTextSyntax syntax,IReadOnlySet<string> skipped)
+        =>Reason(source,text,settings,terms,syntax,skipped).Length==0;
+    internal static bool Displayable(string source,string text,ApiSettings settings,IReadOnlyDictionary<string,string>? terms,EmbeddedTextSyntax syntax,IReadOnlySet<string> skipped)
+        =>Displayable(source,text,Reason(source,text,settings,terms,syntax,skipped));
     // Readable provisional text may be displayed while the queue repairs it.
     // An unchanged foreign sentence is not a translation and cannot replace a
     // previously useful result. Valid remains the stricter completion contract.
     internal static bool Displayable(string source,string text,ApiSettings settings,IReadOnlyDictionary<string,string>? terms=null,EmbeddedTextSyntax syntax=EmbeddedTextSyntax.Generic)
     {
-        string reason=Reason(source,text,settings,terms,syntax);
+        return Displayable(source,text,Reason(source,text,settings,terms,syntax));
+    }
+    internal static bool Displayable(string source,string text,string reason)
+    {
         return reason.Length==0||Soft(reason)&&
             !string.Equals(TranslationLanguagePolicy.Plain(source).Trim(),TranslationLanguagePolicy.Plain(text).Trim(),StringComparison.Ordinal);
+    }
+    internal static string Reason(string source,string text,ApiSettings settings,IReadOnlyDictionary<string,string>? terms,EmbeddedTextSyntax syntax,IReadOnlySet<string> skipped)
+    {
+        if(skipped.Count>0 && source.Contains('\n'))
+        {
+            var lines=source.ReplaceLineEndings("\n").Split('\n');
+            var target=text.ReplaceLineEndings("\n").Split('\n');
+            if(lines.Length==target.Length)
+            {
+                var editable=Enumerable.Range(0,lines.Length).Where(i=>lines[i]!=target[i] || !skipped.Contains(lines[i])).ToArray();
+                if(editable.Length!=lines.Length)
+                {
+                    if(!TranslationWorkspaceStore.Valid(source,text,syntax))return "placeholder-mismatch";
+                    return editable.Length==0?"":Reason(string.Join("\n",editable.Select(i=>lines[i])),
+                        string.Join("\n",editable.Select(i=>target[i])),settings,terms,syntax);
+                }
+            }
+        }
+        return Reason(source,text,settings,terms,syntax);
     }
     internal static string Reason(string source,string text,ApiSettings settings,IReadOnlyDictionary<string,string>? terms=null,EmbeddedTextSyntax syntax=EmbeddedTextSyntax.Generic)
     {
@@ -47,7 +73,7 @@ internal static class AutomaticTranslationQuality
             &&!Regex.IsMatch(visibleSource.TrimStart(),introduction,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))return "nontranslation-output";
         if(syntax==EmbeddedTextSyntax.Generic&&EmbeddedTextContinuity.HasFormatArtifact(source,text))return "format-artifact";
         if(OnlyChangedNames(visibleSource,visibleText,settings,terms??settings.RequestTerms))return "untranslated-prose";
-        if(TranslationGlossary.MissingTranslation(source,text,terms??settings.RequestTerms,settings,syntax))return "term-mismatch";
+
         if(TranslationLanguageSpans.UnchangedEligibleText(visibleSource,visibleText,settings,terms:terms))return "untranslated-content";
         if(TranslationLanguageSpans.ResidualJapanese(source,text,settings,terms??settings.RequestTerms,syntax))return "untranslated-content";
         if(!FusionConfiguration.NormalizeLanguage(settings.TargetLanguage).StartsWith("zh",StringComparison.OrdinalIgnoreCase))return "";

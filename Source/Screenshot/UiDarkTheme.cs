@@ -24,9 +24,7 @@ internal static class UiDarkTheme
     }
     internal static void Apply(DesktopApplicationController root)
     {
-        if(root.HasLegacyWindow)Apply(root.LegacyWindow);
-        else { root.BackColor=WindowBackground;root.ForeColor=TextPrimary; }
-    }
+root.BackColor=WindowBackground;root.ForeColor=TextPrimary;     }
 
     private static void ApplyOne(Control control)
     {

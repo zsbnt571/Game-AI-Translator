@@ -84,9 +84,7 @@ internal sealed class AiTaskStore(string root)
         AppDataPaths.RejectReparsePoints(destination);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(task, Json);
         if (bytes.Length > 8 * 1024 * 1024) throw new AiToolsException("context_limit");
-        var temporary = Path.Combine(root, task.Id + "." + Guid.NewGuid().ToString("N") + ".tmp");
-        using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { file.Write(bytes); file.Flush(true); }
-        File.Move(temporary, destination, true);
+        TranslationStorage.WriteBytes(destination,bytes);
     }
 }
 

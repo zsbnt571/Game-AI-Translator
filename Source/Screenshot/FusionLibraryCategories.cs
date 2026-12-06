@@ -20,7 +20,7 @@ public sealed partial class MainForm
                 catch(Exception ex){ShowFusionError(ex);}
             });
         }
-        if(WpfWorkspace.Enabled)WpfNativeMenus.Show(_folderContext,point:point,nativeAnchor:_libraryNavigation.NativeView);else _folderContext.Show((Control)_libraryNavigation,point);
+        WpfNativeMenus.Show(_folderContext,point:point,nativeAnchor:_libraryNavigation.NativeView);
     }
     private void RenameLibraryCategory(string category,string name)
     {
@@ -56,6 +56,6 @@ public sealed partial class MainForm
         if(_libraryTag==category){_libraryTag="";_libraryScope="home";}
         if(legacyIds.Contains(_libraryCollection)){_libraryCollection="";_libraryScope="home";}
         ScheduleLibraryRefresh();
-        if(_statusLabel is not null)DesktopStatus="已删除分类“"+category+"”，游戏和磁盘文件保留。";
+        
     }
 }

@@ -22,7 +22,7 @@ internal sealed class NativeTranslationLibraryDialog : NativeDialogWindow
         var root=new WC.Grid{Margin=new(22)};
         root.RowDefinitions.Add(new(){Height=W.GridLength.Auto});root.RowDefinitions.Add(new(){Height=new(1,W.GridUnitType.Star)});root.RowDefinitions.Add(new(){Height=W.GridLength.Auto});
         var title=NativeDialogControls.Text("提示词预设与词库",23);title.FontWeight=W.FontWeights.Bold;
-        search.MinWidth=280;search.MaxWidth=440;search.ToolTip="搜索名称或说明";Identify(search,"TranslationLibrarySearch");filter.Width=135;
+        search.MinWidth=280;search.MaxWidth=440;search.ToolTip="搜索名称或说明";WpfUiLanguage.Property(search,W.FrameworkElement.ToolTipProperty);Identify(search,"TranslationLibrarySearch");filter.Width=135;
         presetTab=NativeDialogControls.Button("提示词预设",()=>{packs=false;Render();});Identify(presetTab,"LibraryPresets");
         packTab=NativeDialogControls.Button("词库",()=>{packs=true;Render();});Identify(packTab,"LibraryPacks");
         var add=NativeDialogControls.Button("新建",()=>Try(()=>Edit(null,null)));Identify(add,"LibraryNew");

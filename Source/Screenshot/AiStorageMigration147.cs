@@ -155,7 +155,7 @@ internal static class AiStorageMigration147
             string next = Path.Combine(target, "harness", "projects", id);
             task["Workspace"] = next;
             // Atomic replacement inside our private stage only; original metadata remains intact.
-            string temporary = path + ".rebound"; File.WriteAllText(temporary, task.ToJsonString(new() { WriteIndented = true })); File.Move(temporary, path, true);
+            TranslationStorage.WriteBytes(path,System.Text.Encoding.UTF8.GetBytes(task.ToJsonString(new() { WriteIndented = true })));
             changes.Add(new(id, workspace, next));
         }
         return changes;

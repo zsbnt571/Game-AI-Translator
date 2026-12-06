@@ -12,7 +12,11 @@ public static class TranslationProviderRegistry
         new Dictionary<TranslationProviderKind, TranslationProviderDescriptor>
         {
             [TranslationProviderKind.OpenAiCompatible] = new(TranslationProviderKind.OpenAiCompatible,
-                "openai-compatible", "OpenAI Compatible", service => new OpenAiCompatibleProvider(service))
+                "openai-compatible", "OpenAI Compatible", service => new OpenAiCompatibleProvider(service)),
+            [TranslationProviderKind.GoogleTranslate] = new(TranslationProviderKind.GoogleTranslate,
+                "google-translate", "Google Translate", service => new TranslationServiceProvider(service, "google-translate")),
+            [TranslationProviderKind.BingTranslator] = new(TranslationProviderKind.BingTranslator,
+                "bing-translator", "Bing Translator", service => new TranslationServiceProvider(service, "bing-translator"))
         };
 
     public static IReadOnlyCollection<TranslationProviderDescriptor> All => Providers.Values.ToArray();
@@ -20,9 +24,11 @@ public static class TranslationProviderRegistry
         Providers.TryGetValue(kind, out var descriptor) ? descriptor : Providers[TranslationProviderKind.OpenAiCompatible];
 }
 
-public sealed class OpenAiCompatibleProvider(TranslationService service) : ITranslationProvider
+public sealed class OpenAiCompatibleProvider(TranslationService service) : TranslationServiceProvider(service, "openai-compatible");
+
+public class TranslationServiceProvider(TranslationService service, string providerId) : ITranslationProvider
 {
-    public string ProviderId => "openai-compatible";
+    public string ProviderId => providerId;
     public Task<TranslationBatchResult> TranslateAsync(IReadOnlyList<TranslationItem> items, ApiSettings settings,
         IProgress<TranslationProgress>? progress, CancellationToken cancellationToken) =>
         service.TranslateBatchAsync(items, settings, progress, cancellationToken);
@@ -141,9 +147,11 @@ public static class ApiSettingsSnapshot
 {
     public static ApiSettings Copy(ApiSettings s) => new()
     {
-        SettingsSchemaVersion = s.SettingsSchemaVersion, TypographyConfigVersion=s.TypographyConfigVersion, ApiUrl = s.ApiUrl, ApiKey = s.ApiKey, AllowEmptyApiKey=s.AllowEmptyApiKey, Model = s.Model, RefusalModel = s.RefusalModel, RefusalProfileId = s.RefusalProfileId,
+        SettingsSchemaVersion = s.SettingsSchemaVersion, TypographyConfigVersion=s.TypographyConfigVersion, ApiUrl = s.ApiUrl, ApiKey = s.ApiKey, StreamBatches=s.StreamBatches, OnStreamRow=s.OnStreamRow, OnStreamFallback=s.OnStreamFallback, AllowEmptyApiKey=s.AllowEmptyApiKey, Model = s.Model, RefusalModel = s.RefusalModel, RefusalProfileId = s.RefusalProfileId,
         TargetLanguage = s.TargetLanguage, OcrLanguage = s.OcrLanguage, AdvancedApiParameters = s.AdvancedApiParameters,
+        ChoiceContextEnabled=s.ChoiceContextEnabled, TranslateBundledByDefault=s.TranslateBundledByDefault,
         CharacterGenderEnhancementEnabled=s.CharacterGenderEnhancementEnabled, CharacterGenderEnhancementEpoch=s.CharacterGenderEnhancementEpoch,
+        ProblemRecordsEnabled=s.ProblemRecordsEnabled, ShowTruncatedTextOnHover = s.ShowTruncatedTextOnHover,
         FirstByteTimeoutSeconds = s.FirstByteTimeoutSeconds, RequestTimeoutSeconds = s.RequestTimeoutSeconds,
         CleanupStrength = s.CleanupStrength, OcrEngine = s.OcrEngine, VisualModel = s.VisualModel,
         StructuredGroupingEnabled = s.StructuredGroupingEnabled, RoleClassificationEnabled = s.RoleClassificationEnabled,
@@ -157,7 +165,7 @@ public static class ApiSettingsSnapshot
         ProviderDisplayName = s.ProviderDisplayName, TranslationStyle = s.TranslationStyle,
         PromptPresetId=s.PromptPresetId,PromptPresetText=s.PromptPresetText,GlossaryPackIds=[..s.GlossaryPackIds],LibraryPacks=s.LibraryPacks,
         CustomTranslationPrompt = s.CustomTranslationPrompt, RequestKind = s.RequestKind, CatalogLanguageHint=s.CatalogLanguageHint, PreserveIdentifiers = s.PreserveIdentifiers,
-        PersonReview=s.PersonReview,RequestTerms=s.RequestTerms,RequestNames=s.RequestNames,NameTitleSources=s.NameTitleSources,RequestTermsGuidance=s.RequestTermsGuidance,
+        PersonReview=s.PersonReview,RequestActorNames=s.RequestActorNames,RequestControlCodes=s.RequestControlCodes,RequestTerms=s.RequestTerms,RequestNames=s.RequestNames,NameTitleSources=s.NameTitleSources,RequestTermsGuidance=s.RequestTermsGuidance,
         PreserveNumbers = s.PreserveNumbers, PreserveVariables = s.PreserveVariables,
         TranslationMode = s.TranslationMode, TranslationPromptProfile = s.TranslationPromptProfile,
         TranslationPromptVersion = s.TranslationPromptVersion, GlossaryVersion = s.GlossaryVersion, TranslationEditionId=s.TranslationEditionId, TranslationStorageKey=s.TranslationStorageKey, TextProfileName=s.TextProfileName, TextProfileId=s.TextProfileId,

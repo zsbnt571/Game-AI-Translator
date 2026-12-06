@@ -8,7 +8,13 @@ namespace ScreenshotTranslationUiTester;
 // binding. Keep occurrences before source deduplication, and keep unknown
 // positions explicitly unknown rather than inventing an offset.
 internal sealed record CatalogTextOrigin(string Text,string File,string Location,string ContentHash,
-    string Kind,string Encoding="",string Container="",string Language="",string SchemaFile="",string SchemaHash="",string Context="");
+    string Kind,string Encoding="",string Container="",string Language="",string SchemaFile="",string SchemaHash="",string Context="")
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ChoicePrevious {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ChoiceLocation {get;init;}
+}
 internal sealed class CatalogOrigins
 {
     private readonly List<CatalogTextOrigin> items=[];
@@ -32,27 +38,28 @@ internal sealed class CatalogOrigins
     {
         int nodes=0;
         string Escape(string name)=>name.Replace("~","~0").Replace("/","~1");
-        void AddText(JsonElement value,string pointer,string kind,int depth=0)
+        void AddText(JsonElement value,string pointer,string kind,int depth=0,string[]? choicePrevious=null)
         {
             if(depth>48||++nodes>1000000){Truncated=true;return;}
-            if(value.ValueKind==JsonValueKind.String)Add(new(value.GetString()!,file,pointer,hash,kind,"json-unicode",container));
+            if(value.ValueKind==JsonValueKind.String)Add(new(value.GetString()!,file,pointer,hash,kind,"json-unicode",container){ChoicePrevious=choicePrevious});
             else if(value.ValueKind==JsonValueKind.Array)
-            {int i=0;foreach(var item in value.EnumerateArray())AddText(item,pointer+"/"+i++,kind,depth+1);}
+            {int i=0;foreach(var item in value.EnumerateArray())AddText(item,pointer+"/"+i++,kind,depth+1,choicePrevious);}
         }
-        void Walk(JsonElement node,string pointer,int depth=0)
+        void Walk(JsonElement node,string pointer,int depth=0,string[]? choicePrevious=null)
         {
             if(Truncated)return;
             if(depth>48||++nodes>1000000){Truncated=true;return;}
             if(node.ValueKind==JsonValueKind.Array)
             {
                 int i=0;foreach(var child in node.EnumerateArray())
-                {if(child.ValueKind is JsonValueKind.Object or JsonValueKind.Array)Walk(child,pointer+"/"+i,depth+1);i++;}return;
+                {if(child.ValueKind is JsonValueKind.Object or JsonValueKind.Array)Walk(child,pointer+"/"+i,depth+1,
+                    child.ValueKind==JsonValueKind.Object&&child.TryGetProperty("code",out var c)&&c.ValueKind==JsonValueKind.Number&&c.TryGetInt32(out int id)&&id==102?GameChoiceGroup.PreviousPages(node,i):null);i++;}return;
             }
             if(node.ValueKind!=JsonValueKind.Object)return;
             if(node.TryGetProperty("code",out var code)&&code.ValueKind==JsonValueKind.Number&&code.TryGetInt32(out int command)&&node.TryGetProperty("parameters",out var args)&&args.ValueKind==JsonValueKind.Array)
             {
                 if(command is 401 or 405&&args.GetArrayLength()>0)AddText(args[0],pointer+"/parameters/0","dialogue");
-                else if(command==102&&args.GetArrayLength()>0)AddText(args[0],pointer+"/parameters/0","choice");
+                else if(command==102&&args.GetArrayLength()>0)AddText(args[0],pointer+"/parameters/0","choice",choicePrevious:choicePrevious);
                 else if(command is 320 or 324 or 325&&args.GetArrayLength()>1)AddText(args[1],pointer+"/parameters/1","display-name");
                 else if(command==101&&args.GetArrayLength()>4)AddText(args[4],pointer+"/parameters/4","speaker");
                 // Event script, resource and control parameters stay opaque.

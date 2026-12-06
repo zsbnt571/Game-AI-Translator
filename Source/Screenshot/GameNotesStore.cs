@@ -50,16 +50,8 @@ internal sealed class GameNotesStore
         if(current.Revision.Length>0&&current.Text==text&&JsonSerializer.Serialize(current.Paragraphs)==JsonSerializer.Serialize(paragraphs))return current;
         var next=new GameNoteDocument(paragraphs is null?1:2,Guid.NewGuid().ToString("N"),text,DateTimeOffset.UtcNow,paragraphs);
         byte[] bytes=JsonSerializer.SerializeToUtf8Bytes(next);if(bytes.Length>MaxFileBytes)throw new InvalidDataException("Formatted note exceeds its limit.");
-        string temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try
-        {
-            using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            {stream.Write(bytes);stream.Flush(true);}
-            AtomicDataRead.VerifyWritable(path);
-            if(File.Exists(path))File.Replace(temporary,path,path+".previous");else File.Move(temporary,path);
-            return next;
-        }
-        finally{if(File.Exists(temporary))File.Delete(temporary);}
+        TranslationStorage.WriteBytes(path,bytes,path+".previous");
+        return next;
     }
     internal HashSet<string> Search(IEnumerable<string> ids,string query)
     {

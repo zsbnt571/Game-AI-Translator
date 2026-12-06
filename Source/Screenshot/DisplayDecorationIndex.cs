@@ -63,7 +63,7 @@ internal sealed class DisplayDecorationIndex
     }
     internal static bool MayHaveDecoration(string shown)=>shown.Length>=2&&!shown.Contains('\n')&&!shown.Contains('\r')&&
         (char.IsWhiteSpace(shown[0])||char.IsWhiteSpace(shown[^1])||"—–-•●▪‣“‘«「『\"".Contains(shown[0])
-          ||"—–-•●▪‣".Contains(shown[^1])||shown.EndsWith('…')||shown.EndsWith("...",StringComparison.Ordinal));
+          ||"—–-•●▪‣*".Contains(shown[^1])||shown.EndsWith('…')||shown.EndsWith("...",StringComparison.Ordinal));
     internal Match? Find(string shown)
     {
         if(!MayHaveDecoration(shown))return null;
@@ -83,6 +83,15 @@ internal sealed class DisplayDecorationIndex
         {end--;while(end>start&&char.IsWhiteSpace(shown[end-1]))end--;}
         if(end-start>2&&(shown[start],shown[end-1]) is (('“','”') or ('‘','’') or ('«','»') or ('「','」') or ('『','』') or ('"','"')))
         {start++;end--;}
+        if(end>start+1&&end-start<=84&&shown[end-1]=='*')
+        {
+            int marker=end-1;
+            while(marker>start&&char.IsWhiteSpace(shown[marker-1]))marker--;
+            if(marker>start&&shown[marker-1]=='+')marker--;
+            while(marker>start&&char.IsWhiteSpace(shown[marker-1]))marker--;
+            string label=shown[start..marker];
+            if(label.Length>0&&sources.Contains(label))return new(label,shown[..start],shown[marker..],"",label.Length);
+        }
         string body=shown[start..end];
         if((start!=0||end!=shown.Length)&&sources.Contains(body))return new(body,shown[..start],shown[end..],"",body.Length);
         string ellipsis=body.EndsWith('…')?"…":body.EndsWith("...",StringComparison.Ordinal)?"...":"";

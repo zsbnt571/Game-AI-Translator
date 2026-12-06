@@ -193,31 +193,12 @@ internal sealed partial class LibraryNavigationTree:Control,ILibraryNavigationSe
 
 public sealed partial class MainForm
 {
-    private readonly ILibraryNavigationSession _libraryNavigation=WpfWorkspace.Enabled?new NativeLibraryNavigation():new LibraryNavigationTree{Dock=DockStyle.Fill};
+    private readonly ILibraryNavigationSession _libraryNavigation=new NativeLibraryNavigation();
     private LibraryPreferences _libraryPreferences=new();
     private string _libraryScope="home",_libraryTag="";
-    private Control? _libraryNavigationHost;
-    private readonly ILibraryGridSession _recentShelf=WpfWorkspace.Enabled?new NativeGameLibraryGrid{ShelfMode=true}:new GameLibraryGrid{Dock=DockStyle.Fill,ShelfMode=true};
-    private Control? _recentShelfHost;
+    private readonly ILibraryGridSession _recentShelf=new NativeGameLibraryGrid{ShelfMode=true};
     private bool _showRecentShelf=true;
-    private bool _sizingRecentShelf;
-    private Label? _libraryHeading;
-    private void SizeRecentShelf()
-    {
-        if(_sizingRecentShelf||_recentShelfHost is not TableLayoutPanel shelf||shelf.Parent is not TableLayoutPanel parent)return;
-        var title=_recentSectionHeading;
-        int row=parent.GetRow(shelf);if(row<0||row>=parent.RowStyles.Count)return;
-        int height=_showRecentShelf?_recentShelf.ShelfContentHeight+((GameLibraryGrid)_recentShelf).Margin.Vertical+title.GetPreferredSize(Size.Empty).Height+title.Margin.Vertical+shelf.Margin.Vertical+shelf.Padding.Vertical:0;
-        _sizingRecentShelf=true;
-        try
-        {
-            if(Math.Abs(parent.RowStyles[row].Height-height)>1)parent.RowStyles[row].Height=height;
-            // A visibility change can collapse the cached row while a child resize is
-            // in progress. Finish that parent's layout even when the target is unchanged.
-            parent.PerformLayout();
-        }
-        finally{_sizingRecentShelf=false;}
-    }
+
     private void NavigateLibrary(LibraryNavigationTarget target)
     {
         if(target.Kind=="collection"&&LibraryCategories.LegacyCollections(_libraryPreferences).FirstOrDefault(f=>f.Id==target.Value) is {} legacy)target=new("tag",legacy.Name);
@@ -238,8 +219,8 @@ public sealed partial class MainForm
         {if(_wpfDetails&&!_libraryHomePending)ShowLibraryHome();return;}
         // Keep the existing page until the selected category has its first
         // visible covers ready. Never expose an old list under a new heading.
-        _libraryHomePending=WpfWorkspace.Enabled;
-        if(!WpfWorkspace.Enabled)ShowLibraryHome();_libraryFiltersLoading=true;
+        _libraryHomePending=true;
+_libraryFiltersLoading=true;
         try{_libraryCollection=target.Kind=="collection"?target.Value:"";_libraryScope=target.Kind=="scope"?target.Value:"home";_libraryTag=target.Kind=="tag"?target.Value:"";
             LibraryFilterIndex=0;LibraryEngineChoice=target.Kind=="engine"?target.Value:"全部引擎";LibraryFolderChoice=target.Kind=="folder"?target.Value:"全部文件夹";}
         finally{_libraryFiltersLoading=false;}
@@ -247,25 +228,7 @@ public sealed partial class MainForm
     }
     private void AddLibraryCategory()
     {
-        if(WpfWorkspace.Enabled)
-        {
             var category=AskNativeLibraryName("新建分类","","分类名称",40);if(category is null)return;
             try{_libraryPreferences=_libraryPreferences with{Categories=(_libraryPreferences.Categories??[]).Append(category).Distinct().ToArray()};LibraryPreferencesStore.Save(_libraryPreferences);ScheduleLibraryRefresh();}
-            catch(Exception ex){ShowFusionError(ex);}return;
-        }
-        using var dialog=new Form{Text="新建分类",StartPosition=FormStartPosition.CenterParent,ClientSize=new(350,150),Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false};
-        var name=new TextBox{MaxLength=40,Width=280,PlaceholderText=UiLanguage.Text("分类名称")};var content=WorkspaceColumn();content.Padding=new(18);
-        WorkspaceAdd(content,WorkspaceRow(name));var save=WorkspaceButton("创建",(_,_)=>{if(!string.IsNullOrWhiteSpace(name.Text))dialog.DialogResult=DialogResult.OK;});
-        WorkspaceAdd(content,WorkspaceRow(save));dialog.AcceptButton=save;dialog.Controls.Add(content);UiTheme.Apply(dialog,_appliedDesktopSettings);
-        if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-        try{_libraryPreferences=_libraryPreferences with{Categories=(_libraryPreferences.Categories??[]).Append(name.Text.Trim()).Distinct().ToArray()};LibraryPreferencesStore.Save(_libraryPreferences);ScheduleLibraryRefresh();}
-        catch(Exception ex){ShowFusionError(ex);}
-    }
-    private void UpdateWorkspaceNavigation()
-    {
-        // Status alignment is the only shared chrome difference between pages.
-        // The page host and the library's own sidebar never change width here.
-        var padding=new Padding((_currentMainPage=="内嵌翻译"?(_librarySplit?.LogicalSidebarWidth??206)+20:20)*DeviceDpi/96,0,0,0);
-        if(_statusLabel.Padding!=padding)_statusLabel.Padding=padding;
-    }
+            catch(Exception ex){ShowFusionError(ex);}    }
 }

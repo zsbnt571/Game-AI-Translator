@@ -2,22 +2,22 @@ using System.Text.Json;
 namespace ScreenshotTranslationUiTester;
 public sealed partial class MainForm
 {
-    private string RenpySearch {get=>WpfWorkspace.Enabled?NativeRenpy.Search:_renpyDataSearch.Text;set{if(WpfWorkspace.Enabled){if(NativeRenpy.Search==value)return;NativeRenpy.Search=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataSearch.Text=value;}}
-    private string RenpyInput {get=>WpfWorkspace.Enabled?NativeRenpy.Value:_renpyDataValue.Text;set{if(WpfWorkspace.Enabled){if(NativeRenpy.Value==value)return;NativeRenpy.Value=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataValue.Text=value;}}
-    private string RenpyNote {get=>WpfWorkspace.Enabled?NativeRenpy.Note:_renpyDataNote.Text;set{if(WpfWorkspace.Enabled){if(NativeRenpy.Note==value)return;NativeRenpy.Note=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataNote.Text=value;}}
-    private bool RenpyBoolean {get=>WpfWorkspace.Enabled?NativeRenpy.Boolean:_renpyDataBoolean.Checked;set{if(WpfWorkspace.Enabled){if(NativeRenpy.Boolean==value)return;NativeRenpy.Boolean=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataBoolean.Checked=value;}}
-    private bool RenpyChangedOnly {get=>WpfWorkspace.Enabled?NativeRenpy.ChangedOnly:_renpyDataChangedOnly.Checked;set{if(WpfWorkspace.Enabled){if(NativeRenpy.ChangedOnly==value)return;NativeRenpy.ChangedOnly=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataChangedOnly.Checked=value;}}
-    private int RenpyScope {get=>WpfWorkspace.Enabled?NativeRenpy.Scope:_renpyDataScope.SelectedIndex;set{if(WpfWorkspace.Enabled){if(NativeRenpy.Scope==value)return;NativeRenpy.Scope=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataScope.SelectedIndex=value;}}
-    private string RenpyStatus {get=>WpfWorkspace.Enabled?NativeRenpy.Status:_renpyDataStatus.Text;set{if(WpfWorkspace.Enabled){if(NativeRenpy.Status==value)return;NativeRenpy.Status=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataStatus.Text=value;}}
-    private string RenpyHint {get=>WpfWorkspace.Enabled?NativeRenpy.Hint:_renpyDataHint.Text;set{if(WpfWorkspace.Enabled){if(NativeRenpy.Hint==value)return;NativeRenpy.Hint=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataHint.Text=value;}}
-    private string RenpyNamesStatus {get=>WpfWorkspace.Enabled?NativeRenpy.NamesStatus:_renpyDataNamesStatus.Text;set{if(WpfWorkspace.Enabled){if(NativeRenpy.NamesStatus==value)return;NativeRenpy.NamesStatus=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataNamesStatus.Text=value;}}
-    private string RenpySortStatus {get=>WpfWorkspace.Enabled?NativeRenpy.SortStatus:_renpyDataSortStatus.Text;set{if(WpfWorkspace.Enabled){if(NativeRenpy.SortStatus==value)return;NativeRenpy.SortStatus=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyDataSortStatus.Text=value;}}
-    private string RenpyFinderStatus {get=>WpfWorkspace.Enabled?NativeRenpy.FinderStatus:_renpyFinderStatus.Text;set{if(WpfWorkspace.Enabled){if(NativeRenpy.FinderStatus==value)return;NativeRenpy.FinderStatus=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyFinderStatus.Text=value;}}
-    private string RenpyFinderInput {get=>WpfWorkspace.Enabled?NativeRenpy.FinderInput:_renpyFinderValue.Text;set{if(WpfWorkspace.Enabled){if(NativeRenpy.FinderInput==value)return;NativeRenpy.FinderInput=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyFinderValue.Text=value;}}
-    private int RenpyComparison {get=>WpfWorkspace.Enabled?NativeRenpy.Comparison:_renpyFinderComparison.SelectedIndex;set{if(WpfWorkspace.Enabled){if(NativeRenpy.Comparison==value)return;NativeRenpy.Comparison=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}else _renpyFinderComparison.SelectedIndex=value;}}
-    private bool RenpyFinderVisible {get=>WpfWorkspace.Enabled?NativeRenpy.FinderVisible:_renpyFinderPanel?.Visible==true;set{if(WpfWorkspace.Enabled)NativeRenpy.FinderVisible=value;else if(_renpyFinderPanel is not null)_renpyFinderPanel.Visible=value;}}
-    private int RenpyVisibleCount=>WpfWorkspace.Enabled?NativeRenpy.Rows.Length:_renpyDataGrid.Rows.Count;
-    private IEnumerable<JsonElement> VisibleRenpyRows()=>WpfWorkspace.Enabled?NativeRenpy.Rows.Select(row=>row.Source):_renpyDataGrid.Rows.Cast<DataGridViewRow>().Select(row=>(JsonElement)row.Tag!);
+    private string RenpySearch {get=>NativeRenpy.Search;set{if(NativeRenpy.Search==value)return;NativeRenpy.Search=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private string RenpyInput {get=>NativeRenpy.Value;set{if(NativeRenpy.Value==value)return;NativeRenpy.Value=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private string RenpyNote {get=>NativeRenpy.Note;set{if(NativeRenpy.Note==value)return;NativeRenpy.Note=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private bool RenpyBoolean {get=>NativeRenpy.Boolean;set{if(NativeRenpy.Boolean==value)return;NativeRenpy.Boolean=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private bool RenpyChangedOnly {get=>NativeRenpy.ChangedOnly;set{if(NativeRenpy.ChangedOnly==value)return;NativeRenpy.ChangedOnly=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private int RenpyScope {get=>NativeRenpy.Scope;set{if(NativeRenpy.Scope==value)return;NativeRenpy.Scope=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private string RenpyStatus {get=>NativeRenpy.Status;set{if(NativeRenpy.Status==value)return;NativeRenpy.Status=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private string RenpyHint {get=>NativeRenpy.Hint;set{if(NativeRenpy.Hint==value)return;NativeRenpy.Hint=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private string RenpyNamesStatus {get=>NativeRenpy.NamesStatus;set{if(NativeRenpy.NamesStatus==value)return;NativeRenpy.NamesStatus=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private string RenpySortStatus {get=>NativeRenpy.SortStatus;set{if(NativeRenpy.SortStatus==value)return;NativeRenpy.SortStatus=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private string RenpyFinderStatus {get=>NativeRenpy.FinderStatus;set{if(NativeRenpy.FinderStatus==value)return;NativeRenpy.FinderStatus=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private string RenpyFinderInput {get=>NativeRenpy.FinderInput;set{if(NativeRenpy.FinderInput==value)return;NativeRenpy.FinderInput=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private int RenpyComparison {get=>NativeRenpy.Comparison;set{if(NativeRenpy.Comparison==value)return;NativeRenpy.Comparison=value;if(!_renpyLoading)NativeRenpyChanged?.Invoke();}}
+    private bool RenpyFinderVisible {get=>NativeRenpy.FinderVisible;set{NativeRenpy.FinderVisible=value;}}
+    private int RenpyVisibleCount=>NativeRenpy.Rows.Length;
+    private IEnumerable<JsonElement> VisibleRenpyRows()=>NativeRenpy.Rows.Select(row=>row.Source);
     private void RenderNativeRenpyState()
     {
         if(IsDisposed||Disposing)return;

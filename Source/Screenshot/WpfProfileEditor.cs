@@ -25,6 +25,8 @@ internal sealed class WpfProfileEditor : IDisposable
     private readonly WC.ComboBox fallback = Choice("RefusalFallback");
     private readonly WC.TextBox fallbackModel;
     private bool syncing;
+    private readonly List<W.UIElement> customConnectionRows = [];
+    private readonly WC.Button moreButton;
     internal WC.Border Defaults { get; }
     internal WC.Border Connection { get; }
     internal WC.StackPanel Footer { get; } = new();
@@ -38,10 +40,11 @@ internal sealed class WpfProfileEditor : IDisposable
         Row(defaults, "", Text("公共默认及模式选择立即保存；跟随公共者随之切换，固定选择保持不变。"));
         var body = Column("方案与连接"); Connection = Card(body);
         Row(body, "正在编辑的方案", editing);
-        var more = Button("更多 ▾", "ProfileMore", () => { });
+        var more = moreButton = Button("更多 ▾", "ProfileMore", () => { });
         more.Click += (_, _) => Menu(more, [
             ("重命名", host.NativeRenameProfile), ("复制为独立方案", host.NativeCopyProfile), ("删除方案", host.NativeDeleteProfile)]);
         Row(body, "", Actions(Button("新建方案", "NewProfile", host.NativeNewProfile), more));
+        int connectionStart = body.Children.Count;
         name = Edit(nameof(state.Name), "ProfileName"); Row(body, "方案名称", name);
         sourceButton = Button("查看来源与使用范围 ▾", "ProfileUsage", () =>
         {
@@ -53,11 +56,14 @@ internal sealed class WpfProfileEditor : IDisposable
         var source = new WC.StackPanel(); source.Children.Add(sourceButton); source.Children.Add(sourceDetails);
         Row(body, "来源与使用范围", source);
         Row(body, "接口地址", Edit(nameof(state.ApiUrl), "ApiUrl"));
+        var addressHelp=Note();chrome.Add(()=>addressHelp.Text=FusionProfileDialogs.AddressHelp(state.ApiUrl));Row(body,"",addressHelp);
         Identify(key, "ApiKey"); Row(body, "API 密钥", key);
         key.PasswordChanged += (_, _) => { if (!syncing) state.ApiKey = key.Password; };
         Row(body, "", Check("无需密钥（本地／免鉴权）", nameof(state.AllowEmptyKey), "NoCredential"));
         var noCredentialHelp = Text(ApiConnectionPolicy.NoCredentialHelp); Identify(noCredentialHelp, "NoCredentialHelp");
         Row(body, "", noCredentialHelp);
+        Row(body,"",Check("流式接收",nameof(state.StreamBatches),"StreamBatches"));
+        Row(body,"",Text("一批多句时，写好一句先用一句；只发一句时没有区别。"));
         Row(body, "模型", Edit(nameof(state.Model), "ProfileModel"));
         fallbackModel = Edit(nameof(state.RefusalModel), "RefusalModel");
         var fallbackPanel = new WC.StackPanel();
@@ -90,6 +96,7 @@ internal sealed class WpfProfileEditor : IDisposable
         advancedRows.Add(Row(body, "", examples));
         var hint = Text("留空或 {} 自动适配。JSON 字段覆盖默认参数，null 移除字段；model、messages、stream 由软件管理。仅影响当前 API 方案，保存后用于新请求。");
         Identify(hint, "AdvancedApiHint"); advancedRows.Add(Row(body, "", hint));
+        customConnectionRows.AddRange(body.Children.Cast<W.UIElement>().Skip(connectionStart).Where(row => !advancedRows.Contains(row)));
         testButton = Button("测试连接", "TestProfile", async () => await host.NativeTestProfileAsync());
         returnButton = Button(state.ReturnLabel, "ReturnProfile", () => host.NativeReturnFromProfile(true));
         backButton = Button("返回", "BackProfile", () => host.NativeReturnFromProfile(false));
@@ -99,7 +106,7 @@ internal sealed class WpfProfileEditor : IDisposable
         Row(Footer, "", Actions(testButton, SaveButton, returnButton, backButton));
         Identify(testStatus, "ProfileTestStatus"); Identify(saveStatus, "ProfileSaveStatus");
         Row(Footer, "", testStatus); Row(Footer, "", saveStatus); body.Children.Add(Footer);
-        Row(body, "", Text("API 方案保存接口、密钥、模型、超时和高级参数。语言与提示请切换到“翻译内容”。"));
+        customConnectionRows.Add(Row(body, "", Text("API 方案保存接口、密钥、模型、超时和高级参数。语言与提示请切换到“翻译内容”。")));
         common.SelectionChanged += (_, _) => Select(common, host.NativeSelectCommonProfile);
         editing.SelectionChanged += (_, _) => Select(editing, host.NativeSelectProfile);
         state.PropertyChanged += StateChanged;
@@ -129,6 +136,10 @@ internal sealed class WpfProfileEditor : IDisposable
     }
     private void SyncState()
     {
+        bool builtIn = FreeTranslationProfiles.IsFree(state.ProviderKind);
+        foreach (var row in customConnectionRows) row.Visibility = builtIn ? W.Visibility.Collapsed : W.Visibility.Visible;
+        moreButton.IsEnabled = !builtIn;
+        SaveButton.Visibility = builtIn ? W.Visibility.Collapsed : W.Visibility.Visible;
         SyncKey(); RefreshChoices(); RefreshDisclosure(); RefreshStatus(); RefreshReturn();
         testButton.IsEnabled = !state.Testing; foreach (var sync in numberSync) sync();
     }
@@ -144,7 +155,7 @@ internal sealed class WpfProfileEditor : IDisposable
         try
         {
             var options = new List<ChoiceItem> { new("",UiLanguage.Text("不切换")), new("model",UiLanguage.Text("同一连接的其他模型")) };
-            options.AddRange(state.EditorChoices.Where(p=>p.Id!=state.EditingId && !p.Unsaved).Select(p=>new ChoiceItem("profile:"+p.Id,p.Name)));
+            options.AddRange(state.EditorChoices.Where(p=>p.Id!=state.EditingId && !p.Unsaved && !FreeTranslationProfiles.IsBuiltIn(p.Id)).Select(p=>new ChoiceItem("profile:"+p.Id,p.Name)));
             if(!fallback.Items.Cast<ChoiceItem>().SequenceEqual(options))fallback.ItemsSource=options;
             fallback.SelectedValue=state.RefusalProfileId.Length>0 ? "profile:"+state.RefusalProfileId : state.RefusalModel.Length>0?"model":"";
             fallbackModel.Visibility = Equals(fallback.SelectedValue,"model") ? W.Visibility.Visible : W.Visibility.Collapsed;
@@ -160,10 +171,11 @@ internal sealed class WpfProfileEditor : IDisposable
             box.SelectedValue = id;
         }
     }
-    private void RefreshDisclosure() { foreach (var row in advancedRows) row.Visibility = state.AdvancedExpanded ? W.Visibility.Visible : W.Visibility.Collapsed; }
+    private void RefreshDisclosure() { foreach (var row in advancedRows) row.Visibility = state.AdvancedExpanded && !FreeTranslationProfiles.IsFree(state.ProviderKind) ? W.Visibility.Visible : W.Visibility.Collapsed; }
     private void RefreshReturn()
     {
         returnButton.Visibility = backButton.Visibility = state.Returning ? W.Visibility.Visible : W.Visibility.Collapsed;
+        if(FreeTranslationProfiles.IsFree(state.ProviderKind))returnButton.Visibility = W.Visibility.Collapsed;
         WpfThemeResources.SetButton(returnButton, UiLanguage.Text(state.ReturnLabel), null);
     }
     private void RefreshStatus()

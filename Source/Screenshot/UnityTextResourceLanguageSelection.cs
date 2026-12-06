@@ -51,6 +51,7 @@ internal sealed class UnityTextResourceLanguageSelection
     internal HashSet<string> TrustedSourceTexts {get;}=new(StringComparer.Ordinal);
     internal HashSet<string> UnlocalizedSourceTexts {get;}=new(StringComparer.Ordinal);
     internal HashSet<UInt128> ExcludedSourceIdentities {get;}=new();
+    internal Action<string,string,string,string?,NovelChoiceReference>? ObserveChoiceOrigin {get;set;}
     internal Action<string,string,string,string?>? ObserveOrigin {get;set;}
     internal Action<string,UnityFrameworkText.CharacterSource>? ObserveCharacter {get;set;}
     internal Action<string>? ObserveNaninovelSource {get;set;}
@@ -231,8 +232,16 @@ internal sealed class UnityTextResourceLanguageSelection
         return language switch {"zh"=>"han",""=>"und",_=>language};
     }
     internal void AddValue(string familyKey,string? locale,string value,bool original=false,string location="")
+        =>AddValue(familyKey,locale,value,original,location,null);
+
+    internal void AddValue(string familyKey,string? locale,string value,bool original,string location,NovelChoiceReference? choice)
     {
-        Journal?.Invoke(new("value",[familyKey,locale??"",value,location],original));
+        if(Journal is {} record)
+        {
+            string[] fields=choice is null?[familyKey,locale??"",value,location]:
+            [familyKey,locale??"",value,location,choice.Group,choice.Index.ToString(System.Globalization.CultureInfo.InvariantCulture),..choice.Previous];
+            record(new("value",fields,original));
+        }
         if(countLimit||!UnityEmbeddedCatalog.IsDisplayText(value))return;
         UInt128 identity=UnityLocalizedTableSelection.Identity(value);
         if(candidateIdentities.Count<2_000_000)candidateIdentities.Add(identity);
@@ -245,7 +254,8 @@ internal sealed class UnityTextResourceLanguageSelection
         if(declared is not null)declaredLanguages.Add(declared);
         string? requested=Requested;
         if(requested is not null&&declared is not null&&declared!=requested)return;
-        ObserveOrigin?.Invoke(familyKey,location,value,locale);
+        if(choice!=null&&ObserveChoiceOrigin!=null)ObserveChoiceOrigin(familyKey,location,value,locale,choice);
+        else ObserveOrigin?.Invoke(familyKey,location,value,locale);
         HashSet<string> destination;
         if(original||locale is null)destination=family.Original;
         else if(!family.Localized.TryGetValue(locale,out destination!))family.Localized[locale]=destination=new(StringComparer.Ordinal);
@@ -396,7 +406,12 @@ internal sealed class UnityTextResourceLanguageSelection
         }
         if(StructuredResource181.ReadSections(body,resourceLocale is not null,(text,path)=>AddValue(family,resourceLocale,text,location:originPrefix+path),cancellation))return;
         if(embeddedDepth<2&&StructuredResource181.ReadCompound(body,(table,json,index)=>ReadCore(name+".table.json",json,cancellation,reportIssue,embeddedDepth+1,resourceLocale,originPrefix+"/table:"+index+":"+StructuredResource181.Pointer(table)),cancellation))return;
-        if(UnityFrameworkText.ReadNaninovel(name,body,(text,path)=>AddValue(family,resourceLocale,text,location:path),cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason)))
+        Dictionary<string,NovelChoiceReference>? narrativeChoices=null;
+        if(UnityFrameworkText.ReadNaninovel(name,body,(text,path)=>
+        {
+            narrativeChoices??=NovelChoiceReference.Naninovel(name,body,cancellation.ThrowIfCancellationRequested);
+            AddValue(family,resourceLocale,text,false,path,narrativeChoices.GetValueOrDefault(path));
+        },cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason)))
         {ObserveNaninovelSource?.Invoke(body);return;}
         if(UnityFrameworkText.ReadTaggedLines(name,body,(text,path)=>AddValue(family,resourceLocale,text,location:originPrefix+path),cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason)))return;
         if(XmlDisplayText.Read(name,body,(text,locale)=>AddValue(family,locale??resourceLocale,text),cancellation,reportIssue))return;

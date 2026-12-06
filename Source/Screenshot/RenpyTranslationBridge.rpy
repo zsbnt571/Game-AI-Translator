@@ -57,6 +57,7 @@ init 999 python hide:
                 self.preparing = False
                 self.startup_loaded = False
                 self.pending = collections.OrderedDict()
+                self.display_observations = set()
                 self.changed = set()
                 self.refresh_all = False
                 # Existing translations are primed before the first frame. Missing
@@ -65,11 +66,26 @@ init 999 python hide:
                 self.connected = True
                 self.epoch = 0
                 self.dependencies = weakref.WeakKeyDictionary()
+                self.slow_pages = weakref.WeakKeyDictionary()
+                self.say_widgets = weakref.WeakKeyDictionary()
+                self.current_say = ""
                 self.scopes = weakref.WeakKeyDictionary()
                 self.pretranslated = weakref.WeakKeyDictionary()
                 self.patterns = {}
                 self.forms = RenpyDisplayForms()
                 self.resolved = collections.OrderedDict()
+                self.original_render = renpy.text.text.Text.render
+                self.opening_keys = {}
+                self.opening_used = set()
+                self.opening_active = None
+                self.opening_last_frame = None
+                self.opening_widgets = weakref.WeakKeyDictionary()
+                self.opening_policy = None
+                self.opening_keep = ""
+                self.opening_until = 0
+                self.opening_pages = []
+                self.fragment_paths = {}
+                self.fragment_samples = {}
                 self.original_set_text = renpy.text.text.Text.set_text
                 self.original_tokenize = renpy.text.text.Text.tokenize
                 self.decorated_dialogue = weakref.WeakKeyDictionary()
@@ -756,6 +772,7 @@ init 999 python hide:
                 self.catalog_errors = []
                 self.catalog_error_keys = set()
                 self.catalog_error_count = 0
+                self.choice_contexts = {}
                 self.dialogue_contexts = {}
                 self.dialogue_roles = {}
                 self.dialogue_speakers = set()
@@ -902,10 +919,21 @@ init 999 python hide:
                     except Exception as error:
                         self.catalog_issue('context-links', node, error)
                     yield None
-                contexts, roles, characters = {}, {}, {}
+                contexts, roles, characters, choice_contexts = {}, {}, {}, {}
                 transparent = ('Show', 'Hide', 'With', 'Voice', 'Pass', 'Window', 'Translate', 'EndTranslate')
                 for node in nodes:
                     try:
+                        if isinstance(node, getattr(renpy.ast, 'Menu', ())):
+                            captions = tuple(item[0] for item in getattr(node, 'items', ()) if len(item) >= 3 and item[2] is not None)
+                            if 2 <= len(captions) <= 64 and all(isinstance(t, string_type) for t in captions):
+                                previous, current = [], node
+                                for _ in range(3):
+                                    current = parents.get(id(current))
+                                    if not isinstance(current, renpy.ast.Say) or current.filename != node.filename: break
+                                    text = getattr(current, 'what', None)
+                                    if not isinstance(text, string_type) or not 0 < len(text) <= 600: break
+                                    previous.append(text)
+                                choice_contexts[captions] = list(reversed(previous)) if captions not in choice_contexts else []
                         if not isinstance(node, renpy.ast.Say): continue
                         source = getattr(node, 'what', None)
                         if not isinstance(source, string_type) or not self.valid(source) or counts.get(source) != 1: continue
@@ -953,6 +981,7 @@ init 999 python hide:
                     except Exception as error:
                         self.catalog_issue('context-neighbours', node, error)
                     yield None
+                self.choice_contexts = choice_contexts
                 self.dialogue_contexts = contexts
                 self.dialogue_roles = roles
                 self.character_bindings = characters
@@ -1344,6 +1373,117 @@ init 999 python hide:
                     return visible
                 return percent_token.sub(lambda m: '%' if m.group() == '%%' else values[m.group()], translated)
 
+            def record_fragment(self, path, source):
+                with self.lock:
+                    row = self.fragment_paths.setdefault(path, {'n': 0, 's': []})
+                    row['n'] += 1
+                    if self.fragment_samples.get(path, 0) < 5:
+                        row['s'].append({'length': len(source), 'start': source[:20]})
+                        self.fragment_samples[path] = self.fragment_samples.get(path, 0) + 1
+
+            def take_reveal_report(self):
+                data = {'pages': self.opening_pages, 'blocks': self.fragment_paths}
+                self.opening_pages, self.fragment_paths = [], {}
+                return data
+
+            def opening_clock(self):
+                return getattr(time, 'monotonic', time.time)()
+
+            def opening_event(self, ev):
+                if not self.enabled or self.opening_policy is None or ev is None:
+                    return False
+                pg = renpy.display.core.pygame
+                if ev.type == getattr(pg, 'WINDOWFOCUSLOST', -1) or (ev.type == getattr(pg, 'ACTIVEEVENT', -1) and not getattr(ev, 'gain', True)):
+                    self.opening_keys.clear()
+                    self.opening_used.clear()
+                    return False
+                self.opening_frame()
+                button = getattr(ev, 'button', None)
+                key = getattr(ev, 'key', None)
+                down = ev.type in (pg.KEYDOWN, pg.MOUSEBUTTONDOWN)
+                up = ev.type in (pg.KEYUP, pg.MOUSEBUTTONUP)
+                mapping = renpy.display.behavior.map_event
+                if down or up:
+                    if button is not None:
+                        if button not in (1, 3):
+                            return False
+                        identity = ('button', button)
+                        confirm = button == 1
+                    elif key is not None:
+                        identity = ('key', key)
+                        confirm = mapping(ev, 'dismiss')
+                        if identity not in self.opening_keys and not confirm and not mapping(ev, 'game_menu'):
+                            return False
+                    else:
+                        return False
+                elif 'dismiss' in getattr(ev, 'eventnames', ()) or 'game_menu' in getattr(ev, 'eventnames', ()):
+                    confirm = 'dismiss' in ev.eventnames
+                    identity = ('action', 'dismiss' if confirm else 'game_menu')
+                    up = getattr(ev, 'up', False)
+                    down = not up
+                else:
+                    return False
+                widget = self.opening_active() if self.opening_active else None
+                row = self.opening_widgets.get(widget) if widget is not None else None
+                if down and confirm and row and not row['swapped']:
+                    if row.get('dismiss_pending'):
+                        return True
+                    if getattr(widget, 'slow', False):
+                        row['dismiss_pending'] = True
+                if up:
+                    self.opening_keys.pop(identity, None)
+                elif down and identity not in self.opening_keys and not getattr(ev, 'repeat', False):
+                    self.opening_keys[identity] = 0 if confirm else -1
+                return False
+
+            def opening_frame(self):
+                frame = getattr(renpy.game.interface, 'frame_time', None)
+                if frame is None or frame != self.opening_last_frame:
+                    self.opening_last_frame = frame
+                    for key, age in list(self.opening_keys.items()):
+                        if age >= 0:
+                            self.opening_keys[key] = age + 1
+
+            def opening_render(self, widget, width, height, st, at):
+                source = self.say_widgets.get(widget)
+                if not source or not self.enabled or getattr(renpy, 'predicting', lambda: False)():
+                    return self.original_render(widget, width, height, st, at)
+                self.opening_frame()
+                row = self.opening_widgets.get(widget)
+                if row is None or row['source'] != source:
+                    row = {'source': source, 'finished': None, 'swapped': False, 'skip': False}
+                    self.opening_widgets[widget] = row
+                    self.opening_active = weakref.ref(widget)
+                with self.lock:
+                    target = self.resolve(source, set())
+                skip = getattr(renpy, 'is_skipping', lambda: False)() or getattr(config, 'skipping', False) or any(age >= 24 for age in self.opening_keys.values())
+                def record(kind, ms=0):
+                    if len(self.opening_pages) < 512:
+                        self.opening_pages.append({'result': kind, 'ms': ms, 'text': source, 'ready': target != source})
+                def swap():
+                    row['swapped'] = True
+                    self.slow_pages.pop(widget, None)
+                    widget.slow = False
+                    widget.dirty = True
+                    widget.kill_layout()
+                if skip and not row['skip']:
+                    row['skip'] = True
+                    record('skipTranslated' if target != source else 'skipOriginal')
+                    if target != source: swap()
+                result = self.original_render(widget, width, height, st, at)
+                if not row['swapped'] and getattr(widget, 'slow', False) is False:
+                    now = self.opening_clock()
+                    row.pop('dismiss_pending', None)
+                    first = row['finished'] is None
+                    if first:
+                        row['finished'] = now
+                        record('observedFinish', 0)
+                    if target != source:
+                        swap()
+                        record('readyAtFinish' if first else 'late', int((now-row['finished'])*1000))
+                        result = self.original_render(widget, width, height, st, at)
+                return result
+
             def tokenize(self, displayable, text):
                 if isinstance(displayable, renpy.display.behavior.Input) or getattr(displayable, 'tokenized', False) or self.layout_only(displayable):
                     return self.original_tokenize(displayable, text)
@@ -1355,13 +1495,30 @@ init 999 python hide:
                 mapped, prepared = [], set()
                 if self.enabled and len(text) > 1 and all(isinstance(t, string_type) for t in text):
                     text = [''.join(text)]
+                authored = self.say_widgets.get(displayable)
+                if self.enabled and authored:
+                    self.current_say = authored
+                    row = self.opening_widgets.get(displayable)
+                    if not row or row['source'] != authored or not row['swapped']:
+                        with self.lock:
+                            self.resolve(authored, keys)
+                        keys.add(authored)
+                        self.dependencies[displayable] = keys
+                        self.slow_pages[displayable] = authored
+                        if len(text) == 1 and isinstance(text[0], string_type) and text[0] != authored and authored.startswith(text[0]):
+                            self.record_fragment("renpy.tokenize", text[0])
+                        return self.original_tokenize(displayable, text)
                 with self.lock:
                     for value in text:
+                        if self.enabled and isinstance(value, string_type) and 0 < len(value) <= 6000 and len(self.display_observations) < 256:
+                            self.display_observations.add(value)
                         translated = self.legacy_say_text(legacy_source, value, keys)
                         attributed = translated is not None
                         if not attributed:
                             translated, attributed = self.character_runtime_text(displayable, value, keys)
                             if not attributed: translated = self.resolve(value, keys)
+                        if authored and value == authored and value == translated and getattr(displayable, 'slow', None) is not False:
+                            self.slow_pages[displayable] = authored
                         mapped.append(translated)
                         if not isinstance(value, string_type): continue
                         if value != translated or attributed:
@@ -1518,6 +1675,15 @@ init 999 python hide:
                     self.pretranslated.pop(displayable, None)
                     self.dependencies.pop(displayable, None)
                     return self.original_set_text(displayable, text, scope, substitute, update)
+                what = scope.get('what') if isinstance(scope, dict) else None
+                item = text[0] if isinstance(text, list) and len(text) == 1 else text
+                if isinstance(what, string_type) and self.valid(what) and isinstance(item, string_type) and item and what.startswith(item) and item != scope.get('who'):
+                    if self.say_widgets.get(displayable) != what: self.slow_pages.pop(displayable, None)
+                    self.say_widgets[displayable] = what
+                else:
+                    self.opening_widgets.pop(displayable, None)
+                    self.say_widgets.pop(displayable, None)
+                    self.slow_pages.pop(displayable, None)
                 who = scope.get('who') if isinstance(scope, dict) and 'what' in scope else None
                 if isinstance(who, string_type) and who and scope.get('what') != who and (text == who or text == [who]):
                     self.speaker_widgets[displayable] = True
@@ -1559,7 +1725,7 @@ init 999 python hide:
                 output = []
                 with self.lock:
                     for kind, value in tokens:
-                        if not contextual and kind == renpy.text.text.TEXT and self.valid(value) and value not in prepared:
+                        if displayable not in self.say_widgets and not contextual and kind == renpy.text.text.TEXT and self.valid(value) and value not in prepared:
                             keys.add(value)
                             if self.enabled:
                                 original = value
@@ -1822,6 +1988,11 @@ init 999 python hide:
             def periodic(self):
                 self.pump_font_preferences()
                 self.refresh_loaded_catalog()
+                try:
+                    widget = renpy.display.screen.get_widget('say', 'what')
+                    self.current_say = self.say_widgets.get(widget, '') if widget is not None else ''
+                except (AttributeError, TypeError):
+                    pass
                 latest_language = getattr(renpy.game.preferences, 'language', None)
                 if latest_language != self.active_text_language:
                     with self.lock:
@@ -1851,12 +2022,19 @@ init 999 python hide:
                 with self.lock:
                     changed, all_text = self.changed, self.refresh_all
                     self.changed, self.refresh_all = set(), False
+                for displayable, source in list(self.slow_pages.items()):
+                    if getattr(displayable, 'slow', None) is False:
+                        self.slow_pages.pop(displayable, None)
+                        if source in self.cache or source in self.startup_exact:
+                            renpy.display.render.redraw(displayable, 0)
                 if not changed and not all_text:
                     return
                 for displayable, entry in list(self.scopes.items()):
+                    if self.enabled and displayable in self.slow_pages: continue
                     if all_text or entry[1].intersection(changed):
                         self.refresh_text(displayable, entry[0], entry[1])
                 for displayable, keys in list(self.dependencies.items()):
+                    if self.enabled and displayable in self.slow_pages: continue
                     if all_text or keys.intersection(changed):
                         displayable.dirty = True
                         displayable.kill_layout()
@@ -1982,7 +2160,17 @@ init 999 python hide:
                     return data.request(request)
                 with self.lock:
                     op = request.get('op')
+                    if op in ('translationEnable', 'translationPoll') and 'openingHealthy' in request:
+                        self.opening_keep = request.get('openingKeep', '')
+                        self.opening_policy = bool(request['openingHealthy']) if request.get('liveFill', True) else None
+                        self.opening_until = self.opening_clock() + 1.2
                     if op == 'translationPrepare':
+                        self.opening_policy = None
+                        self.fragment_samples = {}
+                        self.opening_widgets = weakref.WeakKeyDictionary()
+                        self.opening_active = None
+                        self.opening_keys.clear()
+                        self.opening_used.clear()
                         self.character_runtime = request.get('characterRuntimeContract') == 'fusion-character-runtime-1'
                         self.character_runtime_row = None
                         self.character_runtime_displayable = None
@@ -2034,6 +2222,10 @@ init 999 python hide:
                         self.ready.set()
                         return {'epoch': self.epoch}
                     if op == 'translationDisable':
+                        self.opening_keys.clear()
+                        self.opening_used.clear()
+                        self.opening_active = None
+                        self.opening_policy = None
                         self.enabled = False
                         self.character_runtime = False
                         self.character_runtime_row = None
@@ -2047,7 +2239,7 @@ init 999 python hide:
                         self.ready.set()
                         self.pending.clear()
                         self.refresh_all = True
-                        return {'epoch': self.epoch}
+                        return {'epoch': self.epoch, 'revealReport': self.take_reveal_report()}
                     if op == 'translationCatalog':
                         if getattr(self, 'dialogue_roles_requested', False) and not self.dialogue_roles_ready:
                             # New role-aware hosts wait for attribution before
@@ -2085,9 +2277,22 @@ init 999 python hide:
                     if op == 'translationPoll':
                         role = self.character_runtime_poll(request)
                         texts = list(self.pending.keys())[:128]
+                        if self.current_say in self.pending:
+                            texts = [self.current_say] + [t for t in texts if t != self.current_say][:127]
                         for text in texts:
                             self.pending.pop(text, None)
-                        response = {'epoch': self.epoch, 'texts': texts, 'ahead': self.ahead, 'activeTextLanguage': self.locale_language(self.active_text_language)}
+                        response = {'revealReport': self.take_reveal_report(), 'sourcePaths': {t: ('renpy.say' if t == self.current_say else 'renpy.tokenize') for t in texts}, 'epoch': self.epoch, 'texts': texts, 'currentMessage': self.current_say, 'ahead': self.ahead, 'activeTextLanguage': self.locale_language(self.active_text_language)}
+                        try:
+                            screen = renpy.get_screen("choice")
+                            scope = getattr(screen, "scope", {}) if screen else {}
+                            choices = [getattr(item, 'caption', None) for item in scope.get('items', [])]
+                            if 2 <= len(choices) <= 64 and all(isinstance(s, string_type) and len(s) <= 600 for s in choices):
+                                preceding = getattr(renpy.store, '_last_say_what', '')
+                                response['choiceGroup'] = {'options': choices, 'question': preceding[:1200] if isinstance(preceding, string_type) else '', 'linearPrevious': getattr(self, 'choice_contexts', {}).get(tuple(choices), [])}
+                        except (AttributeError, TypeError):
+                            pass
+                        response['observedDisplay'] = list(self.display_observations)
+                        self.display_observations.clear()
                         response.update(self.context_fields(texts + self.ahead))
                         response.update(role)
                         return response
@@ -2100,6 +2305,14 @@ init 999 python hide:
                             if not isinstance(pair, dict): continue
                             source, text = pair.get('source'), pair.get('text')
                             if self.valid(source) and self.valid_pair(source, text):
+                                if request.get('prime') and request.get('exactOnly') and not self.preparing:
+                                    self.startup_exact[source] = text
+                                    self.forms.register(source)
+                                    self.resolved.clear()
+                                    self.changed.add(source)
+                                    accepted_pairs.append((source, text))
+                                    count += 1
+                                    continue
                                 target = self.staged_cache if self.preparing and request.get('prime') else self.cache
                                 if target.get(source) != text:
                                     target[source] = text
@@ -2192,19 +2405,11 @@ init 999 python hide:
                         self.cancel_font_request(self.font_pending, 'Font connection closed')
                         self.font_peer_check = None
                         self.font_connection += 1
-                        was_active = self.connected or self.enabled
-                        self.enabled = False
-                        self.epoch += 1
-                        self.startup_loaded = False
-                        self.startup_exact.clear()
-                        self.cache.clear()
+                        # A transport loss does not invalidate accepted translations.
+                        # A new authenticated prepare or an explicit disable controls reset.
                         self.preparing = False
                         self.staged_cache.clear()
-                        self.patterns.clear()
-                        self.resolved.clear()
-                        self.pending.clear()
                         self.connected = False
-                        self.refresh_all = self.refresh_all or was_active
                     self.ready.set()
 
         bridge = Bridge()
@@ -2224,6 +2429,23 @@ init 999 python hide:
             return bridge.set_text(self, text, scope, substitute, update)
         def tokenize(self, text):
             return bridge.tokenize(self, text)
+        def render_say(self, width, height, st, at):
+            return bridge.opening_render(self, width, height, st, at)
+        controller = getattr(renpy.display, 'controller', None)
+        if controller is not None and callable(getattr(controller, 'event', None)):
+            original_input_event = controller.event
+            def input_event(ev):
+                ev = original_input_event(ev)
+                return None if bridge.opening_event(ev) else ev
+            controller.event = input_event
+        else:
+            original_say_event = renpy.display.behavior.SayBehavior.event
+            def say_event(self, ev, x, y, st):
+                if bridge.opening_event(ev):
+                    raise renpy.display.core.IgnoreEvent()
+                return original_say_event(self, ev, x, y, st)
+            renpy.display.behavior.SayBehavior.event = say_event
+        renpy.text.text.Text.render = render_say
         renpy.text.text.Text.tokenize = tokenize
         renpy.text.text.Text.set_text = set_text
         renpy.text.text.Text.apply_custom_tags = TextTags()

@@ -6,19 +6,35 @@ using System.Text.Json.Nodes;
 
 namespace ScreenshotTranslationUiTester;
 
-internal sealed class DefoldTranslationConnection : IEmbeddedTranslationConnection
+internal sealed class DefoldTranslationConnection : IResumableTranslationMailbox
 {
+    public TranslationMailbox Mailbox { get; }
+    public void Remember(GameInfo game)
+    {
+        if(Connected&&peer!=null)Mailbox.Arm(game,peer,folder,secret,id);
+    }
+
     private readonly string exe,folder,secret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly SemaphoreSlim gate=new(1,1);private readonly CancellationTokenSource lifetime=new();
     private Process? peer;private int id;private bool ready,disposed;
     private readonly DefoldFontSession fonts;
-    internal DefoldTranslationConnection(string exe){this.exe=Path.GetFullPath(exe);folder=NativeGameSessionFiles.Create(exe,"defold",compact:true);fonts=new(this.exe,folder);}
+    internal DefoldTranslationConnection(string exe):this(exe,null){}
+    internal DefoldTranslationConnection(string exe,TranslationMailbox? resume){
+        Mailbox=resume??new TranslationMailbox();
+        if(resume!=null)
+        {
+            secret=resume.ResumeRecord.Secret;
+            id=resume.FirstId;
+        }
+        this.exe=Path.GetFullPath(exe);folder=resume?.ResumeRecord.Directory??NativeGameSessionFiles.Create(exe,"defold",compact:true);fonts=new(this.exe,folder);}
     public bool Connected=>ready&&!disposed&&peer is not null&&!peer.HasExited;
     public void PrimeStartup(IReadOnlyDictionary<string,string> entries)
     {
+        var overflow=new List<string>();
         var accepted=new Dictionary<string,string>(StringComparer.Ordinal);long bytes=1024;
-        foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0')||!RpgTranslationText.ValidCachedPair(p.Key,p.Value,EmbeddedTextSyntax.Generic))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>30L*1024*1024||accepted.Count>=100000)break;accepted[p.Key]=p.Value;bytes+=cost;}
+        foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0')||!RpgTranslationText.ValidCachedPair(p.Key,p.Value,EmbeddedTextSyntax.Generic))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>30L*1024*1024||accepted.Count>=100000){overflow.Add(p.Key);continue;}accepted[p.Key]=p.Value;bytes+=cost;}
         File.WriteAllText(Path.Combine(folder,"startup.json"),JsonSerializer.Serialize(new{secret,entries=accepted}),new UTF8Encoding(false));
+        EmbeddedStartupTail.For(this).Set(accepted.Count,overflow);
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true)
     {
@@ -49,10 +65,10 @@ internal sealed class DefoldTranslationConnection : IEmbeddedTranslationConnecti
             request=await fonts.PrepareAsync((JsonObject)request.DeepClone(),preparation.Token);
         }
         using var ct=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);await gate.WaitAsync(ct.Token);if(!TranslationFrameCommands.WaitForFrame(request))ct.CancelAfter(15000);
-        try{if(!Connected)throw new IOException("游戏连接已关闭。");int current=++id;var q=(JsonObject)request.DeepClone();q["id"]=current;q["secret"]=secret;string text=q.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
+        try{if(!Connected)throw new IOException("游戏连接已关闭。");int current=Mailbox.Advance(ref id);var q=(JsonObject)request.DeepClone();q["id"]=current;q["secret"]=secret;string text=q.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
             await GodotFileTransport.PublishAsync(Path.Combine(folder,"request.json"),text,ct.Token);string response=Path.Combine(folder,"response-"+current+".json");
             while(true){ct.Token.ThrowIfCancellationRequested();if(!Connected)throw new IOException("游戏连接已关闭。");if(await GodotFileTransport.ReadJsonAsync(response,ct.Token) is {} r){if(r.GetProperty("id").GetInt32()!=current||r.GetProperty("secret").GetString()!=secret||!r.GetProperty("ok").GetBoolean())throw new IOException("游戏未接受翻译请求。");File.Delete(response);var result=r.GetProperty("result");if(result.TryGetProperty("fontError",out var fontError))throw new GameDataOperationException(fontError.GetString()??"Game font restoration could not be confirmed. Normal translation remains available.");return result.Clone();}await Task.Delay(20,ct.Token);}
         }finally{gate.Release();}
     }
-    public void Dispose(){if(disposed)return;disposed=true;try{File.WriteAllText(Path.Combine(folder,"stop.json"),JsonSerializer.Serialize(new{secret}),new UTF8Encoding(false));}catch(IOException){}catch(UnauthorizedAccessException){}lifetime.Cancel();peer?.Dispose();}
+    public void Dispose(){if(disposed)return;disposed=true;if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(folder,"stop.json"),JsonSerializer.Serialize(new{secret}),new UTF8Encoding(false));}catch(IOException){}catch(UnauthorizedAccessException){}Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();}
 }

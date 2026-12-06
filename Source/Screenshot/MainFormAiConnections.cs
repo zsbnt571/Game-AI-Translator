@@ -8,6 +8,7 @@ public sealed partial class MainForm
     {
         get
         {
+            if(!AiToolsAvailability.Enabled)throw new InvalidOperationException(UiLanguage.Text("未开放"));
             if (sharedAiController is null)
             {
                 sharedAiController = new(this);
@@ -26,7 +27,7 @@ public sealed partial class MainForm
     internal void AiSaveProfile(string id,string name,ApiSettings settings) => AiConnections.Save(id,name,settings);
     internal void AiDeleteProfile(string id) => AiConnections.Delete(id);
     internal IReadOnlyList<WorkspaceProfileChoice> AiTranslationProfiles() => _fusion is null ? [] :
-        _fusion.State.Profiles.Select(p=>new WorkspaceProfileChoice(p.Key,_fusion.Name(p.Key))).ToArray();
+        _fusion.State.Profiles.Where(p=>!FreeTranslationProfiles.IsFree(p.Value.TranslationProviderKind)).Select(p=>new WorkspaceProfileChoice(p.Key,_fusion.Name(p.Key))).ToArray();
     // Explicit copy is a detached connection snapshot. Never persist into _fusion.
     internal ApiSettings AiTranslationProfileSettings(string id)
     {

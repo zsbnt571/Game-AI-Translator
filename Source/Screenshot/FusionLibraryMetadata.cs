@@ -153,14 +153,7 @@ internal sealed class LibraryMetadata
     }
     private void Persist(Dictionary<string,LibraryAnnotation> next)
     {
-        var temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try
-        {
-            using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){JsonSerializer.Serialize(stream,next,new JsonSerializerOptions{WriteIndented=true});stream.Flush(true);}
-            AtomicDataRead.VerifyWritable(file);
-            if(File.Exists(file))File.Replace(temp,file,file+".previous");else File.Move(temp,file);
-            values=next;
-        }
-        finally{if(File.Exists(temp))File.Delete(temp);}
+        TranslationStorage.WriteBytes(file,JsonSerializer.SerializeToUtf8Bytes(next,new JsonSerializerOptions{WriteIndented=true}),file+".previous");
+        values=next;
     }
 }

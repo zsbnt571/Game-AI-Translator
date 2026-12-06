@@ -5,7 +5,7 @@ namespace ScreenshotTranslationUiTester;
 
 public static class BuildIdentity
 {
-    public const string ProductName="Game Translator";
+    public const string ProductName="Fusion 1.2 Beta";
     public static readonly string BuildVersion=typeof(BuildIdentity).Assembly.GetName().Version?.ToString()??"Unavailable";
     internal static string DiagnosticVersion => (typeof(BuildIdentity).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? BuildVersion)
         + " (" + (typeof(BuildIdentity).Assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version ?? BuildVersion) + ")";
@@ -17,11 +17,11 @@ public static class BuildIdentity
             var info=typeof(BuildIdentity).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion??"";
             var preview=System.Text.RegularExpressions.Regex.Match(info,@"^(\d+\.\d+\.\d+)-preview\.(\d+)(?:\+.*)?$");
             if(preview.Success)return preview.Groups[1].Value+" Preview "+preview.Groups[2].Value;
-            if(System.Text.RegularExpressions.Regex.IsMatch(info,@"^\d+\.\d+\.\d+$"))return info;
+            if(System.Text.RegularExpressions.Regex.IsMatch(info,@"^\d+\.\d+\.\d+(?:-beta|-[a-zA-Z]+\.\d+)?$"))return info;
             return BuildVersion+(LocalWpfCandidate.Length>0?" wpf"+LocalWpfCandidate:"");
         }
     }
-    public static string DisplayVersion=>"Fusion R1 · "+VersionLabel;
+    public static string DisplayVersion=>ProductName+" · "+VersionLabel;
     public const string StableApplicationId="GameTranslator.Fusion.20260914";
     public static string ProductVersion=>DisplayVersion;
     public static string BuildId=>DisplayVersion;

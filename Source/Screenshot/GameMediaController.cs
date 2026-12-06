@@ -15,10 +15,11 @@ internal sealed class GameMediaController : IDisposable
     private readonly Dispatcher dispatcher;
     private readonly SemaphoreSlim operation=new(1,1);
     private readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(500)};
-    private GlobalHotKeyHost? screenshotKey,recordKey;
+    private readonly GameMediaShortcuts? shortcuts;
+    internal Func<RecentGame,Bitmap,Task<string>>? WriteTranslationReport {get;init;}
     private GameMediaRecording? recording;
     private bool disposed,exiting,keysSuspended;
-    internal void SuspendKeys(bool value){keysSuspended=value;if(value){screenshotKey?.Unregister();recordKey?.Unregister();}else Apply(Preferences);}
+    internal void SuspendKeys(bool value){keysSuspended=value;if(value)shortcuts?.Unregister();else Apply(Preferences);}
     internal Action<bool>? SuspendScreenshotTranslationKeys {get;init;}
     internal void CaptureShortcut(bool active)
     {
@@ -34,7 +35,15 @@ internal sealed class GameMediaController : IDisposable
     internal string Status{get=>formattedStatus?.Invoke()??UiLanguage.Text(status);private set{formattedStatus=null;status=UiLanguage.Original(value);}}
     internal GameMediaPreferences Preferences{get;private set;}=GameMediaPreferences.Default;
     internal event Action? Changed;
-    internal string ShortcutStatus=>UiLanguage.Format($"截图：{Display(Preferences.Screenshot,screenshotKey)}    开始／停止录像：{Display(Preferences.Recording,recordKey)}");
+    internal string ShortcutStatus=>string.Join("    ",Enum.GetValues<MediaShortcut>().Select(action=>
+        UiLanguage.Text(GameMediaPreferences.Label(action))+" · "+Display(Preferences.Get(action),shortcuts?[action])));
+    internal string? RegistrationWarning()
+    {
+        if(AppDataPaths.DisableGlobalInput||keysSuspended)return null;
+        var failed=Enum.GetValues<MediaShortcut>().Where(action=>!Preferences.Get(action).IsEmpty&&shortcuts?[action]?.Registered!=true)
+            .Select(action=>UiLanguage.Text(GameMediaPreferences.Label(action))+" ("+Preferences.Get(action).DisplayName+")").ToArray();
+        return failed.Length==0?null:UiLanguage.FormatTemplate("快捷键被占用：{0}",string.Join(", ",failed));
+    }
     private static string Display(InputBinding b,GlobalHotKeyHost? host)=>b.IsEmpty?UiLanguage.Text("已关闭"):b.DisplayName+(!AppDataPaths.DisableGlobalInput&&host?.Registered!=true?UiLanguage.Text("（被占用）"):"");
     internal GameMediaController(Func<Task<RecentGame[]>> games,Action<string> notify,Func<GameMediaPreferences,string?>? conflicts=null)
     {
@@ -42,8 +51,9 @@ internal sealed class GameMediaController : IDisposable
         try{Preferences=GameMediaPreferences.Load();}catch(Exception ex){SetStatus("快捷键配置无法读取，原文件保留；请在设置 → 按键中重新保存。");AppLog.Write("game-media",SafeDiagnosticOutput.ExceptionSummary(ex));}
         if(!AppDataPaths.DisableGlobalInput)
         {
-            screenshotKey=new(0x5410,()=>Trigger(false));recordKey=new(0x5411,()=>Trigger(true));
-            if(!Apply(Preferences))SetStatus("部分截图录像快捷键被占用，请在设置 → 按键中修改。");
+            shortcuts=new(()=>Trigger(false),()=>Trigger(true),TriggerReport);
+            Apply(Preferences);
+            if(RegistrationWarning() is {} warning)SetStatus(warning);
         }
         timer.Tick+=async(_,_)=>
         {
@@ -52,6 +62,22 @@ internal sealed class GameMediaController : IDisposable
             else {var elapsed=(DateTimeOffset.UtcNow-current.StartedAt).ToString(@"hh\:mm\:ss");formattedStatus=()=>UiLanguage.Format($"● 正在录制 · {elapsed} · 无声音");Changed?.Invoke();}
         };
         timer.Start();
+    }
+    private void TriggerReport()
+    {
+        if(keysSuspended||WriteTranslationReport is null)return;
+        var foreground=GetForegroundWindow();
+        dispatcher.BeginInvoke(new Action(async()=>await Run(async()=>{
+            var game=await ResolveForegroundAsync(foreground);
+            if(GetForegroundWindow()!=foreground)return;
+            var frame=await FrameAsync(game);
+            using(frame.Image)
+            {
+                if(frame.Target.Window!=foreground||GetForegroundWindow()!=foreground)return;
+                string folder=await WriteTranslationReport(game,frame.Image);
+                SetStatus(UiLanguage.FormatTemplate("本地翻译报告已保存到 {0}",folder));
+            }
+        })));
     }
     private void Trigger(bool video)
     {
@@ -81,20 +107,14 @@ internal sealed class GameMediaController : IDisposable
         if(match.Length!=1)throw new IOException("请先把游戏库中的游戏窗口切到前台，再按截图／录像快捷键。");
         return match[0];
     }
-    private bool Apply(GameMediaPreferences value)
-    {
-        screenshotKey?.Unregister();recordKey?.Unregister();
-        if(AppDataPaths.DisableGlobalInput)return true;
-        bool a=value.Screenshot.IsEmpty||screenshotKey?.Register(value.Screenshot)==true;
-        bool b=value.Recording.IsEmpty||recordKey?.Register(value.Recording)==true;
-        return a&&b;
-    }
+    private void Apply(GameMediaPreferences value){if(!keysSuspended)shortcuts?.Apply(value);}
     internal string? SavePreferences(GameMediaPreferences value)
     {
         value.Validate();if(conflicts(value) is {} error)return error;
-        if(!Apply(value)){Apply(Preferences);Changed?.Invoke();return "快捷键已被其他功能或软件占用，请换一个组合。";}
-        try{value.Save();Preferences=value;Changed?.Invoke();return null;}
-        catch{Apply(Preferences);Changed?.Invoke();throw;}
+        value.Save();Preferences=value;Apply(value);
+        if(RegistrationWarning() is {} warning)SetStatus(warning);
+        else Changed?.Invoke();
+        return null;
     }
     private void SetStatus(string value){Status=value;Changed?.Invoke();notify(Status);}
     private void SetFormattedStatus(Func<string> value){formattedStatus=value;Changed?.Invoke();notify(Status);}
@@ -127,7 +147,7 @@ internal sealed class GameMediaController : IDisposable
         SetStatus("正在准备录像…");var frame=await FrameAsync(game);var store=new GameMediaStore(game.Id,gameName:game.Name);string thumbnail;
         using(frame.Image)using(var small=GameWindowCover.Thumbnail(frame.Image,480,270))
         {
-            thumbnail=store.NewName("preview",".png");using var file=new FileStream(store.FilePath(thumbnail),FileMode.CreateNew,FileAccess.Write,FileShare.None);small.Save(file,System.Drawing.Imaging.ImageFormat.Png);
+            thumbnail=store.NewName("preview",".png");PortableDataStorage.WriteEncoded(store.FilePath(thumbnail),stream=>small.Save(stream,System.Drawing.Imaging.ImageFormat.Png),overwrite:false);
         }
         recording=await GameMediaRecording.StartAsync(frame.Target,store,thumbnail,CancellationToken.None);RecordingGameId=game.Id;SetFormattedStatus(()=>UiLanguage.Format($"● 正在录制 · {game.Name} · 无声音"));
     }
@@ -140,10 +160,10 @@ internal sealed class GameMediaController : IDisposable
     private static string Reason(string reason)=>reason switch {"window-unavailable"=>"游戏窗口已最小化或退出","window-resized"=>"游戏窗口尺寸已改变","disk-space"=>"磁盘剩余空间不足","duration-limit"=>"达到单段时长上限",_=>"录制结束"};
     internal async Task FinishForExitAsync()
     {
-        exiting=true;timer.Stop();screenshotKey?.Unregister();recordKey?.Unregister();await operation.WaitAsync();
+        exiting=true;timer.Stop();shortcuts?.Unregister();await operation.WaitAsync();
         try{await StopCoreAsync();}finally{operation.Release();}
     }
-    public void Dispose(){if(disposed)return;disposed=true;timer.Stop();screenshotKey?.Dispose();recordKey?.Dispose();recording?.Dispose();}
+    public void Dispose(){if(disposed)return;disposed=true;timer.Stop();shortcuts?.Dispose();recording?.Dispose();}
 }
 
 public sealed partial class MainForm
@@ -160,9 +180,17 @@ public sealed partial class MainForm
         },value=>
         {
             foreach(var action in new[]{InputActionId.StartCapture,InputActionId.CancelCapture,InputActionId.ToggleResults})
-                if(!NativeBinding(action).IsEmpty&&(NativeBinding(action)==value.Screenshot||NativeBinding(action)==value.Recording))return "与截图翻译快捷键重复，请换一个组合。";
+                if(value.Contains(NativeBinding(action)))return "与截图翻译快捷键重复，请换一个组合。";
             return null;
-        }) { SuspendScreenshotTranslationKeys = active =>
+        }) { WriteTranslationReport=async(record,image)=>{
+            var game=await Task.Run(()=>GameDetector.Detect(record.ExePath));
+            var settings=NativeGameTextProfile(record.ExePath);
+            var translation=TranslationSessionFor(game)?.Translation;
+            if(translation!=null)translation.RecordProblemNow();
+            else if(ProblemRecordStore.Enabled)new DialoguePageEvidence(record.ExePath,ProblemRecordStore.GameKey(record.ExePath),Guid.NewGuid().ToString("N"),game.AdapterId,"offline",settings).Problem("manual");
+            var runtime=translation?.RuntimeLines??[];
+            return await LocalGameReport.WriteAsync(record,game,settings,image,runtime,_desktopLifetime.Token);
+        }, SuspendScreenshotTranslationKeys = active =>
         {
             if(active)_inputRuntime.Disable();
             else ApplyHotKey(false);

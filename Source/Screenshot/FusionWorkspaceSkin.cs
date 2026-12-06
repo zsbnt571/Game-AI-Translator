@@ -89,13 +89,13 @@ internal static class WorkspaceSkin
 
 internal sealed class WorkspaceBrand:Control
 {
-    internal WorkspaceBrand(){Height=80;SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);AccessibleName="FUSION R1 · 你的游戏工作台";}
+    internal WorkspaceBrand(){Height=80;SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);AccessibleName=BuildIdentity.ProductName+" · "+UiLanguage.Text("你的游戏工作台");}
     protected override void OnPaint(PaintEventArgs e)
     {
         float d=DeviceDpi/96f;int S(int n)=>(int)(n*d);var p=UiTheme.Current;e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
         WorkspaceSkin.Icon(e.Graphics,"brand",new(S(10),S(5),S(35),S(35)),p.Accent);
         using var title=new Font(Font.FontFamily,13.5f,FontStyle.Bold);using var sub=new Font(Font.FontFamily,9f);
-        WorkspaceDrawing.Text(e.Graphics,"FUSION R1",title,new(S(57),S(3),Width-S(58),S(26)),p.Text);
+        WorkspaceDrawing.Text(e.Graphics,BuildIdentity.ProductName,title,new(S(57),S(3),Width-S(58),S(26)),p.Text);
         WorkspaceDrawing.Text(e.Graphics,UiLanguage.Text("你的游戏工作台"),sub,new(S(57),S(29),Width-S(58),S(23)),p.SecondaryText);
     }
 }

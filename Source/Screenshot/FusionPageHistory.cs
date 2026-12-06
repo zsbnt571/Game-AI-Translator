@@ -17,7 +17,7 @@ public sealed partial class MainForm
     }
     private PageLocation CurrentLocation()
     {
-        bool library=_currentMainPage=="内嵌翻译",detail=library&&(_wpfWindow is not null?_wpfDetails:_gameSessionPage?.Visible==true);
+        bool library=_currentMainPage=="内嵌翻译",detail=library&&(_wpfWindow is not null&&_wpfDetails);
         return new(_currentMainPage,detail?_sessionGamePath??"":"",
             detail&&_selectedGame is {} game?_gameSessions.Get(game).Section:0,
             _currentMainPage=="设置"?_lastSettingsCategory:-1,
@@ -29,15 +29,6 @@ public sealed partial class MainForm
     private void RecordPageLocation()
     {
         if (!IsDisposed && !Disposing) PageNavigator.Record(IsHandleCreated);
-    }
-    private bool HandlePageMouse(ref Message message)
-    {
-        if(message.Msg is not (0x020B or 0x020C)||_bindingCaptureState!=BindingCaptureState.Idle||_captureOpen
-            ||DesktopInputRuntime.GetForegroundWindow()!=Handle||!HasLegacyWindow||!ReferenceEquals(Control.FromChildHandle(message.HWnd)?.FindForm(),LegacyWindow))return false;
-        int button=(int)((message.WParam.ToInt64()>>16)&0xffff);
-        if(button is not (1 or 2))return false;
-        if(message.Msg==0x020C)_=MovePageHistoryAsync(button==1?-1:1);
-        return true;
     }
     internal bool HandleNativePageMouse(System.Windows.Input.MouseButton button, bool released)
     {

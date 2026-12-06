@@ -40,6 +40,7 @@ internal sealed record RpgTextCatalogResult(string[] Texts,int Files,string[] Un
     // catalogue, and consumers must gate it by target language and cache policy.
     internal IReadOnlyDictionary<string,GameDialogueContext> DialogueContexts {get;init;}=new Dictionary<string,GameDialogueContext>();
     internal IReadOnlyDictionary<string,GameCharacterBinding> CharacterBindings {get;init;}=new Dictionary<string,GameCharacterBinding>();
+    internal IReadOnlyDictionary<string,string>? FixedActorNames {get;init;}
     internal IReadOnlyDictionary<string,string> CharacterRoster {get;init;}=new Dictionary<string,string>();
 }
 internal static class RpgTextCatalog
@@ -94,6 +95,13 @@ internal static class RpgTextCatalog
         }
         var origins=new CatalogOrigins();var dialogue=new StaticDialogueContexts();bool mz=false;
         IReadOnlyDictionary<string,string> characterRoster=new Dictionary<string,string>();
+        var mutableActors=new HashSet<string>(StringComparer.Ordinal);
+        var fileMutations=new HashSet<(string File,string Actor)>();
+        void Mutable(string actor)
+        {
+            mutableActors.Add(actor);
+            if(fileMutations.Add((current,actor)))checkpoint?.Record(new("rpg-actor-mutable",[actor]));
+        }
         var scriptText=new RpgScriptCatalog(()=>Check(false),()=>{Issue(CatalogIssueKind.Limited,"脚本文字关系达到本次读取上限，动态文字由实时接入继续补充");throw new ScanLimit();});
         RpgLocalizedText localization=new();
         RpgTextCatalogResult Finish()=>localization.Apply(new(texts.ToArray(),files,issues.Select(i=>i.Source+"："+i.Reason).ToArray()){
@@ -102,7 +110,9 @@ internal static class RpgTextCatalog
             TrustedSourceTexts=trusted,UnlocalizedSourceTexts=unlocalized,SkippedByLanguage=excluded.Except(texts).Count(),
             Origins=origins.Items.Where(o=>texts.Contains(o.Text)).ToArray(),OriginsTruncated=origins.Truncated,Report=new(issues.Count==0,issues.ToArray()),
             DialogueContexts=dialogue.Finish(origins.Items,origins.Truncated||issues.Count>0,texts),
-            CharacterBindings=dialogue.FinishCharacters(origins.Items,origins.Truncated||issues.Count>0,texts),CharacterRoster=characterRoster},limits.Texts);
+            CharacterBindings=dialogue.FinishCharacters(origins.Items,origins.Truncated||issues.Count>0,texts),CharacterRoster=characterRoster,
+            FixedActorNames=issues.Count>0||mutableActors.Contains("*")?null:characterRoster
+                .Select(p=>(Id:p.Key.Split(':')[^1],p.Value)).Where(p=>!mutableActors.Contains(p.Id)).ToDictionary(p=>p.Id,p=>p.Value)},limits.Texts);
         RpgMakerInstallation? install;
         try{install=archive is null?RpgMakerDataAdapter.Detect(exe):new("","",prefix,"packaged");}
         catch(Exception ex)when(ex is IOException or JsonException or UnauthorizedAccessException){Issue(CatalogIssueKind.Failed,"游戏入口资料未能读取");return Finish();}
@@ -111,7 +121,7 @@ internal static class RpgTextCatalog
         if(archive is null)
         {
             string dependencies=CatalogPersistence182.Stamp(new[]{"Actors.json","System.json"}.Select(f=>Path.Combine(install.DataRoot,"data",f)).Where(File.Exists).Select(f=>{var info=new FileInfo(f);return new CatalogPersistence182.Input(f,info.Length,info.LastWriteTimeUtc.Ticks);}));
-            checkpoint=new("rpg182.1|"+mode+"|"+preferredLanguage+"|"+mz+"|"+dependencies,()=>new(current,"","","",""),(at,e)=>
+            checkpoint=new("rpg182.2|"+mode+"|"+preferredLanguage+"|"+mz+"|"+dependencies,()=>new(current,"","","",""),(at,e)=>
             {
                 current=at.File;var a=e.Values;
                 switch(e.Kind)
@@ -121,6 +131,7 @@ internal static class RpgTextCatalog
                     case "rpg-available-language":Available(a[0]);break;
                     case "rpg-exclude":excluded.Add(a[0]);break;
                     case "rpg-origin":origins.Add(JsonSerializer.Deserialize<CatalogTextOrigin>(a[0])!);break;
+                    case "rpg-actor-mutable":mutableActors.Add(a[0]);break;
                     case "rpg-roster":characterRoster=JsonSerializer.Deserialize<Dictionary<string,string>>(a[0])!;break;
                     case "rpg-variable":scriptText.Variable(int.Parse(a[0],System.Globalization.CultureInfo.InvariantCulture),a[1]);break;
                     case "rpg-display":scriptText.Display(a[0]);break;
@@ -189,6 +200,11 @@ internal static class RpgTextCatalog
                         Issue(CatalogIssueKind.Unsupported,"部分事件的指令编号不是数字，已跳过该指令");
                     if(child.ValueKind==JsonValueKind.Object&&child.TryGetProperty("code",out var code)&&code.ValueKind==JsonValueKind.Number&&code.TryGetInt32(out int id)&&child.TryGetProperty("parameters",out var args)&&args.ValueKind==JsonValueKind.Array)
                     {
+                        if(id is 303 or 320)
+                            Mutable(args.GetArrayLength()>0&&args[0].ValueKind==JsonValueKind.Number&&args[0].TryGetInt32(out int actor)&&actor>0?actor.ToString(System.Globalization.CultureInfo.InvariantCulture):"*");
+                        // Scripts can change actors indirectly. A static database name then
+                        // does not prove what a name control will display.
+                        if(id is 355 or 655 or 356 or 357 or 45 || id==111&&args.GetArrayLength()>0&&args[0].ValueKind==JsonValueKind.Number&&args[0].TryGetInt32(out int condition)&&condition==12 || id==122&&args.GetArrayLength()>=4&&args[3].ValueKind==JsonValueKind.Number&&args[3].TryGetInt32(out int sourceType)&&sourceType==4)Mutable("*");
                         if(id!=655)FlushScript();
                         if(id is 355 or 655&&args.GetArrayLength()>0&&args[0].ValueKind==JsonValueKind.String)scriptLines.Add(args[0].GetString()!);
                         // Control Variables: Set, Script operand. Read its literal
@@ -244,6 +260,7 @@ internal static class RpgTextCatalog
         {
             var paths=new List<string>();
             var enabledScripts=new List<string>();
+            var pluginParameters=new Dictionary<string,JsonElement>(StringComparer.Ordinal);
             foreach(var path in archive is null?Directory.EnumerateFiles(Path.Combine(install.DataRoot,"data"),"*.json",SearchOption.TopDirectoryOnly):archive.Names.Where(n=>n.StartsWith(prefix+"data/",archive.PathComparison)&&n.EndsWith(".json",StringComparison.OrdinalIgnoreCase)&&!n[(prefix.Length+5)..].Contains('/')))
             {
                 Check();if(paths.Count>=limits.Files){Issue(CatalogIssueKind.Limited,"数据文件数量达到本次上限");break;}paths.Add(path);
@@ -316,12 +333,13 @@ internal static class RpgTextCatalog
                         {
                             Check();if(plugin.ValueKind!=JsonValueKind.Object){Issue(CatalogIssueKind.Unsupported,"插件列表包含非对象条目，已跳过该条目");continue;}
                             if(!plugin.TryGetProperty("status",out var status)||status.ValueKind!=JsonValueKind.True)continue;
+                            Mutable("*");
                             if(plugin.TryGetProperty("parameters",out var parameters))
                             {unlocalizedSource=true;try{Plugin(parameters);}finally{unlocalizedSource=false;}}
                             if(plugin.TryGetProperty("name",out var name)&&name.ValueKind==JsonValueKind.String&&name.GetString() is {} script&&
                                 script.Length is >0 and <=240 && !script.Contains('\\') && !script.Contains(':') &&
                                 script.Split('/').All(part=>part is not ("" or "." or "..") && part.IndexOfAny(Path.GetInvalidFileNameChars())<0))
-                                enabledScripts.Add(script);
+                                {enabledScripts.Add(script);if(parameters.ValueKind==JsonValueKind.Object)pluginParameters[script]=parameters.Clone();}
                         }
                     }
                 }
@@ -357,6 +375,14 @@ internal static class RpgTextCatalog
                     var script=archive?.Text(file,limits.PluginBytes)??File.ReadAllText(file);
                     files++;
                     string hash=CatalogOrigins.TextHash(script);
+                    if(pluginParameters.TryGetValue(name,out var configured)){
+                        unlocalizedSource=true;
+                        try{
+                            foreach(string value in RpgPluginLiterals.ConfiguredDisplayText(script,configured,()=>Check(false)))Add(value);
+                            foreach(string field in RpgPluginLiterals.DeclaredTextParameters(script).Distinct(StringComparer.Ordinal))
+                            if(configured.TryGetProperty(field,out var value)&&value.ValueKind==JsonValueKind.String&&RpgPluginLiterals.DeclaredValue(value.GetString()!))Add(value.GetString()!);}
+                        finally{unlocalizedSource=false;}
+                    }
                     fileLocales.TryGetValue(name,out string? fileLocale);
                     void Follow(string reference,bool relativeToRoot)
                     {

@@ -9,7 +9,7 @@ internal sealed class DesktopSettingsDraft
 {
     internal static readonly string[] Names =
     [
-        nameof(ApiSettings.SmoothScrolling), nameof(ApiSettings.InterfaceLanguage), nameof(ApiSettings.ThemeMode), nameof(ApiSettings.IconColorMode), nameof(ApiSettings.IconSize), nameof(ApiSettings.CloseMainWindowBehavior),
+        nameof(ApiSettings.ShowTruncatedTextOnHover), nameof(ApiSettings.SmoothScrolling), nameof(ApiSettings.ProblemRecordsEnabled), nameof(ApiSettings.InterfaceLanguage), nameof(ApiSettings.ThemeMode), nameof(ApiSettings.IconColorMode), nameof(ApiSettings.IconSize), nameof(ApiSettings.CloseMainWindowBehavior),
         nameof(ApiSettings.UiFontMode), nameof(ApiSettings.UiFontFamily), nameof(ApiSettings.UiFontSize),
         nameof(ApiSettings.DayThemeProfile), nameof(ApiSettings.NightThemeProfile), nameof(ApiSettings.CustomThemeProfile),
         nameof(ApiSettings.OcrLanguage), nameof(ApiSettings.CleanupStrength), nameof(ApiSettings.OcrLoad),

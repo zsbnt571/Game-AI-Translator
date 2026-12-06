@@ -137,6 +137,7 @@ internal sealed partial class NativeGameLibraryGrid
                 offset => grid.SetScrollValue((int)Math.Round(offset), animated: true));
             AddVisualChild(cardsVisual);
             localRaised.Children.Add(raisedVisual);
+            localRaised.Children.Add(selectionVisual);
             AddVisualChild(localRaised);
             AddVisualChild(adornmentsVisual);
             
@@ -182,7 +183,7 @@ internal sealed partial class NativeGameLibraryGrid
             };
             MouseLeave += (_, _) => ApplyPointerPosition(null);
             MouseEnter += (_, _) => SchedulePointerCheck();
-            LostMouseCapture += (_, _) => { grid.scrollDragging = false; grid.selecting = false; grid.boxScrollTimer?.Stop(); SchedulePointerCheck(); InvalidateVisual(); };
+            LostMouseCapture += (_, _) => { ClearSelectionDrawing();grid.scrollDragging = false; grid.selecting = false; grid.boxScrollTimer?.Stop(); SchedulePointerCheck(); InvalidateVisual(); };
             PreviewMouseWheel += (_,_)=>grid.ClearKeyboardFocus();
             MouseWheel += (_, e) =>
             {
@@ -197,7 +198,7 @@ internal sealed partial class NativeGameLibraryGrid
                 AttachPointerWindow();
                 AttachRunningAnimation();
             };
-            Unloaded += (_, _) => {DetachPointerWindow();ResetHover();StopRunningAnimation();StopWheelMotion();tagPopup?.SetCurrentValue(System.Windows.Controls.Primitives.Popup.IsOpenProperty,false);inputSource?.RemoveHook(HorizontalWheel);inputSource=null;};
+            Unloaded += (_, _) => {ClearSelectionDrawing();DetachPointerWindow();ResetHover();StopRunningAnimation();StopWheelMotion();tagPopup?.SetCurrentValue(System.Windows.Controls.Primitives.Popup.IsOpenProperty,false);inputSource?.RemoveHook(HorizontalWheel);inputSource=null;};
             IsVisibleChanged += (_, _) => { if (!IsVisible) {ResetHover();StopWheelMotion();StopRunningAnimation();}else {AttachRunningAnimation();SchedulePointerCheck();} };
             KeyDown += (_, e) =>
             {
@@ -219,7 +220,10 @@ internal sealed partial class NativeGameLibraryGrid
             int delta=(short)((wParam.ToInt64()>>16)&0xffff);
             wheelMotion.Wheel(-delta,grid.WheelNotch());handled=true;return IntPtr.Zero;
         }
-        internal void ScrollWheel(int delta) => wheelMotion.Wheel(delta, grid.WheelNotch());
+        internal void ScrollWheel(int delta)
+        {
+            wheelMotion.Wheel(delta, grid.WheelNotch());
+        }
         internal void StopWheelMotion() => wheelMotion.Stop();
         private Point Point(W.Point point) => new((int)Math.Round(point.X * Scale), (int)Math.Round(point.Y * Scale));
         protected override W.Size MeasureOverride(W.Size availableSize)
@@ -275,9 +279,7 @@ internal sealed partial class NativeGameLibraryGrid
             foreach(int index in visible)visibleCoverRasters.Add(drawings.GetValue(grid.tiles[index], _ => new TileDrawing()));
             foreach(int index in visible)PaintCard(index);
             using var overlay=adornmentsVisual.RenderOpen();
-            var selectionBox = grid.selectionBox;
-            if (grid.selecting && selectionBox.Width > 0 && selectionBox.Height > 0)
-                overlay.DrawRectangle(Brush(Color.FromArgb(35, p.Accent)), Pen(p.Accent), Rect(selectionBox));
+            UpdateSelectionDrawing();
 
             if (grid.HasScrollBar)
             {

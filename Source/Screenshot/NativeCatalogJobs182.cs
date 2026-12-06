@@ -196,30 +196,59 @@ internal sealed class NativeCatalogJobs182:NativeDialogWindow
     private async Task Add(CatalogJobKind182 kind,string? jobPath=null)
     {
         var chosen=jobPath is null ? library.Selection.Select(i=>i.Record).ToArray() : games.Where(g=>string.Equals(g.ExePath,jobPath,StringComparison.OrdinalIgnoreCase)).ToArray();if(chosen.Length==0){status.Text="请先选择游戏，可按 Ctrl 或 Shift 多选。";return;}
-        var supported=new List<(GameInfo Game,ApiSettings Settings,string Profile)>();var skipped=new List<string>();
-        foreach(var game in chosen)
+        int added=0;
+        var skipped=new List<string>();
+        async Task<CatalogSelection> ResolveSelection(RecentGame record,CancellationToken token)
         {
-            if(IsDisposed)return;status.Text="正在核对："+game.Name;
             try
             {
-                var item=await resolve(game);
-                var capability=OfflineTranslationCapabilities.Inspect(item.Game);
-                if(!capability.CanRead)skipped.Add(game.Name+" · "+capability.Reason);
-                else if(kind==CatalogJobKind182.Prepare && FusionConfiguration.Missing(item.Settings).Count>0)skipped.Add(game.Name+" · 请先在游戏详情设置翻译方案");
-                else if(kind==CatalogJobKind182.Prepare && await Task.Run(()=>GameNativeLocalization.OnlyVisible(item.Game.ExePath,item.Settings)))
-                    skipped.Add(game.Name+" · "+GameNativeLocalization.Notice(item.Settings.TargetLanguage));
-                else supported.Add(item);
+                token.ThrowIfCancellationRequested();
+                var item=await resolve(record);
+                token.ThrowIfCancellationRequested();
+                string? reason=await Task.Run(()=>
+                {
+                    var capability=OfflineTranslationCapabilities.Inspect(item.Game);
+                    if(!capability.CanRead)return capability.Reason;
+                    if(kind==CatalogJobKind182.Prepare&&FusionConfiguration.Missing(item.Settings).Count>0)return "请先在游戏详情中设置翻译方案。";
+                    if(kind==CatalogJobKind182.Prepare&&GameNativeLocalization.OnlyVisible(item.Game.ExePath,item.Settings))
+                        return GameNativeLocalization.Notice(item.Settings.TargetLanguage);
+                    return null;
+                },token);
+                return new(record,item.Game,item.Settings,item.Profile,reason);
             }
-            catch(Exception e){skipped.Add(game.Name+"："+SafeDiagnosticOutput.ExceptionSummary(e));}
+            catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+            catch(Exception error){return new(record,null,null,"",SafeDiagnosticOutput.ExceptionSummary(error));}
         }
-        if(IsDisposed)return;
-        if(kind==CatalogJobKind182.Prepare&&supported.Count>0)
+
+        void Enqueue(CatalogSelection item)
         {
-            string detail=string.Join("\n",supported.Select(s=>s.Game.Name+" · "+s.Settings.Model+" → "+UiLanguage.Text(UiTargetLanguageDisplay.DisplayFromCode(s.Settings.TargetLanguage))+" · "+UiLanguage.Text(GameCapabilities.EmbeddedTranslation(s.Game)?"可预译并翻译启动":"可预译与导出")));
-            if(AppDialog.Show(this,"开始付费接口预译？",$"将为 {supported.Count} 个游戏读取资源并准备译文。只补缺失或无效译文，接口可能收费。\n\n{detail}\n\n确认开始？",AppDialogKind.Confirmation)!=System.Windows.Forms.DialogResult.Yes)return;
+            if(item.Reason!=null){skipped.Add(item.Record.Name+" · "+UiLanguage.Text(item.Reason));return;}
+            try
+            {
+                jobs.Enqueue(item.Game!,item.Settings!,item.Profile,kind,manuallyRequested:true,estimate:item.Estimate);
+                added++;
+            }
+            catch(Exception error){skipped.Add(item.Record.Name+" · "+SafeDiagnosticOutput.ExceptionSummary(error));}
         }
-        foreach(var item in supported)jobs.Enqueue(item.Game,item.Settings,item.Profile,kind,manuallyRequested:true);
-        status.Text=$"已加入 {supported.Count} 个{(kind==CatalogJobKind182.Read?"读取":"预译")}任务。"+(skipped.Count>0?"\n未加入："+string.Join("；",skipped):"");if(supported.Count>0){ResetTaskFilters();tabs.SelectedIndex=1;}
+        if(kind==CatalogJobKind182.Prepare)
+        {
+            using var dialog=new CatalogEstimateDialog(chosen,ResolveSelection);
+            if(dialog.ShowDialog(this)!=System.Windows.Forms.DialogResult.Yes)return;
+            foreach(var task in dialog.Selections)
+            {
+                var item=await task;
+                if(IsDisposed)return;
+                Enqueue(item);
+            }
+        }
+        else foreach(var record in chosen)
+        {
+            var item=await ResolveSelection(record,CancellationToken.None);
+            if(IsDisposed)return;
+            Enqueue(item);
+        }
+        status.Text=$"已加入 {added} 个{(kind==CatalogJobKind182.Read?"读取":"预译")}任务。"+(skipped.Count>0?"\n未加入："+string.Join("；",skipped):"");
+        if(added>0){ResetTaskFilters();tabs.SelectedIndex=1;}
     }
     private Task Resume(CatalogJob182 job)
     {

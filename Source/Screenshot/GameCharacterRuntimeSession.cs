@@ -7,7 +7,7 @@ internal sealed partial class RpgTranslationSession
     private void InitializeCharacterRuntime()
     {
         characterRuntime=null;characterRuntimeNegotiated=false;
-        if(!AllowProvider||!GameDialogueRoles.Applies(cacheSettings))return;
+        if(!AllowProvider)return;
         string? Manual(string source)=>TryManual(source,EffectiveWorkspace(),out var value)?value:null;
         string? Ordinary(string source)
         {

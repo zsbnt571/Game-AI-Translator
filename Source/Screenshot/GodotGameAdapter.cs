@@ -46,7 +46,10 @@ internal static class GodotGameAdapter
     }
     internal static string Storage(string exe)=>Path.Combine(AppDataPaths.Root,"godot-adapters",Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(exe).ToUpperInvariant()))));
     private sealed record Ledger(string Exe,string ScriptHash,string ConfigHash,string Version,
-        string? OriginalConfig=null,GodotOverrideConfiguration.Entry[]? ConfigEntries=null);
+        string? OriginalConfig=null,GodotOverrideConfiguration.Entry[]? ConfigEntries=null)
+    {
+        public bool TransferredAutoload {get;init;}
+    }
     private sealed record RestoreReceipt(string RecordHash,string? BeforeHash,string? AfterHash,string Archive);
     private static string? TextHash(string? text)=>text is null?null:Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     private static string Record(string exe)=>Path.Combine(Storage(exe),"install.json");
@@ -91,6 +94,7 @@ internal static class GodotGameAdapter
         string script=InGame(exe,Script);
         bool isolated=File.Exists(InGame(exe,GameTestCopyEnvironment.Marker));
         var expected=GodotOverrideConfiguration.Entries(script,isolated);
+        if(record.TransferredAutoload)return GodotOverrideConfiguration.Entries(script,false);
         if(record.ConfigEntries is null)return expected;
         foreach(bool legacy in new[]{false,true})
         {
@@ -116,9 +120,10 @@ internal static class GodotGameAdapter
     internal static void Install(string exe)
     {
         var engine=Detect(exe)??throw new IOException("未识别到可接入的 Godot 3.5+ / 4.x 游戏包。");Stopped(exe);
+        AdoptTransferred(exe);
         if(HasRecord(exe))Restore(exe);
         string script=InGame(exe,Script),cfg=InGame(exe,"override.cfg");
-        if(File.Exists(script))throw new IOException("游戏已有同名翻译组件，已保留原文件。");
+        if(File.Exists(script))throw new IOException(LibraryComponentInventory.Refusal("游戏已有同名翻译组件。退出游戏后，可在「更多」中选择「删除软件注入（保留译文）」。"));
         string resource=engine.Major==3?"Fusion.GodotTranslationBridge.gd":"Fusion.Godot4TranslationBridge.gd";
         using var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)??throw new IOException("缺少 Godot 翻译组件。");using var reader=new StreamReader(stream);
         string payload=reader.ReadToEnd();
@@ -140,6 +145,53 @@ internal static class GodotGameAdapter
             else using(var output=new FileStream(cfg,FileMode.CreateNew,FileAccess.Write,FileShare.None)){output.Write(Encoding.UTF8.GetBytes(config));output.Flush(true);}
         }
         catch{try{Restore(exe);}catch{}throw;}
+    }
+    internal const string UnverifiedComponent="无法确认同名文件属于 Fusion，已保留文件和译文。";
+    private static Ledger? TransferredRecord(string exe)
+    {
+        string script=InGame(exe,Script),config=InGame(exe,"override.cfg");
+        if(!File.Exists(script)&&!File.Exists(config))return null;
+        if(!File.Exists(script))
+        {
+            // An autoload pointing to a missing script is still a conflict.
+            if(!ReadConfig(config).Contains("FusionTranslation",StringComparison.Ordinal))return null;
+            throw new IOException(LibraryComponentInventory.Refusal(UnverifiedComponent));
+        }
+        if(!File.Exists(config)||new FileInfo(script).Length>2*1024*1024)throw new IOException(LibraryComponentInventory.Refusal(UnverifiedComponent));
+        byte[] bytes=File.ReadAllBytes(script);
+        string current=ReadConfig(config);
+        var entries=GodotOverrideConfiguration.Entries(script,false);
+        if((ArchivedTranslationComponents.Release(Script,Convert.ToHexString(SHA256.HashData(bytes)))==null && !PrivateComponentEvidence.Matches(Script,bytes)) ||
+            !GodotOverrideConfiguration.Owns(current,entries))throw new IOException(LibraryComponentInventory.Refusal(UnverifiedComponent));
+        string remainder=GodotOverrideConfiguration.Restore(current,entries);
+        // A transferred installation has no local record of pre-existing settings.
+        // Claim just the autoload, never the optional test-copy settings.
+        return new Ledger(Path.GetFullPath(exe),Convert.ToHexString(SHA256.HashData(bytes)),
+            TextHash(current)!,Detect(exe)?.Version??throw new IOException(LibraryComponentInventory.Refusal(UnverifiedComponent)),
+            remainder.Trim().TrimStart('\uFEFF')=="[autoload]"?null:remainder){TransferredAutoload=true};
+    }
+    internal static bool HasTransferred(string exe)
+    {
+        try{return !HasRecord(exe)&&TransferredRecord(exe) is not null;}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException){return false;}
+    }
+    private static void AdoptTransferred(string exe)
+    {
+        if(HasRecord(exe)||TransferredRecord(exe) is not {} record)return;
+        AppDataPaths.RejectReparsePoints(Record(exe));
+        var retained=Path.Combine(Storage(exe),"transferred-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(retained);
+        LibraryComponentChanges.VerifiedCopy(InGame(exe,Script),Path.Combine(retained,Script),record.ScriptHash);
+        string config=InGame(exe,"override.cfg");
+        LibraryComponentChanges.VerifiedCopy(config,Path.Combine(retained,"override.cfg"),LibraryComponentInventory.Hash(config));
+        if(TransferredRecord(exe)!=record)throw new IOException(UiLanguage.Text("组件在更新时已被改变。"));
+        PortableDataStorage.WriteJson(Record(exe),record);
+    }
+    internal static void RemoveFromMenu(string exe)
+    {
+        Stopped(exe);
+        AdoptTransferred(exe);
+        Restore(exe);
     }
     internal static void Restore(string exe)
     {
@@ -178,27 +230,43 @@ internal static class GodotGameAdapter
     }
 }
 
-internal sealed class GodotTranslationConnection : IEmbeddedTranslationConnection
+internal sealed class GodotTranslationConnection : IResumableTranslationMailbox
 {
+    public TranslationMailbox Mailbox { get; }
+    public void Remember(GameInfo game)
+    {
+        if(Connected&&peer!=null)Mailbox.Arm(game,peer,folder,secret,id);
+    }
+
     private readonly string exe,folder,secret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly SemaphoreSlim gate=new(1,1);private readonly CancellationTokenSource lifetime=new();
     private Process? peer;private int id;private bool disposed;
-    internal GodotTranslationConnection(string exe)
-    {this.exe=Path.GetFullPath(exe);folder=Path.Combine(GodotGameAdapter.Storage(exe),"sessions",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);}
+    internal GodotTranslationConnection(string exe):this(exe,null){}
+    internal GodotTranslationConnection(string exe,TranslationMailbox? resume)
+    {
+        Mailbox=resume??new TranslationMailbox();
+        if(resume!=null)
+        {
+            secret=resume.ResumeRecord.Secret;
+            id=resume.FirstId;
+        }
+        this.exe=Path.GetFullPath(exe);folder=resume?.ResumeRecord.Directory??Path.Combine(GodotGameAdapter.Storage(exe),"sessions",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);}
     public bool Connected=>!disposed&&peer is not null&&!peer.HasExited;
     public void PrimeStartup(IReadOnlyDictionary<string,string> entries)
     {
         // The bridge reads at most 32 MiB. Budget escaped JSON rather than UTF-16
         // lengths, including a conservative allowance for the storage writer's indentation.
+        var overflow=new List<string>();
         var accepted=new Dictionary<string,string>(StringComparer.Ordinal);long bytes=1024;
         foreach(var pair in entries)
         {
             if(pair.Key.Length is <1 or >6000||pair.Value is null||pair.Value.Length>12000)continue;
             long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(pair.Key))+Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(pair.Value))+256;
-            if(bytes+cost>31L*1024*1024)continue;
-            accepted[pair.Key]=pair.Value;bytes+=cost;if(accepted.Count>=100000)break;
+            if(accepted.Count>=100000||bytes+cost>31L*1024*1024){overflow.Add(pair.Key);continue;}
+            accepted[pair.Key]=pair.Value;bytes+=cost;
         }
         PortableDataStorage.WriteJson(Path.Combine(folder,"startup.json"),new{secret,entries=accepted});
+        EmbeddedStartupTail.For(this).Set(accepted.Count,overflow);
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true)
     {
@@ -220,6 +288,7 @@ internal sealed class GodotTranslationConnection : IEmbeddedTranslationConnectio
                 if(h.GetProperty("secret").GetString()!=secret||h.GetProperty("protocol").GetInt32()!=73)throw new IOException("游戏连接验证失败或翻译组件版本不一致。");
                 var process=Process.GetProcessById(h.GetProperty("pid").GetInt32());
                 if(!string.Equals(process.MainModule?.FileName,exe,StringComparison.OrdinalIgnoreCase)){process.Dispose();throw new IOException("连接来自另一程序。");}
+                if(Mailbox.Armed&&process.Id!=Mailbox.ResumeRecord.Pid){process.Dispose();throw new IOException("游戏进程不匹配。");}
                 peer=process;return;
             }
             await Task.Delay(50,timeout.Token);
@@ -237,7 +306,7 @@ internal sealed class GodotTranslationConnection : IEmbeddedTranslationConnectio
         await gate.WaitAsync(timeout.Token);
         try
         {
-            if(!Connected)throw new IOException("游戏连接已关闭。");int current=++id;request["id"]=current;request["secret"]=secret;
+            if(!Connected)throw new IOException("游戏连接已关闭。");int current=Mailbox.Advance(ref id);request["id"]=current;request["secret"]=secret;
             string text=request.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
             await GodotFileTransport.PublishAsync(Path.Combine(folder,"request.json"),text,timeout.Token);
             while(true)
@@ -250,7 +319,7 @@ internal sealed class GodotTranslationConnection : IEmbeddedTranslationConnectio
         }
         finally{gate.Release();}
     }
-    public void Dispose(){if(disposed)return;disposed=true;try{File.WriteAllText(Path.Combine(folder,"stop"),secret);}catch{}lifetime.Cancel();peer?.Dispose();}
+    public void Dispose(){if(disposed)return;disposed=true;if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(folder,"stop"),secret);}catch{}Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();}
 }
 
 // Windows readers may allow writes but still deny rename/delete. File IPC must

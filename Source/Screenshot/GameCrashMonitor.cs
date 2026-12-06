@@ -306,6 +306,8 @@ internal sealed class GameCrashMonitor : IDisposable
         var task=Task.Run(async()=>
         {
             SaveReport(report);
+            try { LibraryComponentInventory.NoteExit(game,report); }
+            catch(Exception ex){AppLog.Write("component-exits","exit receipt",ex);}
             if(!report.LogsPending)return;
             await Task.Delay(2000).ConfigureAwait(false);
             try
@@ -396,15 +398,8 @@ internal sealed class GameCrashMonitor : IDisposable
     }
     private static void Atomic(string path,string text)
     {
-        string temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try
-        {
-            ValidateReportPath(path);ValidateReportPath(temporary);
-            using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            using(var writer=new StreamWriter(stream,new UTF8Encoding(false)))writer.Write(text);
-            ValidateReportPath(path);ValidateReportPath(temporary);File.Move(temporary,path,true);
-        }
-        finally{if(File.Exists(temporary)){ValidateReportPath(temporary);File.Delete(temporary);}}
+        ValidateReportPath(path);
+        TranslationStorage.WriteBytes(path,new UTF8Encoding(false).GetBytes(text));
     }
     internal static string Markdown(GameExitReport report,bool localized=false)
     {

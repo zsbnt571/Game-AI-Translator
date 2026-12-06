@@ -148,7 +148,7 @@ public sealed partial class MainForm
         // Freshness begins when the complete snapshot is ready for display.
         // A large first projection can outlive the cache's freshness interval;
         // stamping before this work would immediately re-read it on return.
-        if(WpfWorkspace.Enabled)await PrepareNovelSnapshotAsync(game,annotated);
+        await PrepareNovelSnapshotAsync(game,annotated);
         return annotated;
     }
     private async Task EnsureWolfNovelNamesAsync(GameInfo game)

@@ -32,13 +32,7 @@ internal sealed class AiExperimentalNoticeState
         if (doNotRemind)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(temporary, "{\n  \"Schema\": 1,\n  \"DoNotRemind\": true\n}\n");
-                File.Move(temporary, path, overwrite: true);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            TranslationStorage.WriteBytes(path,"{\n  \"Schema\": 1,\n  \"DoNotRemind\": true\n}\n"u8.ToArray());
             dismissed = true;
         }
         acceptedThisRun = true;
@@ -74,6 +68,7 @@ public sealed partial class MainForm
     private AiExperimentalNoticeState? _aiExperimentalNotice;
     private bool ConfirmAiExperimentalEntry()
     {
+        if(!AiToolsAvailability.Enabled)return true;
         _aiExperimentalNotice ??= new(AppDataPaths.Root);
         if (!_aiExperimentalNotice.ShouldPrompt) return true;
         using var dialog = new AiExperimentalNoticeDialog(_aiExperimentalNotice);

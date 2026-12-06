@@ -4,10 +4,30 @@ namespace ScreenshotTranslationUiTester;
 // unknown even after every known source has a cached translation.
 internal sealed record TranslationProgressPresentation(string Summary,string NextStep,string[] Details)
 {
+    private static string Preview(string source)
+    {
+        var text=string.Join(" ",source.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries));
+        var glyphs=new System.Globalization.StringInfo(text);
+        return glyphs.LengthInTextElements<=64?text:glyphs.SubstringByTextElements(0,64)+"…";
+    }
+
+    private static string? Primary(EmbeddedTranslationQueueSnapshot s)
+    {
+        if((s.FailureCodes??[]).Contains("provider-authentication"))
+            return UiLanguage.Text("翻译接口身份验证或权限失败。请到翻译方案的“编辑”中检查配置和账户权限，再开启翻译。");
+        if(s.ReadFailure is {} issue)
+            return UiLanguage.FormatTemplate("读取失败：{0}（{1}）。",Path.GetFileName(issue.Source),UiLanguage.Text(issue.Reason));
+        if(FreeServiceTraffic.Shared.Status(s.ProviderKind) is {Length:>0} limit)return limit;
+        if(s.CatalogReading)
+            return UiLanguage.Text(s.CatalogStalled?"仍在等待文字目录，可查看翻译诊断。":"正在读取游戏文字");
+        return null;
+    }
+
     internal static string Overview(EmbeddedTranslationQueueSnapshot s)
     {
         // RuntimeOutsideDirectory is disjoint and deduplicated; runtime texts
         // already in the catalog must not be added again.
+        if(Primary(s) is {} status)return status;
         int total=Math.Max(0,s.DirectoryTexts)+Math.Max(0,s.RuntimeOutsideDirectory);
         int done=Math.Clamp(s.DirectoryCachedTexts,0,Math.Max(0,s.DirectoryTexts))+Math.Clamp(s.RuntimeOutsideDirectoryCached,0,Math.Max(0,s.RuntimeOutsideDirectory));
         int remaining=Math.Max(0,total-done),active=Math.Max(0,s.ActiveRequests);
@@ -15,7 +35,8 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
         int countedActive=Math.Min(remaining,active);
         int retry=Math.Min(remaining-countedActive,Math.Max(0,s.RetryScheduledTexts)+Math.Max(0,s.RetryStoppedTexts));
         var coverage=s.Coverage??new TranslationCoverage(total,done,0,remaining,0,0,0);
-        string result=coverage.Summary;
+        string result=coverage.Known==0 && !TranslationProgressCapabilities.For(s.Adapter).Catalog
+            ?UiLanguage.Text("等待游戏提供文字"):coverage.Summary;
         if(s.CurrentGameLocale.Length>0)
         {
             string gameLanguage=UiLanguage.Text(EmbeddedSourceLanguagePolicy.LanguageLabel(s.CurrentGameLocale));
@@ -27,9 +48,24 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
             result+="\n"+UiLanguage.FormatTemplate("预计费用 {0} 美元",price.ToString("N2"));
         if(s.PendingBridgeEntries>0||s.NativeWritebackPending is >0||s.ActiveCachedWaitingBindings is >0)
             result+=UiLanguage.Text(" · 等待游戏应用译文");
-        if(active>0||remaining>0)
+        if(s.LiveActiveTexts is int live)
+        {
+            if(s.ScreenActive is int screen){
+                int ahead=Math.Clamp(s.AheadActive,0,Math.Max(0,active-screen));
+                result+="\n"+UiLanguage.FormatTemplate("正在翻译：当前画面 {0} 句，提前读 {1} 句，后台补译 {2} 句。",screen.ToString("N0"),ahead.ToString("N0"),Math.Max(0,active-screen-ahead).ToString("N0"));
+                result+="\n"+UiLanguage.FormatTemplate("后台补译 {0} / {1}",s.DirectoryCachedTexts.ToString("N0"),s.DirectoryTexts.ToString("N0"));
+            }
+            else if(active>0||remaining>0)
+                result+="\n"+UiLanguage.FormatTemplate("正在翻译：游玩时取到的文字 {0} 句，预读或后台文字 {1} 句。",live.ToString("N0"),(active-live).ToString("N0"));
+            if(s.CurrentDialogue is {Length:>0} dialogue)
+                result+="\n"+UiLanguage.FormatTemplate("当前对话：{0}",Preview(dialogue));
+            else if(s.WaitingForDialogue && TranslationProgressCapabilities.For(s.Adapter).Dialogue)
+                result+="\n"+UiLanguage.Text("等待下一段对白");
+            if(s.ActiveSample.Length>0)
+                result+="\n"+UiLanguage.FormatTemplate(s.SampleLane=="screen"?"当前画面：{0}":s.SampleLane=="ahead"?"预读：{0}":"后台：{0}",Preview(s.ActiveSample));
+        }
+        else if(active>0||remaining>0)
             result+="\n"+UiLanguage.FormatTemplate("正在翻 {0} 句，还有 {1} 句排队。",countedActive.ToString("N0"),Math.Max(0,remaining-countedActive-retry).ToString("N0"));
-        if(s.CatalogReading)result+=UiLanguage.Text("\n正在读取更多文字，数量和进度会继续变化");
         if(s.TerminologyPendingNames>0)result+=UiLanguage.Format($"\n统一名称待准备 {s.TerminologyPendingNames:N0} 项（人物、地点等）");
         var limits=new List<string>();
         if(s.RetryStoppedTexts>0)limits.Add(UiLanguage.Format($"暂未译成 {s.RetryStoppedTexts:N0} 条（可查看原因并重试）"));
@@ -49,7 +85,8 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
     {
         string[] reasons=(s.FailureCodes??[]).Select(TranslationAttemptStatus.Reason).Select(UiLanguage.Text).Distinct().ToArray();
         string summary,step;
-        if(s.RetryStoppedTexts>0)
+        if(Primary(s) is {} primary){summary=primary;step="";}
+        else if(s.RetryStoppedTexts>0)
         {summary=UiLanguage.Format($"{s.RetryStoppedTexts} 条未得到可用译文，自动重试已停止。");step=UiLanguage.Text("查看“翻译诊断”中的原因；处理后点击“重试失败”，或到“译文与术语”更正单条文字。");}
         else if(s.RetryScheduledTexts>0)
         {summary=UiLanguage.Format($"{s.RetryScheduledTexts} 条暂未翻译成功，正在等待自动重试。");step=reasons.Length>0?string.Join("；",reasons)+UiLanguage.Text("。已有译文继续保留。"):UiLanguage.Text("已有译文继续保留，可在“翻译诊断”查看详情。");}
@@ -64,20 +101,16 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
         else if(s.PendingBridgeEntries>0||s.NativeWritebackPending is >0||s.ActiveCachedWaitingBindings is >0)
         {summary=UiLanguage.Text("已有译文正在等待游戏应用。");step=UiLanguage.Text("先返回游戏查看文字；若仍保留原文，请导出翻译状态报告，无需清空译文。");}
         else if(s.RuntimeCapturedTexts==0&&s.ReadOnlyTexts==0)
-        {summary=s.CatalogReading?UiLanguage.Text("正在读取游戏文字，尚未收到运行中的文字。"):UiLanguage.Text("尚未收到运行中的文字。");step=UiLanguage.Text("进入包含菜单或对话的页面；若仍没有变化，请导出翻译状态报告。");}
+        {summary=UiLanguage.Text("等待游戏提供文字");step="";}
         else if(s.RuntimeEligibleTexts==0&&s.ReadOnlyTexts>0)
         {summary=UiLanguage.Text("已读到文字，当前通道只能提供单独的译文。");step=UiLanguage.Text("可查看运行时译文窗口；这些文字尚不能在游戏原位置替换。");}
         else if(s.RuntimeEligibleTexts==0&&s.RuntimeExcludedTexts>0)
         {summary=UiLanguage.Text("收到的文字被当前原文语言设置筛选。");step=UiLanguage.Text("检查“翻译内容”中的原文语言；游戏混用多种语言时可选“自动识别”或“自选组合”。");}
-        else if(s.CatalogReading)
-        {summary=UiLanguage.Text("已接收游戏文字，正在继续读取文本目录。");step=UiLanguage.Text("当前文字继续翻译；目录读取完成不代表整个游戏都已覆盖。");}
         else if(s.RuntimeEligibleTexts>s.RuntimeCachedTexts||s.DirectoryTexts>s.DirectoryCachedTexts)
         {summary=UiLanguage.Text("已收到文字，正在排队准备译文。");step=UiLanguage.Text("当前文字优先处理，可在“翻译诊断”查看各阶段数量。");}
         else
         {summary=UiLanguage.Text("已为当前接入收到的可译文字准备译文。");step=UiLanguage.Text("实际显示以游戏画面为准。若同页仍有原文，请保留画面并导出翻译状态报告。");}
-        if((s.RetryScheduledTexts>0||s.RetryStoppedTexts>0)&&(s.FailureCodes??[]).Contains("provider-authentication"))
-            step=UiLanguage.Text("翻译接口身份验证或权限失败。请到翻译方案的“编辑”中检查配置和账户权限，再开启翻译。");
-        string Number(int? value)=>value?.ToString()??UiLanguage.Text("游戏未提供此信息");
+        string Number(int? value)=>value?.ToString()??UiLanguage.Text(TranslationProgressCapabilities.For(s.Adapter).DisplayReceipt?"游戏未提供此信息":"不支持");
         var details=new List<string>
         {
             UiLanguage.Format($"资源文字已读取：{s.CatalogDiscoveredTexts} 条；已进入预译：{s.DirectoryTexts} 条；已有译文 {s.DirectoryCachedTexts} 条。"),

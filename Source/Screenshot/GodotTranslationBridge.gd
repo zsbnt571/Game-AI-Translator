@@ -23,6 +23,7 @@ var entries = []
 var known = {}
 var catalog = []
 var catalog_seen = {}
+var authored_texts = {}
 var catalog_metadata = []
 var catalog_skipped = 0
 var catalog_warnings = []
@@ -775,6 +776,7 @@ func _catalog_add(value, path, key, locale, kind):
         return
     catalog_mutex.lock()
     catalog_seen[identity] = true
+    authored_texts[value] = true
     catalog.append(value)
     catalog_metadata.append({"source": value, "path": path, "key": key, "locale": locale, "kind": kind, "language": language, "resourceLocale": _resource_locale(path, locale)})
     catalog_mutex.unlock()
@@ -2312,7 +2314,17 @@ func _leading_rich_text(value):
         return null
     return {"prefix":value.substr(0, position), "text":text, "tags":tags}
 
+var display_observations = {}
+var display_reported = {}
+func _take_display_observations():
+    var result = display_observations.keys()
+    display_observations.clear()
+    return result
+
 func _lookup(value, depth = 0):
+    if depth == 0 and enabled and typeof(value) == TYPE_STRING and value.length() > 0 and value.length() <= 6000 and not display_reported.has(value) and display_observations.size() < 256 and display_reported.size() < 50000:
+        display_observations[value] = true
+        display_reported[value] = true
     if cache.has(value):
         return cache[value]
     if depth == 0 and activation_exact.has(value):
@@ -2410,6 +2422,64 @@ func _fill_template(text, values):
     return result
 
 
+# Authored text or a visibility cursor identifies a complete label immediately.
+# A script repeatedly assigning longer strings has neither guarantee.
+var finished_pages = []
+var fragment_paths = {}
+var fragment_samples = {}
+func _record_fragment(path, source):
+    if not fragment_paths.has(path):
+        fragment_paths[path] = {"n": 0, "s": []}
+    fragment_paths[path].n += 1
+    if fragment_samples.get(path, 0) < 5:
+        fragment_paths[path].s.append({"length": source.length(), "start": source.substr(0, 20)})
+        fragment_samples[path] = fragment_samples.get(path, 0) + 1
+
+func _take_fragments():
+    var blocks = fragment_paths
+    fragment_paths = {}
+    var pages = finished_pages
+    finished_pages = []
+    return {"blocks": blocks, "pages": pages}
+
+func _presentation_ready(node, entry, source):
+    if entry.get("sampled_source", null) != source:
+        entry.sampled_source = source
+        entry.sampled_at = _ticks()
+        entry.erase("wait_for_original")
+        entry.erase("original_finished_at")
+        catalog_mutex.lock()
+        entry.authored_text = authored_texts.has(source)
+        catalog_mutex.unlock()
+    var ready = node.visible_characters >= 0 or entry.authored_text or _ticks() - entry.sampled_at >= 350
+    if not ready and entry.get("last_held", null) != source:
+        _record_fragment("godot.rich" if node is RichTextLabel else "godot.label", source)
+        entry.last_held = source
+    return ready
+
+func _wait_for_original(node, entry, source, has_translation, total):
+    var revealing = node.visible_characters >= 0 and node.visible_characters < total
+    if revealing:
+        if entry.get("cursor_recorded", -1) != node.visible_characters:
+            _record_fragment("godot.cursor", source.substr(0, node.visible_characters))
+            entry.cursor_recorded = node.visible_characters
+        entry.wait_for_original = source
+        entry.erase("original_finished_at")
+        return true
+    if entry.get("wait_for_original", null) == source:
+        var now = _ticks()
+        if not entry.has("original_finished_at"):
+            entry.original_finished_at = now
+            if finished_pages.size() < 512:
+                finished_pages.append({"result": "observedFinish", "text": source, "ready": has_translation})
+        if has_translation:
+            var delay = now - entry.original_finished_at
+            if finished_pages.size() < 512:
+                finished_pages.append({"result": "readyAtFinish" if delay == 0 else "late", "ms": delay, "text": source})
+            entry.erase("wait_for_original")
+            entry.erase("original_finished_at")
+    return false
+
 func _refresh(all = false):
     if refreshing:
         return
@@ -2437,6 +2507,10 @@ func _refresh(all = false):
         if current != entry.last:
             entry.source = current
         var result = entry.source
+        if enabled and (node is Label or node is RichTextLabel) and entry.property in ["text", "bbcode_text"] and not _presentation_ready(node, entry, result):
+            _label_release(node, entry)
+            entry.last = current
+            continue
         if enabled and _valid(result):
             if entry.property in ["text", "bbcode_text"]:
                 _config_observe_control(node, result, entry)
@@ -2445,6 +2519,12 @@ func _refresh(all = false):
             var translated = character.text if character != null and character.text != null else _lookup(localized)
             if translated == null and localized != result:
                 translated = _lookup(result)
+            if (node is Label or node is RichTextLabel) and entry.property in ["text", "bbcode_text"] and _wait_for_original(node, entry, result, translated != null, node.get_total_character_count()):
+                if translated == null and pending.size() < 4096:
+                    pending[localized] = true
+                _label_release(node, entry)
+                entry.last = current
+                continue
             if translated != null:
                 result = translated
             elif pending.size() < 4096 and not (character != null and not character.fallback and _ticks() <= character.deadline):
@@ -2649,6 +2729,7 @@ func _command(q):
         "fontPreferences":
             return _font_preferences(q)
         "translationPrepare":
+            fragment_samples.clear()
             _character_reset(q.get("characterRuntimeContract") == "fusion-character-runtime-1")
             _ensure_collection()
             var preserve = startup_loaded and q.get("preserveStartup", false) == true
@@ -2705,7 +2786,7 @@ func _command(q):
             epoch += 1
             pending.clear()
             _refresh(true)
-            return {"epoch": epoch}
+            return {"revealReport": _take_fragments(), "epoch": epoch}
         "translationCatalog":
             _ensure_collection()
             return _catalog_page(q.get("cursor", 0))
@@ -2717,7 +2798,7 @@ func _command(q):
                     break
                 texts.append(text)
                 pending.erase(text)
-            return _character_poll(q, {"epoch": epoch, "texts": texts, "ahead": [], "activeTextLanguage": active_pack_locale if selected_language == _locale_language(active_pack_locale) else "", "catalogRevision": language_revision, "catalogRebuilding": not scan_complete or built_language_revision != language_revision})
+            return _character_poll(q, {"revealReport": _take_fragments(), "epoch": epoch, "texts": texts, "observedDisplay": _take_display_observations(), "ahead": [], "activeTextLanguage": active_pack_locale if selected_language == _locale_language(active_pack_locale) else "", "catalogRevision": language_revision, "catalogRebuilding": not scan_complete or built_language_revision != language_revision})
         "translationApply":
             var exact_prime = q.get("exactOnly", false) == true
             if exact_prime and (not preparing or q.get("prime", false) != true):

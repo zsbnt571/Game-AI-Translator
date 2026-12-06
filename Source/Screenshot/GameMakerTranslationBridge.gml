@@ -313,19 +313,13 @@ function fusion130_string_copy(_source,_start,_length) {
     fusion130_init();var _s=global.fusion130_state;
     // Runners clamp a zero start to the first character. Observe only when the
     // actual result agrees with the first-character slice; keep the game result.
-    if(_s.ready&&_s.enabled&&is_string(_source)&&(_start==0||_start==1)&&_result==string_copy(_source,1,_length)&&_length>0&&_length<string_length(_source)&&string_length(_source)<=6000&&string_pos(" ",_source)>0){
+    if(_s.ready&&_s.enabled&&is_string(_source)&&(_start==0||_start==1)&&_result==string_copy(_source,1,_length)&&_length>0&&_length<string_length(_source)&&string_length(_source)<=6000){
         if(!variable_struct_exists(_s,"slices")||current_time>_s.sliceExpiry){_s.slices={};_s.sliceCount=0;_s.sliceExpiry=current_time+250;}
         if(_s.sliceCount<128){
             if(!variable_struct_exists(_s.slices,_result)){variable_struct_set(_s.slices,_result,_source);_s.sliceCount++;}
             else if(variable_struct_get(_s.slices,_result)!=_source)variable_struct_set(_s.slices,_result,"");
         }
     }
-    return _result;
-}
-function fusion136_reveal(_layout,_visible,_full) {
-    if(_visible==_full)return _layout;
-    var _result=[_layout[0],_layout[1],_layout[2],_layout[3],_layout[4],_layout[5],_layout[6]];
-    _result[0]=string_copy(_layout[0],1,floor(string_length(_layout[0])*string_length(_visible)/max(1,string_length(_full))));
     return _result;
 }
 // Font textures are generated at higher resolution and drawn back at their
@@ -346,6 +340,8 @@ function fusion136_layout(_text,_width,_sep,_bounded) {
     }
     if(!_independent&&string_length(_full)==1&&string_letters(_full)==_full)return _unchanged;
     if(_s.enabled&&(!is_struct(_role)||_role.fallback||current_time>_role.deadline)&&_s.seenCount<4096&&!variable_struct_exists(_s.seen,_full)){variable_struct_set(_s.seen,_full,true);_s.seenCount++;}
+    // A partial original uses the native font and coordinates through its final character.
+    if(_full!=_text)return _unchanged;
     var _out=(_s.enabled&&variable_struct_exists(_s.cache,_full)?variable_struct_get(_s.cache,_full):_full);
     if(is_struct(_role)&&is_string(_role.text))_out=_role.text;
     if(_out==_full&&!_independent)return _unchanged;
@@ -422,7 +418,7 @@ function fusion136_layout(_text,_width,_sep,_bounded) {
     draw_set_font(_entry.id);
     if(!variable_struct_exists(_s,"layouts")){_s.layouts={};_s.layoutCount=0;}
     var _layoutKey=_key+"|"+string(_width)+"|"+string(_sep)+"|"+string(_bounded)+"|"+_full+"|"+_out;
-    if(variable_struct_exists(_s.layouts,_layoutKey))return fusion136_reveal(variable_struct_get(_s.layouts,_layoutKey),_text,_full);
+    if(variable_struct_exists(_s.layouts,_layoutKey))return variable_struct_get(_s.layouts,_layoutKey);
     var _scale=_entry.scale;
     // Plain labels have no box-width argument. Keep them within the source label
     // width; long paragraphs use their explicit width and retain readable height.
@@ -433,5 +429,5 @@ function fusion136_layout(_text,_width,_sep,_bounded) {
     if(_s.layoutCount>=512){_s.layouts={};_s.layoutCount=0;}
     variable_struct_set(_s.layouts,_layoutKey,_result);_s.layoutCount++;
     if(_s.uniqueTranslated<100000&&!variable_struct_exists(_s.translated,_full)){variable_struct_set(_s.translated,_full,true);_s.uniqueTranslated++;}
-    return fusion136_reveal(_result,_text,_full);
+    return _result;
 }

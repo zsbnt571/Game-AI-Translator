@@ -53,7 +53,8 @@ internal static partial class MixedGameTranslation
     internal static bool Supports(GameInfo? game)=>game is not null &&
         (GameCapabilities.EmbeddedTranslation(game)||OfflineTranslationCapabilities.Inspect(game).CanPrepare);
 
-    private static string PathFor(string exe)=>Path.Combine(TranslationRoute.DataRoot(exe),"mixed-translation.json");
+    private static string LockKey(string exe)=>TranslationGameLocation.Storage(exe);
+    private static string PathFor(string exe)=>Path.Combine(TranslationCacheReset.TextRoot(exe),"mixed-translation.json");
 
     internal static GameTranslationEditions Read(string exe)
     {
@@ -76,9 +77,9 @@ internal static partial class MixedGameTranslation
 
     internal static void Select(string exe,GameTranslationMix? mix)
     {
-        string path=PathFor(exe);
-        lock(locks.GetOrAdd(path,_=>new()))
+        lock(locks.GetOrAdd(LockKey(exe),_=>new()))
         {
+            string path=PathFor(exe);
             var state=Read(exe);
             CheckWriters(exe);
             if(mix is null){if(state.Mix!=null)PortableDataStorage.WriteJson(path,state with{Mix=null});return;}
@@ -125,9 +126,9 @@ internal static partial class MixedGameTranslation
         if(!Guid.TryParseExact(id,"N",out _))throw new IOException("译文版本标识无效。");
         name=name.Trim();
         if(name.Length is 0 or >100)throw new IOException("请输入 1 到 100 个字符的版本名称。");
-        string path=PathFor(exe);
-        lock(locks.GetOrAdd(path,_=>new()))
+        lock(locks.GetOrAdd(LockKey(exe),_=>new()))
         {
+            string path=PathFor(exe);
             var state=Migrate(exe,basis,profile,basis.TextProfileName.Length>0?basis.TextProfileName:name);
             if(state.Editions.FirstOrDefault(v=>v.Id==id) is {} prior)return prior;
 
@@ -206,7 +207,7 @@ internal static partial class MixedGameTranslation
         var name=string.IsNullOrWhiteSpace(data.TextName)?Path.GetFileNameWithoutExtension(file).Trim():string.Concat(data.TextName.Where(c=>!char.IsControl(c))).Trim();
         if(name.Length==0)name="导入译文";
         if(name.Length>90)name=name[..90];
-        lock(locks.GetOrAdd(PathFor(game.ExePath),_=>new()))
+        lock(locks.GetOrAdd(LockKey(game.ExePath),_=>new()))
         {
             var editions=Read(game.ExePath).Editions;
             if(editions.FirstOrDefault(e=>e.Id==fingerprint) is {} existing)return existing;

@@ -212,14 +212,7 @@ internal static class GameFontSettings
                 AppDataPaths.RejectReparsePoints(saved);
                 if (!File.Exists(saved) || Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(saved))) != hash)
                 {
-                    string pending = saved + "." + Guid.NewGuid().ToString("N") + ".pending";
-                    try
-                    {
-                        using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { output.Write(bytes); output.Flush(true); }
-                        if (File.Exists(saved)) File.Replace(pending, saved, saved + ".damaged-" + Guid.NewGuid().ToString("N"));
-                        else File.Move(pending, saved);
-                    }
-                    finally { if (File.Exists(pending)) File.Delete(pending); }
+                    TranslationStorage.WriteBytes(saved,bytes,saved+".damaged-"+Guid.NewGuid().ToString("N"));
                 }
                 if (Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(saved))) != hash) throw new IOException("保存的字体校验失败，请重新选择字体。");
                 next = new(true, Inspect(saved).Family, saved, hash);

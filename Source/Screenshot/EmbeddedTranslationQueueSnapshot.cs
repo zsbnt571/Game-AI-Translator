@@ -22,7 +22,23 @@ internal sealed record EmbeddedTranslationQueueSnapshot(
     int? ActiveRenderedBindings=null,int? ActiveCachedWaitingBindings=null,string[]? FailureCodes=null,string RuntimeNote="",
     int CatalogDiscoveredTexts=0,int CatalogDeferredTexts=0,bool CatalogLocaleUnconfirmed=false,
     int TerminologyPendingNames=0,bool TerminologyPreparing=false,
-    int? FontDeferredComponents=null,string FontWarning="",SourceDiagnosticSnapshot? SourceDiagnostics=null,int ResourcePreparationPending=0,decimal? EstimatedPreparationUsd=null,TranslationCoverage? Coverage=null,int BlueprintWaitingForWidget=0,int BlueprintWithoutTranslation=0,string CurrentGameLocale="",bool ConfiguredSourceExcluded=false);
+    int? FontDeferredComponents=null,string FontWarning="",SourceDiagnosticSnapshot? SourceDiagnostics=null,int ResourcePreparationPending=0,decimal? EstimatedPreparationUsd=null,TranslationCoverage? Coverage=null,int BlueprintWaitingForWidget=0,int BlueprintWithoutTranslation=0,string CurrentGameLocale="",bool ConfiguredSourceExcluded=false)
+{
+    // Transient game-detail display. These source strings are not part of diagnostic exports.
+    internal TranslationProviderKind ProviderKind {get;init;}
+    internal string Adapter {get;init;}="";
+    internal bool WaitingForDialogue {get;init;}
+    internal bool CatalogStalled {get;init;}
+    internal CatalogReadIssue? ReadFailure {get;init;}
+    internal string SampleLane {get;init;}="";
+    internal int? LiveActiveTexts {get;init;}
+    internal int? ScreenActive {get;init;}
+    internal int AheadActive {get;init;}
+    internal string? CurrentDialogue {get;init;}
+    internal string ActiveSample {get;init;}="";
+    internal ScreenTraceRow[] VisibleTrace {get;init;}=[];
+    internal string SelectedService {get;init;}="";
+}
 
 internal static class EmbeddedWritebackReceipt
 {

@@ -51,18 +51,54 @@ internal static class VisionaireGameAdapter184
         try{var l=ReadRecord(exe);AppDataPaths.RejectReparsePoints(Prepared(exe));AppDataPaths.RejectReparsePoints(Path.Combine(Storage(exe),"bridge-font.otf"));string external=InGame(exe,"game.veb");return string.Equals(VisionaireCatalog183.ArchivePath(exe),InGame(exe,l.Archive),StringComparison.OrdinalIgnoreCase)&&l.BridgeHash==BridgeHash(exe)&&l.ExeHash==Hash(exe)&&l.ArchiveHash==Hash(InGame(exe,l.Archive))&&l.VebHash==Hash(Prepared(exe))&&(!File.Exists(external)||l.VebHash==Hash(external))&&l.FontHash==Hash(Path.Combine(Storage(exe),"bridge-font.otf"));}
         catch(Exception e)when(e is IOException or UnauthorizedAccessException or JsonException or ArgumentException){return false;}
     }
+    private static Ledger? Transferred(string exe)
+    {
+        if(HasRecord(exe))return null;
+        string baked=Prepared(exe),external=InGame(exe,"game.veb"),font=Path.Combine(Storage(exe),"bridge-font.otf");
+        var files=new[]{baked,external}.Where(File.Exists).ToArray();
+        if(files.Length==0)return null;
+        foreach(string path in files)AppDataPaths.RejectReparsePoints(path);
+        AppDataPaths.RejectReparsePoints(font);
+        string sourceFont=Path.Combine(AppContext.BaseDirectory,"adapters","gamemaker","bridge-font.otf");
+        if(!File.Exists(sourceFont)||File.Exists(font)&&Hash(font)!=Hash(sourceFont))return null;
+        string archive=VisionaireCatalog183.ArchivePath(exe);
+        if(new FileInfo(archive).Length>128*1024*1024)return null;
+        byte[] raw=File.ReadAllBytes(archive);var main=VisionaireCatalog183.Main(raw,CancellationToken.None);
+        uint count=BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(main.Offset+4));
+        if(main.Format=="VXX")count^=0x15274865;
+        var document=VisionaireRuntimeDocument184.Build(main.Data,count,Bootstrap(),font,CancellationToken.None).Document;
+        string expected=Convert.ToHexString(SHA256.HashData(document));
+        if(files.Any(path=>new FileInfo(path).Length!=document.Length||Hash(path)!=expected))return null;
+        return new(184,Path.GetFullPath(exe),Hash(exe),Path.GetFileName(archive),Convert.ToHexString(SHA256.HashData(raw)),expected,Hash(sourceFont),BridgeHash(exe));
+    }
+    internal static bool HasTransferred(string exe)
+    {
+        try{return Transferred(exe)!=null;}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException){return false;}
+    }
     internal static void Install(string exe)
     {
         var capability=OfflineTranslationCapabilities.InspectVisionaire(exe);
         capability.RequireReadable();
         if(!capability.SupportsEmbeddedAsset)throw new IOException(capability.OfflineUse);
         Stopped(exe);if(IsInstalled(exe))return;
+        if(Transferred(exe) is {} recovered)
+        {
+            string archiveDir=Path.Combine(Storage(exe),"transferred-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(archiveDir);
+            foreach(string path in new[]{Prepared(exe),InGame(exe,"game.veb")}.Where(File.Exists))
+            {
+                string copy=Path.Combine(archiveDir,Path.GetFileName(path));File.Copy(path,copy);
+                if(Hash(copy)!=recovered.VebHash)throw new IOException("组件备份失败，未安装。");
+            }
+            PortableDataStorage.WriteJson(Record(exe),recovered);
+        }
         string external=InGame(exe,"game.veb"),store=Storage(exe),font=Path.Combine(store,"bridge-font.otf"),prepared=Prepared(exe);
         Ledger? old=HasRecord(exe)?ReadRecord(exe):null;
         byte[]? previous=null;
         if(File.Exists(external))
         {
-            if(old is null||Hash(external)!=old.VebHash)throw new IOException("游戏已有其他 game.veb，未覆盖现有补丁。请先恢复该补丁后再接入。");
+            if(old is null||Hash(external)!=old.VebHash)throw new IOException(LibraryComponentInventory.Refusal("游戏已有其他 game.veb，未覆盖现有补丁。请先恢复该补丁后再接入。"));
             File.Delete(external);
         }
         AppDataPaths.RejectReparsePoints(prepared);AppDataPaths.RejectReparsePoints(font);
@@ -97,7 +133,7 @@ internal static class VisionaireGameAdapter184
     {
         Stopped(exe);if(!IsInstalled(exe))throw new IOException("游戏或翻译组件已改变，请重新应用翻译。");
         string external=InGame(exe,"game.veb");var record=ReadRecord(exe);
-        if(File.Exists(external)){if(Hash(external)!=record.VebHash)throw new IOException("游戏已有其他补丁，未覆盖。");return;}
+        if(File.Exists(external)){if(Hash(external)!=record.VebHash)throw new IOException(LibraryComponentInventory.Refusal("游戏已有其他补丁，未覆盖。"));return;}
         string temp=InGame(exe,".fusion-visionaire-"+Guid.NewGuid().ToString("N")+".tmp");
         try{File.Copy(Prepared(exe),temp);Stopped(exe);if(!IsInstalled(exe))throw new IOException("游戏在启动准备期间已改变。");File.Move(temp,external,false);}
         finally{if(File.Exists(temp))File.Delete(temp);}

@@ -38,12 +38,7 @@ public sealed partial class MainForm
     {
         if(IsDisposed||!_desktopReady)return;
         // Redraw names from the new language's cache; keep edits and selection.
-        if(WpfWorkspace.Enabled)nativeRpg?.RefreshInterfaceNames();
-        else if(SelectedDataSession() is {} data)
-        {
-            data.Labels?.Dispose();data.Labels=null;data.LabelIdentity="";
-            RefreshDataLabels();
-        }
+        nativeRpg?.RefreshInterfaceNames();
         if(SelectedScriptTranslationSession() is {} script)
         {
             script.Labels?.Dispose();script.Labels=null;script.LabelIdentity="";

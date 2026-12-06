@@ -176,7 +176,7 @@ internal sealed class RecentGameStore
             string from=source.TranslationOrigin??source.ExePath;
             if(string.Equals(target.TranslationOrigin,from,StringComparison.OrdinalIgnoreCase))return;
             if(target.TranslationOrigin!=null || MixedGameTranslation.Read(target.ExePath).Editions.Length!=0
-                || Directory.Exists(Path.Combine(TranslationRoute.DataRoot(target.ExePath),"translation-workspace"))
+                || Directory.Exists(Path.Combine(TranslationCacheReset.TextRoot(target.ExePath),"translation-workspace"))
                 || Directory.Exists(TranslationCacheReset.DirectoryFor(target.ExePath)))
                 throw new IOException(UiLanguage.Text("这个游戏已有译文，请关联版本。"));
             Commit(games.Select(g=>g.Id==id?target with{TranslationOrigin=from}:g).ToList());

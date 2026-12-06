@@ -9,7 +9,7 @@ internal sealed class ApiProfileEditorState : INotifyPropertyChanged
 {
     private string name = "", apiUrl = "", apiKey = "", model = "", provider = "", advanced = "";
     private int firstTimeout = 30, requestTimeout = 90;
-    private bool allowEmptyKey, expanded, loading, testing, returning;
+    private bool streamBatches, allowEmptyKey, expanded, loading, testing, returning;
     private TranslationProviderKind providerKind;
     private string saveStatus = "", testStatus = "连接尚未测试。测试不会保存或应用方案。", origin = "", usage = "", returnLabel = "保存并返回";
     private string? commonId, editingId;
@@ -27,6 +27,7 @@ internal sealed class ApiProfileEditorState : INotifyPropertyChanged
     public string ProviderDisplayName { get => provider; set => SetDraft(ref provider, value ?? ""); }
     public TranslationProviderKind ProviderKind => providerKind;
     public string AdvancedParameters { get => advanced; set => SetDraft(ref advanced, value ?? ""); }
+    public bool StreamBatches { get => streamBatches; set => SetDraft(ref streamBatches,value); }
     public bool AllowEmptyKey { get => allowEmptyKey; set => SetDraft(ref allowEmptyKey, value); }
     public int FirstTimeout { get => firstTimeout; set => SetDraft(ref firstTimeout, Math.Clamp(value, 10, 90)); }
     public int RequestTimeout { get => requestTimeout; set => SetDraft(ref requestTimeout, Math.Clamp(value, 30, 180)); }
@@ -51,7 +52,7 @@ internal sealed class ApiProfileEditorState : INotifyPropertyChanged
             RefusalModel = settings.RefusalModel; RefusalProfileId = settings.RefusalProfileId;
             Name = profileName; ApiUrl = settings.ApiUrl; ApiKey = settings.ApiKey; Model = settings.Model;
             ProviderDisplayName = settings.ProviderDisplayName; providerKind = settings.TranslationProviderKind;
-            AllowEmptyKey = settings.AllowEmptyApiKey; FirstTimeout = settings.FirstByteTimeoutSeconds;
+            StreamBatches=settings.StreamBatches; AllowEmptyKey = settings.AllowEmptyApiKey; FirstTimeout = settings.FirstByteTimeoutSeconds;
             RequestTimeout = settings.RequestTimeoutSeconds; AdvancedParameters = settings.AdvancedApiParameters ?? "";
             if (resetDisclosure) AdvancedExpanded = !string.IsNullOrWhiteSpace(AdvancedParameters);
         }
@@ -60,7 +61,7 @@ internal sealed class ApiProfileEditorState : INotifyPropertyChanged
     }
     internal ApiSettings Snapshot() => new()
     {
-        ApiUrl = ApiUrl.Trim(), ApiKey = ApiKey, Model = Model.Trim(), AllowEmptyApiKey = AllowEmptyKey,
+        ApiUrl = ApiUrl.Trim(), ApiKey = ApiKey, Model = Model.Trim(), AllowEmptyApiKey = AllowEmptyKey, StreamBatches=StreamBatches,
         ProviderDisplayName = ProviderDisplayName.Trim(), TranslationProviderKind = providerKind,
         FirstByteTimeoutSeconds = FirstTimeout, RequestTimeoutSeconds = RequestTimeout,
         RefusalModel = RefusalModel.Trim(), RefusalProfileId = RefusalProfileId,

@@ -211,20 +211,30 @@ internal sealed class RpgLocalizedText
         }
         catch(Exception e)when(e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException){return null;}
     }
-    internal string Resolve(string source,string locale)
+    internal string Resolve(string source,string locale)=>Resolve(source,locale,out _);
+
+    private string Resolve(string source,string locale,out bool localized)
     {
+        localized=false;
         if(!HasDataWrapper(source))return source;
+        bool allResolved=true;
         int index=Array.IndexOf(languages,locale);
         var matches=Wrapper.Matches(source);
         var inline=matches.Where(m=>int.TryParse(m.Groups["id"].Value,out _)).GroupBy(m=>m.Groups["code"].Value,StringComparer.OrdinalIgnoreCase)
             .Where(g=>g.Any(m=>m.Groups["id"].Value=="0")&&g.Select(m=>m.Groups["id"].Value).Distinct().Skip(1).Any()).ToDictionary(g=>g.Key,g=>g.Any(m=>m.Groups["id"].Value==index.ToString())?index:0,StringComparer.OrdinalIgnoreCase);
         string resolved=Wrapper.Replace(source,m=>{
             string id=m.Groups["id"].Value,body=m.Groups["body"].Value;
-            if(inline.TryGetValue(m.Groups["code"].Value,out int selectedIndex))return id==selectedIndex.ToString()?body:"";
-            if(!externalCodes.Contains(m.Groups["code"].Value))return m.Value;
+            if(inline.TryGetValue(m.Groups["code"].Value,out int selectedIndex))
+            {
+                if(selectedIndex!=index)allResolved=false;
+                return id==selectedIndex.ToString()?body:"";
+            }
+            if(!externalCodes.Contains(m.Groups["code"].Value)){allResolved=false;return m.Value;}
             if(!ambiguous.Contains((locale,id))&&byLocale.TryGetValue(locale,out var entries)&&entries.TryGetValue(id,out var text))return Rendered(text);
+            allResolved=false;
             return body;
         });
+        localized=allResolved;
         return Boundary(inline.Count>0?resolved.TrimStart('\n'):resolved);
     }
     internal static IEnumerable<(string Source,string Target)> LegacyPairs(string raw,string translated)
@@ -250,10 +260,23 @@ internal sealed class RpgLocalizedText
     {
         if(!Enabled)return raw;
         ObserveWrappers(raw.Texts);
-        var origins=raw.Origins.Select(o=>HasDataWrapper(o.Text)?o with{Text=Resolve(o.Text,Current),Language=Current}:o).ToList();
+        var currentView=new Dictionary<string,(string Text,bool Localized)>(StringComparer.Ordinal);
         var branches=new HashSet<CatalogLanguageBranch>(raw.LanguageBranches);var native=new List<NativeTableEntry>(raw.NativeTableEntries);
         var selectedTexts=new HashSet<string>(StringComparer.Ordinal);
-        var texts=raw.Texts.Select(s=>Resolve(s,Current)).Where(s=>!string.IsNullOrWhiteSpace(s)).ToHashSet(StringComparer.Ordinal);
+        foreach(var s in raw.Texts.Where(HasDataWrapper))foreach(string lang in languages)
+        {
+            string display=Resolve(s,lang,out bool localized);
+            if(lang==Current)currentView[s]=(display,localized);
+            // A missing or ambiguous translation renders the author's default. It can still be
+            // used on screen, but it is not evidence of a row in the selected language pack.
+            if(!localized)continue;
+            branches.Add(new(display,s,lang));
+            if(lang==Current)selectedTexts.Add(display);
+        }
+        var origins=raw.Origins.Select(o=>currentView.TryGetValue(o.Text,out var row)?
+            o with{Text=row.Text,Language=row.Localized?Current:""}:o).ToList();
+        var texts=raw.Texts.Select(s=>currentView.TryGetValue(s,out var row)?row.Text:s)
+            .Where(s=>!string.IsNullOrWhiteSpace(s)).ToHashSet(StringComparer.Ordinal);
         foreach(var r in rows)
         {
             string family=IndexedFile.Match(r.File).Groups["family"].Value,key=family+"/"+r.Key;
@@ -263,12 +286,7 @@ internal sealed class RpgLocalizedText
             if(texts.Count>=limit&&!texts.Contains(r.Text))continue;
             texts.Add(r.Text);origins.Add(new(r.Text,r.File,r.Key,"","rpg-language-table",Language:r.Locale));
         }
-        foreach(var s in raw.Texts.Where(HasDataWrapper))foreach(string lang in languages)
-        {
-            string display=Resolve(s,lang);
-            branches.Add(new(display,s,lang));if(lang==Current)selectedTexts.Add(display);
-        }
-        var trusted=(raw.TrustedSourceTexts??new HashSet<string>()).Select(s=>Resolve(s,Current)).Concat(selectedTexts).ToHashSet(StringComparer.Ordinal);
+        var trusted=(raw.TrustedSourceTexts??new HashSet<string>()).Where(s=>!currentView.ContainsKey(s)).Concat(selectedTexts).ToHashSet(StringComparer.Ordinal);
         var ordinary=(raw.UnlocalizedSourceTexts??new HashSet<string>()).Where(s=>!HasDataWrapper(s)).ToHashSet(StringComparer.Ordinal);
         return raw with{Texts=texts.ToArray(),AvailableLanguages=raw.AvailableLanguages.Concat(languages).Distinct().ToArray(),SelectedLanguage=Current,ConfiguredSourceLocale=configured,
             TrustedSourceTexts=trusted,UnlocalizedSourceTexts=ordinary,LanguageBranches=branches.ToArray(),NativeTableEntries=native.ToArray(),Origins=origins.Distinct().ToArray()};

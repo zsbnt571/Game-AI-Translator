@@ -254,7 +254,7 @@ namespace Fusion.UnityEmbedded
         int lastRestoreCount;long restoreSlices;
         double startupIndexMilliseconds,lastLookupMilliseconds,maxLookupMilliseconds,lastRestoreMilliseconds,maxRestoreMilliseconds,lastLateMilliseconds,maxLateMilliseconds;long lastMetricsAt;
         readonly Action<string> log;readonly Stopwatch timer=Stopwatch.StartNew();
-        Stream pipe;Thread thread;volatile bool stopped,disconnected;bool enabled,writing;int epoch;long scanAt;int scanCursor;
+        Stream pipe;Thread thread;volatile bool stopped,disconnected,enabled;bool writing;int epoch;long scanAt;int scanCursor;
         long aheadScanAt;int aheadCursor;readonly Queue<object> aheadDiscovered=new Queue<object>();
         IEnumerator aheadEnumeration;Type aheadEnumerationType;int aheadInspected;long aheadExpires;bool preferAhead;
         double maxDiscoveryMilliseconds;long discoverySnapshots;
@@ -332,6 +332,7 @@ namespace Fusion.UnityEmbedded
         {
             RestoreIfScheduled();
             ReleaseRetiredFonts();
+            if(Interlocked.Exchange(ref releaseDisconnectedControls,0)!=0)engineClock.Disable();
             if(stopped)return;if(disconnected){engineClock.Disable();Disable();if(restoreQueue.Count==0)Dispose();return;}
             Interlocked.Exchange(ref lastTickMilliseconds,timer.ElapsedMilliseconds);
             if(Interlocked.Increment(ref tickCount)==1)log("Unity bridge event=main-thread-ready");
@@ -626,13 +627,10 @@ namespace Fusion.UnityEmbedded
                 
                 string translated;if(TryBindingTranslation(binding,source,out translated))
                 {
-                    // Equal plain-text shape can retain the game's reveal counters.
-                    // Unknown/different-length writers keep the conservative wait.
-                    if(binding.Revealing&&!CanReplacePlainTmpReveal(target,source,translated,sameSource&&priorApplied==translated?priorApplied:null))
+                    if(binding.Revealing)
                     {RestoreFont(binding,target);QueueText(target,source,provedLiteral);return rawSource;}
                     if(PrepareFont(binding,target,translated))
                     {
-                        if(binding.Revealing&&!binding.EarlyTmpReveal){earlyTmpRevealSubstitutions++;binding.EarlyTmpReveal=true;}
                         binding.Applied=translated;return translated;
                     }
                     return rawSource;
@@ -660,7 +658,7 @@ namespace Fusion.UnityEmbedded
             if(insideTextSetter)binding.BufferedSetText=!insideTextPropertySetter;
             string old=binding.PreparedDisplay,prior=binding.Source;
             ObserveNativeInput(binding,source);bool settled=ObserveSource(binding,source);
-            string text=null;if(enabled&&Eligible(source)){TryBindingTranslation(binding,source,out text);}
+            string text=null;if(enabled&&Eligible(source)&&!NativeRevealing(binding,source)){TryBindingTranslation(binding,source,out text);}
             if(text!=null&&!PrepareFont(binding,binding.Target,text))text=null;
             if(text==null)RestoreFont(binding,binding.Target);binding.PreparedDisplay=text;
             if(old!=text||prior!=source)DirtyNativeDisplay(binding);
@@ -722,7 +720,7 @@ namespace Fusion.UnityEmbedded
             if(reveal&&oldSource!=source)completeRevealCaptures++;
             bool settled=ObserveSource(binding,source);
             string text=null;
-            if(enabled&&Eligible(source)){TryBindingTranslation(binding,source,out text);}
+            if(enabled&&!reveal&&Eligible(source)){TryBindingTranslation(binding,source,out text);}
             if(text!=null&&!PrepareFont(binding,binding.Target,text))text=null;
             if(text==null)RestoreFont(binding,binding.Target);
             else if(!binding.OriginalDisplay)text=PrepareIndent(binding,binding.Target,binding.Layout.DisplayText??text);
@@ -2923,12 +2921,43 @@ namespace Fusion.UnityEmbedded
                 return null;
             }
         }
+        bool resumeHandshake;
+        int releaseDisconnectedControls;
         void Serve(string name,string secret)
+        {
+            bool cooperative=Environment.GetEnvironmentVariable("FUSION_UNITY_RESUME")=="261";
+            int delay=2000;
+            do
+            {
+                bool connectedOnce=false;
+                if(!resumeHandshake||UnityPipeStream.AvailableForResume(name))
+                    ServeOnce(name,secret,cooperative,resumeHandshake,ref connectedOnce);
+                if(stopped)break;
+                if(!cooperative||!enabled||!resumeHandshake&&!connectedOnce){disconnected=true;break;}
+                resumeHandshake=true;
+                Interlocked.Exchange(ref releaseDisconnectedControls,1);
+                if(connectedOnce)delay=2000;
+                for(int elapsed=0;elapsed<delay&&!stopped;elapsed+=100)Thread.Sleep(100);
+                delay=Math.Min(60000,delay*2);
+            }while(!stopped);
+        }
+        static bool ResumeProof(StreamReader reader,StreamWriter writer,string secret)
+        {
+            string nonce=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
+            writer.WriteLine(BridgeJson.Write(Map("resumeNonce",nonce)));
+            var reply=BridgeJson.Parse(ReadLine(reader)) as Dictionary<string,object>;
+            if(reply==null)return false;
+            string expected;
+            using(var h=new System.Security.Cryptography.HMACSHA256(Encoding.ASCII.GetBytes(secret)))
+                expected=BitConverter.ToString(h.ComputeHash(Encoding.ASCII.GetBytes("fusion-translation-resume:"+nonce))).Replace("-","");
+            return expected.Equals(String(reply,"resumeProof"),StringComparison.Ordinal);
+        }
+        void ServeOnce(string name,string secret,bool cooperative,bool resuming,ref bool connectedOnce)
         {
             string stage="connect",operation="none";long requestStarted=0;
             try
             {
-                pipe=UnityPipeStream.Connect(name,30000,()=>stopped);
+                pipe=UnityPipeStream.Connect(name,resuming?750:30000,()=>stopped);
                 using(var reader=new StreamReader(pipe,new UTF8Encoding(false,true)))using(var writer=new StreamWriter(pipe,new UTF8Encoding(false)){AutoFlush=true})
                 {
                     // Awake can precede a long first-scene load. Do not acknowledge
@@ -2938,7 +2967,14 @@ namespace Fusion.UnityEmbedded
                     {if(timer.ElapsedMilliseconds>=readyUntil)throw new TimeoutException("Unity main thread has not started.");Thread.Sleep(10);}
                     if(stopped)return;
                     stage="hello";
-                    writer.WriteLine(BridgeJson.Write(Map("hello",1,"pid",Process.GetCurrentProcess().Id,"secret",secret,"engine","unity","protocol",1)));
+                    if(resuming)
+                    {
+                        var stream=pipe;
+                        using(var watchdog=new Timer(_=>{try{stream.Close();}catch(IOException){}},null,4000,Timeout.Infinite))
+                            if(!ResumeProof(reader,writer,secret))throw new IOException("Translation host did not authenticate.");
+                    }
+                    writer.WriteLine(BridgeJson.Write(Map("hello",1,"pid",Process.GetCurrentProcess().Id,"secret",secret,"engine","unity","protocol",1,"translationResume",cooperative?261:0)));
+                    connectedOnce=true;
                     log("Unity bridge event=connected ticks="+Interlocked.CompareExchange(ref tickCount,0,0));
                     while(!stopped)
                     {
@@ -2946,6 +2982,12 @@ namespace Fusion.UnityEmbedded
                         string line=ReadLine(reader);if(line==null){closeReason="server-eof";log("Unity bridge event=peer-closed");break;}
                         var body=BridgeJson.Parse(line) as Dictionary<string,object>;if(body==null)throw new IOException("Invalid request.");
                         operation=SafeOperation(String(body,"op"));requestStarted=timer.ElapsedMilliseconds;stage="main-thread-request";
+                        if(resuming&&!operation.StartsWith("translation",StringComparison.Ordinal)&&operation!="fontPreferences")
+                        {
+                            object rejected;body.TryGetValue("id",out rejected);
+                            writer.WriteLine(BridgeJson.Write(Map("id",rejected,"ok",false,"error","Translation-only session.")));
+                            continue;
+                        }
                         if(operation=="translationDisable")
                         {
                             object id;body.TryGetValue("id",out id);
@@ -2974,7 +3016,14 @@ namespace Fusion.UnityEmbedded
                     log("Unity bridge event=connection-failed stage="+stage+" operation="+operation+" error="+ex.GetType().Name+" native="+(native==null?0:native.NativeErrorCode)+" request-ms="+(requestStarted==0?0:timer.ElapsedMilliseconds-requestStarted)+" tick-idle-ms="+(timer.ElapsedMilliseconds-Interlocked.Read(ref lastTickMilliseconds)));
                 }
             }
-            finally{disconnected=true;}
+            finally
+            {
+                if(cooperative)
+                {
+                    lock(requests)
+                        while(requests.Count>0){var item=requests.Dequeue();item.Cancelled=true;item.Done.Set();}
+                }
+            }
         }
         static string SafeOperation(string value)
         {switch(value){case "translationPrepare":case "translationEnable":case "translationDisable":case "translationPoll":case "translationCatalog":case "translationApply":case "translationDiagnostics":case "fontPreferences":case "snapshot":case "speedEnable":case "speedDisable":case "gameSpeed":return value;default:return "unknown";}}

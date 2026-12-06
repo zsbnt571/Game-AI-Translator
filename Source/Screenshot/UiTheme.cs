@@ -19,7 +19,6 @@ internal static class UiTheme
 
     internal static void Apply(DesktopApplicationController root, ApiSettings settings)
     {
-        if (root.HasLegacyWindow) { Apply(root.LegacyWindow, settings); return; }
         Current = Resolve(settings);
         root.BackColor = Current.Main;
         root.ForeColor = Current.Text;
@@ -37,10 +36,10 @@ internal static class UiTheme
 
     private static void ApplyRecursive(Control control, ThemePalette p,bool dataSurface=false,bool navigationSurface=false)
     {
-        dataSurface|=control is GameDataSurface;navigationSurface|=control is LibrarySidebar;
+        navigationSurface|=control is LibrarySidebar;
         switch(control)
         {
-            case GameDataGrid grid: grid.ApplyPalette();break;
+
             case WorkspaceDataGrid grid: grid.ApplyPalette();break;
             case Form or TabPage or SettingsPage: control.BackColor=p.Main;control.ForeColor=p.Text;break;
             case Button button: button.BackColor=Equals(button.Tag,"workspace-selected")?p.Accent:p.Control;button.ForeColor=Equals(button.Tag,"workspace-selected")?Color.White:p.Text;button.FlatAppearance.BorderColor=p.Border;break;

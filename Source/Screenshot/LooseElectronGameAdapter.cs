@@ -6,6 +6,7 @@ namespace ScreenshotTranslationUiTester;
 internal static class LooseElectronGameAdapter
 {
     private static string Record(string exe)=>Path.Combine(WebGameAdapter.Storage(exe),"electron-loose","install.json");
+    internal static bool HasTransferred(string exe)=>OwnedGameFiles.HasPrior(exe,Record(exe));
     internal static bool HasRecord(string exe)=>File.Exists(Record(exe));
     private static void Stopped(string exe){if(FusionAdapterInstaller.ProcessState(new(exe,"","Electron","","",SupportLevel.Candidate,null))!=FusionGameProcessState.Stopped)throw new IOException("请先退出游戏，再准备或恢复翻译。");}
     internal static bool Candidate(string exe,WebGameArchive archive,string main)
@@ -24,6 +25,7 @@ internal static class LooseElectronGameAdapter
     internal static string Stamp(string exe)=>string.Join("|",new[]{Record(exe),WebGameAdapter.InGame(exe,"resources/app/main.js"),WebGameAdapter.InGame(exe,"resources/app/index.html")}.Select(p=>{var f=new FileInfo(p);return f.Exists?f.Length+":"+f.LastWriteTimeUtc.Ticks:"missing";}));
     internal static void Install(string exe,WebGame game)
     {
+        Stopped(exe);OwnedGameFiles.RecoverPrior(exe,Record(exe));
         if(HasRecord(exe)){if(IsInstalled(exe))return;Restore(exe);}
         using var archive=new WebGameArchive(game.Archive);
         if(game.Host!="Electron"||!Directory.Exists(game.Archive)||!Candidate(exe,archive,game.Main))throw new IOException("当前 Electron 启动配置尚未接入。");

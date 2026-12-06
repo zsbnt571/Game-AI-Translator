@@ -7,6 +7,7 @@ internal sealed class RpgTranslationBatchResult : Dictionary<string,string>
     internal Dictionary<string,string> Failures {get;}=new(StringComparer.Ordinal);
     internal Dictionary<string,string> Models {get;}=new(StringComparer.Ordinal);
     internal Dictionary<string,string> SoftFailures {get;}=new(StringComparer.Ordinal);
+    internal Dictionary<string,string[]> NameChecks {get;}=new(StringComparer.Ordinal);
     internal Dictionary<string,string> Replies {get;}=new(StringComparer.Ordinal);
     // Request attempts for this batch only, separate from the runtime queue's
     // bounded retry budget. Template/cache hits never manufacture an attempt.
@@ -16,6 +17,7 @@ internal sealed class RpgTranslationBatchResult : Dictionary<string,string>
         var copy=new RpgTranslationBatchResult();foreach(var p in entries)copy[p.Key]=p.Value;
         if(entries is RpgTranslationBatchResult detail)
         {
+            foreach(var p in detail.NameChecks)copy.NameChecks[p.Key]=p.Value;
             foreach(var p in detail.Failures)copy.Failures[p.Key]=p.Value;
             foreach(var p in detail.SoftFailures)copy.SoftFailures[p.Key]=p.Value;
             foreach(var p in detail.Models)copy.Models[p.Key]=p.Value;
@@ -27,18 +29,65 @@ internal sealed class RpgTranslationBatchResult : Dictionary<string,string>
 }
 internal sealed class RpgTranslationBatchProgress
 {
-    private readonly TaskCompletionSource<IReadOnlyDictionary<string,string>> accepted=new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal Task<IReadOnlyDictionary<string,string>> Accepted=>accepted.Task;
+    private readonly object gate=new();
+    private TaskCompletionSource<IReadOnlyDictionary<string,string>> accepted=Signal();
+    private readonly RpgTranslationBatchResult pending=new();
+    private static TaskCompletionSource<IReadOnlyDictionary<string,string>> Signal()=>new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task<IReadOnlyDictionary<string,string>> Accepted { get {lock(gate)return accepted.Task;} }
+    internal IReadOnlyDictionary<string,string> Take()
+    {
+        lock(gate)
+        {
+            var ready=RpgTranslationBatchResult.Copy(pending);
+            pending.Clear();pending.NameChecks.Clear();pending.Models.Clear();pending.SoftFailures.Clear();pending.RequestAttempts.Clear();
+            accepted=Signal();
+            return ready;
+        }
+    }
+    private int pendingCalls, returnedCalls;
+    internal void BeginProvider() => Interlocked.Increment(ref pendingCalls);
+    internal void EndProvider(bool received)
+    {
+        if (received) Interlocked.Increment(ref returnedCalls);
+        Interlocked.Decrement(ref pendingCalls);
+    }
+    internal string RequestStage => Volatile.Read(ref pendingCalls)>0 ? "等待本批翻译服务返回" :
+        Volatile.Read(ref returnedCalls)>0 ? "服务已返回，正在处理本批译文" : "正在准备翻译请求";
     // A bounded, immutable handoff; only the queue worker may apply its contents.
+    internal Action<IReadOnlyDictionary<string,string>>? Checkpoint {get;init;}
     internal void Publish(IReadOnlyDictionary<string,string> entries)
     {
-        if(entries.Count>0)accepted.TrySetResult(RpgTranslationBatchResult.Copy(entries));
+        if(Checkpoint!=null){if(entries.Count>0)Checkpoint(RpgTranslationBatchResult.Copy(entries));return;}
+        if(entries.Count==0)return;
+        lock(gate)
+        {
+            foreach(var p in entries)pending[p.Key]=p.Value;
+            if(entries is RpgTranslationBatchResult detail)
+            {
+                foreach(var p in detail.NameChecks)pending.NameChecks[p.Key]=p.Value;
+                foreach(var p in detail.Models)pending.Models[p.Key]=p.Value;
+                foreach(var p in detail.SoftFailures)pending.SoftFailures[p.Key]=p.Value;
+                foreach(var p in detail.RequestAttempts)pending.RequestAttempts[p.Key]=p.Value;
+            }
+            accepted.TrySetResult(RpgTranslationBatchResult.Copy(pending));
+        }
     }
 }
 internal static class RpgTranslationBatch
 {
-    internal static async Task<Dictionary<string,string>> Translate(string[] sources,ApiSettings singleSettings,ApiSettings batchSettings,Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token,bool renpy=false,EmbeddedTextSyntax? syntax=null,IReadOnlyDictionary<string,string>? terms=null,TranslationTemplates? templates=null,bool allowLanguageRecovery=true,RpgTranslationBatchProgress? progress=null,IReadOnlySet<string>? bypassTemplates=null,IReadOnlyDictionary<string,GameDialogueContext>? dialogueContexts=null,bool isolateRefusals=true,Func<string,(ApiSettings Single,ApiSettings Batch)>? standalone=null,bool retryNamesSeparately=false)
+    internal static Task<Dictionary<string,string>> Translate(string[] sources,ApiSettings singleSettings,ApiSettings batchSettings,Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token,bool renpy=false,EmbeddedTextSyntax? syntax=null,IReadOnlyDictionary<string,string>? terms=null,TranslationTemplates? templates=null,bool allowLanguageRecovery=true,RpgTranslationBatchProgress? progress=null,IReadOnlySet<string>? bypassTemplates=null,IReadOnlyDictionary<string,GameDialogueContext>? dialogueContexts=null,bool isolateRefusals=true,Func<string,(ApiSettings Single,ApiSettings Batch)>? standalone=null,bool retryNamesSeparately=false)
+        =>TranslateWithKnownLines(sources,singleSettings,batchSettings,translate,token,renpy,syntax,terms,templates,allowLanguageRecovery,
+            progress,bypassTemplates,dialogueContexts,isolateRefusals,standalone,retryNamesSeparately);
+
+    internal static Task<Dictionary<string,string>> TranslateWithKnownLines(string[] sources,ApiSettings singleSettings,ApiSettings batchSettings,Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token,bool renpy=false,EmbeddedTextSyntax? syntax=null,IReadOnlyDictionary<string,string>? terms=null,TranslationTemplates? templates=null,bool allowLanguageRecovery=true,RpgTranslationBatchProgress? progress=null,IReadOnlySet<string>? bypassTemplates=null,IReadOnlyDictionary<string,GameDialogueContext>? dialogueContexts=null,bool isolateRefusals=true,Func<string,(ApiSettings Single,ApiSettings Batch)>? standalone=null,bool retryNamesSeparately=false,IReadOnlyDictionary<string,IReadOnlyDictionary<string,string>>? knownPages=null)
+        =>TranslateBudgeted(sources,singleSettings,batchSettings,translate,token,renpy,syntax,terms,templates,allowLanguageRecovery,
+            progress,bypassTemplates,dialogueContexts,isolateRefusals,standalone,retryNamesSeparately,knownPages);
+
+    internal static async Task<Dictionary<string,string>> TranslateBudgeted(string[] sources,ApiSettings singleSettings,ApiSettings batchSettings,Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token,bool renpy=false,EmbeddedTextSyntax? syntax=null,IReadOnlyDictionary<string,string>? terms=null,TranslationTemplates? templates=null,bool allowLanguageRecovery=true,RpgTranslationBatchProgress? progress=null,IReadOnlySet<string>? bypassTemplates=null,IReadOnlyDictionary<string,GameDialogueContext>? dialogueContexts=null,bool isolateRefusals=true,Func<string,(ApiSettings Single,ApiSettings Batch)>? standalone=null,bool retryNamesSeparately=false,IReadOnlyDictionary<string,IReadOnlyDictionary<string,string>>? knownPages=null,TranslationRequestBudget? budget=null,string? pageOwner=null)
     {
+        budget??=new();
+        IEnumerable<string> ChargePage(IEnumerable<string> keys)=>pageOwner is null?keys:keys.Append(pageOwner);
+        bool recovery=singleSettings.CustomTranslationPrompt?.Contains("Language-boundary recovery:",StringComparison.Ordinal)==true;
         using var enhancementLifetime=CharacterGenderEnhancementPolicy.Link(singleSettings,token);
         token=enhancementLifetime.Token;
         token.ThrowIfCancellationRequested();
@@ -46,6 +95,7 @@ internal static class RpgTranslationBatch
         var effectiveSyntax=syntax??(renpy?EmbeddedTextSyntax.Renpy:EmbeddedTextSyntax.Rpg);
         var payload=new Dictionary<string,string>();var protectedItems=new Dictionary<string,List<(string Source,string[] Codes)>>();
         var layoutEdges=new Dictionary<string,(string Prefix,string Suffix)>(StringComparer.Ordinal);
+        var nameLocks=new Dictionary<string,RequestNameLocks>(StringComparer.Ordinal);
         var coloredSpans=new Dictionary<string,List<string>>(StringComparer.Ordinal);
         var literalContext=new Dictionary<string,Dictionary<string,string>>(StringComparer.Ordinal);
         var protectedGlossaryLabels=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -53,14 +103,54 @@ internal static class RpgTranslationBatch
         var requestSources=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var source in sources.Distinct(StringComparer.Ordinal))
         {
+            if(TranslationGlossary.Exact(source,terms??singleSettings.RequestTerms) is {Length:>0} exact
+                && TranslationWorkspaceStore.Valid(source,exact,effectiveSyntax))
+            {
+                result[source]=exact;
+                continue;
+            }
+            if(budget.Blocked(source,recovery) is {} blocked){result.Failures[source]=blocked;continue;}
+            if(knownPages!=null && knownPages.TryGetValue(source,out var knownLines) && bypassTemplates?.Contains(source)!=true)
+            {
+                var pieces=AuthoredMessage.Parts(source,terms,effectiveSyntax==EmbeddedTextSyntax.Wolf);
+                var bodies=pieces.Where((_,i)=>i%2==0).ToArray();
+                if(bodies.Any(knownLines.ContainsKey))
+                {
+                    var missing=bodies.Where(line=>!knownLines.ContainsKey(line) && RpgTranslationText.HasTranslatableText(line,effectiveSyntax))
+                        .Distinct(StringComparer.Ordinal).ToArray();
+                    var translated=missing.Length==0?new RpgTranslationBatchResult():(RpgTranslationBatchResult)
+                        await TranslateBudgeted(missing,singleSettings,batchSettings,translate,token,renpy,syntax,terms,templates,allowLanguageRecovery,standalone:standalone,budget:budget,pageOwner:source);
+                    result.RequestAttempts[source]=translated.RequestAttempts.Values.Sum();
+                    if(missing.Any(line=>!translated.ContainsKey(line)||translated.SoftFailures.ContainsKey(line)))
+                    {
+                        result.Failures[source]=translated.Failures.Values.FirstOrDefault()??"incomplete-message";
+                        continue;
+                    }
+                    for(int i=0;i<pieces.Length;i+=2)pieces[i]=knownLines.GetValueOrDefault(pieces[i])??translated.GetValueOrDefault(pieces[i])??pieces[i];
+                    var complete=string.Concat(pieces);
+                    if(TranslationWorkspaceStore.Valid(source,complete,effectiveSyntax) && TranslationLineLayout.PreservesAuthoredLines(source,complete,terms)
+                        && FixedMessageBounds.Limit(source,complete,effectiveSyntax)==null)result[source]=complete;
+                    else result.Failures[source]="placeholder-mismatch";
+                    continue;
+                }
+            }
             var item=GameTranslationLiterals.Syntax(source,effectiveSyntax,lineBreaks:true);
             if(!TranslationLanguagePolicy.NeedsProvider(source,singleSettings,item.Text,terms)){result[source]=source;continue;}
             if(!Regex.IsMatch(Regex.Replace(item.Text,@"⟦RPG\d+⟧",""),@"\p{L}")){result[source]=source;continue;}
             var request=TranslationTemplates.Prepare(item.Text,item.Codes,singleSettings,effectiveSyntax);
             if(dialogueContexts?.ContainsKey(source)==true || singleSettings.RequestNames is {Count:>0} typed &&
                 TranslationGlossary.Applicable(singleSettings.RequestTerms!,[TranslationNameBody.Editable(source,effectiveSyntax)]).Keys.Any(typed.Contains))request=request with {Key=""};
-            var literals=GameTranslationLiterals.Protect(request.Text,request.Codes,singleSettings,singleSettings.RequestTerms??terms,singleSettings.NameTitleSources?.Contains(source)==true);
+            if(request.Key.Length>0 && !FreeTranslationProfiles.IsFree(singleSettings.TranslationProviderKind) &&
+                (singleSettings.RequestTerms??terms) is {Count:>0} candidateTerms &&
+                FreeGlossaryMatches.Find(TranslationNameBody.Editable(source,effectiveSyntax),candidateTerms,true).Count>0)
+                request=request with {Key=""};
+            var namedTerms=singleSettings.RequestTerms??terms;
+            var locks=!FreeTranslationProfiles.IsFree(singleSettings.TranslationProviderKind) && namedTerms is {Count:>0}
+                ?new RequestNameLocks(request.Text,singleSettings.TargetLanguage):null;
+            var literals=GameTranslationLiterals.Protect(request.Text,request.Codes,singleSettings,namedTerms,
+                singleSettings.NameTitleSources?.Contains(source)==true,locks);
             request=request with {Text=literals.Text,Codes=literals.Codes};
+            if(locks is {Slots.Count:>0}){nameLocks[source]=locks;request=request with {Key=""};}
             if(effectiveSyntax==EmbeddedTextSyntax.Rpg)
             {
                 // Name windows, alignment and terminal line breaks belong to the engine.
@@ -98,7 +188,10 @@ internal static class RpgTranslationBatch
             // ordinary siblings eligible for their existing quantity template.
             if(bypassTemplates?.Contains(source)!=true&&request.Key.Length>0&&templates is not null&&templates.TryGet(request.Key,out var remembered)
                 &&TranslationTemplates.ValidResult(remembered)&&Accept(source,remembered,request.Codes))continue;
-            if(request.Key.Length>0&&grouped.TryGetValue(request.Key,out var same))
+            string groupKey=request.Key;
+            if(groupKey.Length>0&&FreeTranslationProfiles.IsFree(singleSettings.TranslationProviderKind)&&request.Codes.Length>0)
+                groupKey+="\0"+JsonSerializer.Serialize(request.Codes);
+            if(groupKey.Length>0&&grouped.TryGetValue(groupKey,out var same))
             {protectedItems[same].Add((source,request.Codes));continue;}
             string id="t"+protectedItems.Count;protectedItems[id]=[(source,request.Codes)];payload[id]=request.Text;
             requestSources[id]=source;
@@ -115,12 +208,52 @@ internal static class RpgTranslationBatch
             if(request.Codes.Length>item.Codes.Length)
                 literalContext[id]=Enumerable.Range(item.Codes.Length,request.Codes.Length-item.Codes.Length)
                     .ToDictionary(index=>"⟦RPG"+index+"⟧",index=>request.Codes[index],StringComparer.Ordinal);
-            if(request.Key.Length>0){grouped[request.Key]=id;templateKeys[id]=request.Key;}
+            if(request.Key.Length>0){grouped[groupKey]=id;templateKeys[id]=request.Key;}
         }
         if(payload.Count==0)return result;
+        var mappings=singleSettings.RequestTerms??terms;
+        var annotations=new Dictionary<string,Dictionary<string,string>>(StringComparer.Ordinal);
+        var rowTerms=new Dictionary<string,Dictionary<string,string>>(StringComparer.Ordinal);
+        if(!FreeTranslationProfiles.IsFree(singleSettings.TranslationProviderKind) && mappings is {Count:>0})
+            foreach(var (id,original) in requestSources)
+            {
+                var body=TranslationNameBody.Editable(original,effectiveSyntax);
+                var row=new Dictionary<string,string>(StringComparer.Ordinal);
+                foreach(var hit in FreeGlossaryMatches.Find(body,mappings,includeAutomatic:true))
+                {
+                    string key=body.Substring(hit.Start,hit.Length);
+                    if(!annotations.TryGetValue(id,out var annotated))annotations[id]=annotated=new(StringComparer.Ordinal);
+                    annotated[key]=hit.Target;
+                    if(!nameLocks.TryGetValue(original,out var locks)||!locks.Slots.Any(slot=>slot.Source==key))
+                        row[key]=hit.Target;
+                }
+                if(row.Count>0)rowTerms[id]=row;
+            }
+        bool MissingName(string id,string value)=>rowTerms.TryGetValue(id,out var names) &&
+            names.Values.Any(name=>TargetNameGrammar.CountInNewTranslation(value,name,singleSettings.TargetLanguage)==0);
+        void PublishReady()
+        {
+            if(progress==null)return;
+            if(rowTerms.Count==0){progress.Publish(result);return;}
+            var ready=RpgTranslationBatchResult.Copy(result);
+            foreach(var (id,names) in rowTerms)
+                foreach(var item in protectedItems[id])
+                    if(ready.TryGetValue(item.Source,out var text) && MissingName(id,text))ready.Remove(item.Source);
+            progress.Publish(ready);
+        }
         ApiSettings ProviderSettings(ApiSettings settings)
         {
             settings=ApiSettingsSnapshot.Copy(settings);
+            if(nameLocks.Count>0)
+            {
+                var slots=requestSources.Where(p=>nameLocks.ContainsKey(p.Value)).ToDictionary(p=>p.Key,
+                    p=>nameLocks[p.Value].Slots.Select(slot=>new{marker=slot.Token,original=slot.Source,spelling=slot.Target}));
+                settings.CustomTranslationPrompt+=" Keep every name marker exactly once in its grammatical position. Choose articles and particles for the supplied spelling. For Russian only, an inflected form may be supplied inside the same marker (e.g. ⟦NAME0|Марии⟧). "+JsonSerializer.Serialize(slots,TranslationLanguageSpans.MessageJson);
+            }
+            if (FreeTranslationProfiles.IsFree(settings.TranslationProviderKind) && protectedItems.Values.Any(items => items[0].Codes.Length != 0))
+                settings.RequestControlCodes = protectedItems.ToDictionary(p => payload.Count == 1 ? "text" : p.Key, p => p.Value[0].Codes);
+            if (FreeTranslationProfiles.IsFree(settings.TranslationProviderKind) && settings.RequestTerms == null)
+                settings.RequestTerms = terms;
             if (settings.RequestTerms is { Count: > 0 } || requestSources.Values.Any(line => Regex.IsMatch(line, @"\b(?:who|whom|whose)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
                 settings.CustomTranslationPrompt+=" Keep named mentions tied to their original occurrences; use a pronoun or omit the subject naturally where the original uses a pronoun. Do not repeat a name to translate a relative pronoun.";
             if (FusionConfiguration.NormalizeLanguage(settings.TargetLanguage).StartsWith("zh",StringComparison.OrdinalIgnoreCase))
@@ -167,6 +300,9 @@ internal static class RpgTranslationBatch
                 settings=AutomaticGenderAgreement.Attach(settings,originals);
             }
             settings=GameDialogueContexts.Attach(settings,dialogueContexts,requestSources);
+            if(annotations.Count>0)
+                settings.CustomTranslationPrompt+="\nUse these established names in the corresponding item. Allow grammatical inflection. Mappings by item: "+
+                    JsonSerializer.Serialize(annotations,TranslationLanguageSpans.MessageJson);
             if(literalContext.Count==0)return settings;
             var copy=ApiSettingsSnapshot.Copy(settings);
             var context=literalContext.ToDictionary(p=>payload.Count==1?"source":p.Key,p=>p.Value,StringComparer.Ordinal);
@@ -189,73 +325,24 @@ internal static class RpgTranslationBatch
             if(string.IsNullOrWhiteSpace(text)){result.Failures[source]="empty-result";return false;}
             try
             {
-                if(terms!=null)foreach(var name in TranslationGlossary.Applicable(terms,[source]).Values)
-                    text=TranslationNameSafety.TidyName(text,name,[]);
-                if(layoutEdges.TryGetValue(source,out var edge))text=edge.Prefix+text+edge.Suffix;
-                if(singleSettings.RequestNames is {Count:>0} typedNames && singleSettings.RequestTerms is {} requestTerms)
+                if(nameLocks.TryGetValue(source,out var locks))
                 {
-                    var labels=requestTerms.Where(p=>typedNames.Contains(p.Key)).Select(p=>p.Value).ToHashSet(StringComparer.Ordinal);
-                    var missing=-1;
-                    for(int i=0;i<codes.Length;i++){
-                        if(!labels.Contains(codes[i]))continue;
-                        var marker="⟦RPG"+i+"⟧";
-                        int at=text.IndexOf(marker,StringComparison.Ordinal);
-                        if(at>=0 && text.IndexOf(marker,at+marker.Length,StringComparison.Ordinal)<0)continue;
-                        if(at>=0 || missing>=0){result.Failures[source]="term-mismatch";return false;}
-                        missing=i;
-                    }
-                    if(missing>=0){
-                        text=singleSettings.PersonReview?.RecoverMissingLock(source,text,codes,effectiveSyntax,missing)??text;
-                        if(!text.Contains("⟦RPG"+missing+"⟧",StringComparison.Ordinal)){result.Failures[source]="term-mismatch";return false;}
-                    }
+                    text=locks.Restore(text,out var review);
+                    if(review.Length>0)result.NameChecks[source]=review;
                 }
-                string restored=TranslationLineLayout.Fit(source,Restore(source,text,codes),effectiveSyntax);
+                if(layoutEdges.TryGetValue(source,out var edge))text=edge.Prefix+text+edge.Suffix;
+                string restored=Restore(source,text,codes);
+                if(AuthoredMessage.IncompleteReply(source,restored,singleSettings,effectiveSyntax,terms??singleSettings.RequestTerms))
+                { result.Failures[source]="incomplete-message"; return false; }
+                restored=TranslationLineLayout.Fit(source,restored,effectiveSyntax);
                 if(source.EndsWith('\n') && !restored.EndsWith('\n'))
                     restored+=source[(source.TrimEnd('\r','\n').Length)..];
-                if(singleSettings.PersonReview is {} personReview)
-                    restored=personReview.Review(source,restored,effectiveSyntax);
-                var activeTerms=terms??singleSettings.RequestTerms;
-                if(activeTerms is {Count:>0})
-                {
-                    var applicable=TranslationGlossary.Applicable(activeTerms,[TranslationNameBody.Editable(source,effectiveSyntax)]);
-                    var confirmed=applicable.Where(p=>p.Key!=p.Value && (TargetNameGrammar.Language(singleSettings.TargetLanguage)=="zh" ? p.Key.All(c=>char.IsAsciiLetter(c)||c==' ') : singleSettings.RequestNames?.Contains(p.Key)==true) &&
-                        p.Key.Length>1 && TargetNameGrammar.IsSpelling(p.Value,singleSettings.TargetLanguage) &&
-                        TranslationGlossary.Contains(TranslationNameBody.Editable(restored,effectiveSyntax),p.Key))
-                        .Select(p=>new CatalogueNameReview.Spellings(p.Key,"",p.Value,[p.Key,p.Value]){Standalone=[p.Key,p.Value]}).ToArray();
-                    if(confirmed.Length>0)
-                    {
-                        bool uncertain=false;
-                        string consistent=restored;
-                        if(TargetNameGrammar.Language(singleSettings.TargetLanguage)=="zh")
-                            consistent=TranslationNameBody.Replace(source,restored,effectiveSyntax,confirmed,out uncertain);
-                        else foreach(var term in confirmed)
-                        {
-                            consistent=TargetNameGrammar.Change(source,consistent,effectiveSyntax,term.Source,term.Source,term.Chosen,singleSettings.TargetLanguage,out bool ambiguous);
-                            uncertain|=ambiguous;
-                        }
-                        if(!uncertain && TranslationWorkspaceStore.Valid(source,consistent,effectiveSyntax))restored=consistent;
-                    }
-                }
                 result.Replies[source]=SafeDiagnosticOutput.Summary(restored,2048);
-                if(effectiveSyntax==EmbeddedTextSyntax.Renpy && FusionConfiguration.NormalizeLanguage(singleSettings.TargetLanguage).StartsWith("zh",StringComparison.OrdinalIgnoreCase) &&
-                    !RenpyTranslationText.StyleTermsMatch(source,restored)){result.Failures[source]="term-mismatch";return false;}
-                if (activeTerms is {Count: >0} &&
-                    TranslationGlossary.ExpandsPronounToName(TranslationNameBody.Editable(source,effectiveSyntax),TranslationNameBody.Editable(restored,effectiveSyntax),activeTerms,singleSettings.TargetLanguage))
-                { result.Failures[source]="term-mismatch"; return false; }
                 if(!TranslationLineLayout.PreservesAuthoredLines(source,restored,terms??singleSettings.RequestTerms)){result.Failures[source]="placeholder-mismatch";return false;}
                 if(FixedMessageBounds.Limit(source,restored,effectiveSyntax)!=null){result.Failures[source]="message-width";return false;}
+                if(!GameTranslationLiterals.NumbersPreservedForRequest(source,restored,singleSettings,effectiveSyntax))
+                {result.Failures[source]="numeric-mismatch";return false;}
                 string rejection=AutomaticTranslationQuality.Reason(source,restored,singleSettings,terms,effectiveSyntax);
-                // An entire name has a single approved spelling in the active glossary.
-                // A different provider spelling can be resolved exactly without changing a sentence.
-                var glossary=terms??singleSettings.RequestTerms;
-                if(rejection=="term-mismatch"&&codes.Length==0&&dialogueContexts?.ContainsKey(source)!=true
-                    &&glossary is not null&&TranslationGlossary.Rules(glossary).GetValueOrDefault(source)?.Origin=="manual"&&glossary.TryGetValue(source,out var exact)
-                    &&TranslationWorkspaceStore.Valid(source,exact,effectiveSyntax)
-                    &&AutomaticTranslationQuality.Valid(source,exact,singleSettings,glossary,effectiveSyntax))
-                {
-                    restored=exact;
-                    rejection="";
-                }
                 if(rejection.Length>0)
                 {
                     if(AutomaticTranslationQuality.Displayable(source,restored,singleSettings,terms,effectiveSyntax))
@@ -270,14 +357,17 @@ internal static class RpgTranslationBatch
         }
         void AcceptEntry(string id,string text)
         {
+            text=TranslationOutputText.WithoutIntroducedFormat(payload[id],text);
             if(templateKeys.ContainsKey(id)&&!TranslationTemplates.ValidResult(text)){FailEntry(id,"placeholder-mismatch");return;}
             bool valid=true;foreach(var item in protectedItems[id])valid=Accept(item.Source,text,item.Codes)&&valid;
-            if(valid&&templateKeys.TryGetValue(id,out var key))templates?.Remember(key,text);
+            if(valid && !rowTerms.ContainsKey(id) && templateKeys.TryGetValue(id,out var key))templates?.Remember(key,text);
         }
         async Task<string> Request(string text,ApiSettings settings)
         {
             // Settings are evaluated before entering this wrapper. A local
             // construction failure is not an attempted provider request.
+            token.ThrowIfCancellationRequested();
+            budget.BeforeSend(ChargePage(protectedItems.Values.SelectMany(items=>items).Select(item=>item.Source)),recovery);
             foreach(var item in protectedItems.Values.SelectMany(items=>items))
                 result.RequestAttempts[item.Source]=result.RequestAttempts.GetValueOrDefault(item.Source)+1;
             token.ThrowIfCancellationRequested();
@@ -292,22 +382,25 @@ internal static class RpgTranslationBatch
             }
             finally {TranslationCostEstimate.RequestedSentences.Value=prior;}
         }
-        async Task RecoverSegments(KeyValuePair<string,List<(string Source,string[] Codes)>> item)
+        async Task RecoverSegments(KeyValuePair<string,List<(string Source,string[] Codes)>> item,bool preferLines=false)
         {
             var first = item.Value[0];
             var settings=ProviderSettings(standalone?.Invoke(first.Source).Single??singleSettings);
             async Task<string> RequestSegment(string message,ApiSettings segmentProfile,CancellationToken ct)
             {
+                ct.ThrowIfCancellationRequested();
+                budget.BeforeSend(ChargePage(item.Value.Select(member=>member.Source).Append(message)),true);
                 foreach(var sibling in item.Value)
                     result.RequestAttempts[sibling.Source]=result.RequestAttempts.GetValueOrDefault(sibling.Source)+1;
                 return await translate(message,segmentProfile,ct);
             }
             try
             {
-                string? repaired=await GameMessageSegments.Retry(payload[item.Key],first.Codes,effectiveSyntax,settings,RequestSegment,token);
+                string? repaired=await GameMessageSegments.Retry(payload[item.Key],first.Codes,effectiveSyntax,settings,RequestSegment,token,preferLines);
                 if(repaired!=null)AcceptEntry(item.Key,repaired);
             }
             catch(OperationCanceledException)when(token.IsCancellationRequested||CharacterGenderEnhancementPolicy.Revoked(singleSettings)){throw;}
+            catch(TranslationRequestBudget.Limit){return;}
             catch(Exception ex)when(ex is HttpRequestException or TimeoutException or TranslationHttpException or OperationCanceledException or ProviderRefusalException)
             {
                 // Keep the actionable validation failure for this message; accepted siblings remain available.
@@ -340,7 +433,31 @@ internal static class RpgTranslationBatch
             }
             else
             {
-                var raw=await Request(JsonSerializer.Serialize(payload,TranslationLanguageSpans.MessageJson),ProviderSettings(batchSettings));
+                var profile=ProviderSettings(batchSettings);
+                var streamed=new HashSet<string>(StringComparer.Ordinal);
+                if(profile.StreamBatches && !FreeTranslationProfiles.IsFree(profile.TranslationProviderKind))
+                {
+                    profile.OnStreamRow=(id,text)=>
+                    {
+                        if(token.IsCancellationRequested || !protectedItems.ContainsKey(id) || string.IsNullOrWhiteSpace(text) || !streamed.Add(id))return;
+                        AcceptEntry(id,text);
+                        var accepted=new RpgTranslationBatchResult();
+                        foreach(var item in protectedItems[id])
+                            if(result.TryGetValue(item.Source,out var value) && !result.SoftFailures.ContainsKey(item.Source) && !MissingName(id,value))
+                            {
+                                accepted[item.Source]=value;
+                                if(result.NameChecks.TryGetValue(item.Source,out var review))accepted.NameChecks[item.Source]=review;
+                                accepted.RequestAttempts[item.Source]=result.RequestAttempts.GetValueOrDefault(item.Source);
+                            }
+                        progress?.Publish(accepted);
+                    };
+                    profile.OnStreamFallback=()=>
+                    {
+                        budget.BeforeSend(ChargePage(protectedItems.Values.SelectMany(m=>m).Select(m=>m.Source)),recovery);
+                        foreach(var item in protectedItems.Values.SelectMany(m=>m))result.RequestAttempts[item.Source]++;
+                    };
+                }
+                var raw=await Request(JsonSerializer.Serialize(payload,TranslationLanguageSpans.MessageJson),profile);
                 responseExcerpt=SafeDiagnosticOutput.Summary(raw,2048);
                 if(TranslationAttemptStatus.Refusal(raw))throw new ProviderRefusalException(responseExcerpt);
                 raw=raw.Trim();if(raw.Length==0){FailAll("empty-batch");failedResponse.Save(result.Failures);return result;}if(raw.StartsWith("```")){int line=raw.IndexOf('\n');int end=raw.LastIndexOf("```",StringComparison.Ordinal);if(line>=0&&end>line)raw=raw[(line+1)..end].Trim();}
@@ -357,6 +474,7 @@ internal static class RpgTranslationBatch
             }
         }
         catch(OperationCanceledException)when(token.IsCancellationRequested||CharacterGenderEnhancementPolicy.Revoked(singleSettings)){throw;}
+        catch(TranslationRequestBudget.Limit limit){FailAll(limit.Message);return result;}
         catch(OperationCanceledException){FailAll("provider-timeout");}
         catch(TimeoutException){FailAll("provider-timeout");}
         catch(TranslationHttpException ex){FailAll(ex.StatusCode==429?"provider-rate-limited":ex.StatusCode is 401 or 403?"provider-authentication":ex.StatusCode is 408 or >=500?"provider-unavailable":"provider-failed");}
@@ -365,18 +483,20 @@ internal static class RpgTranslationBatch
         catch(ProviderEmptyTranslationException){FailAll(payload.Count>1?"empty-batch":"empty-result");}
         catch(JsonException){FailAll("invalid-response");}
         catch(Exception){FailAll("provider-failed");}
+        foreach(var failure in result.Failures)if(result.RequestAttempts.ContainsKey(failure.Key))budget.Rejected(failure.Key,failure.Value);
+        foreach(var failure in result.SoftFailures)budget.Rejected(failure.Key,failure.Value);
         failedResponse.Save(result.Failures);
         // A refusal belongs to an original only after the provider has seen it on its own.
         if(isolateRefusals&&(sources.Distinct(StringComparer.Ordinal).Skip(1).Any()||dialogueContexts?.Count>0))
         {
             var refusals=result.Failures.Where(p=>p.Value=="provider-refusal").Select(p=>p.Key).ToArray();
-            if(refusals.Length>0)progress?.Publish(result);
+            if(refusals.Length>0)PublishReady();
             foreach(var source in refusals)
             {
                 token.ThrowIfCancellationRequested();
                 var settings=standalone?.Invoke(source)??(singleSettings,batchSettings);
-                var alone=await Translate([source],settings.Item1,settings.Item2,translate,token,renpy,syntax,terms,
-                    allowLanguageRecovery:false,isolateRefusals:false);
+                var alone=await TranslateBudgeted([source],settings.Item1,settings.Item2,translate,token,renpy,syntax,terms,
+                    allowLanguageRecovery:false,isolateRefusals:false,budget:budget,pageOwner:pageOwner);
                 MergeRecovery(alone);
             }
         }
@@ -385,8 +505,8 @@ internal static class RpgTranslationBatch
             && TranslationModelFallback.Next(batchSettings) is {} nextBatch){
             var remaining=result.Failures.Where(p=>p.Value=="provider-refusal").Select(p=>p.Key).ToArray();
             foreach(var source in remaining){
-                var second=await Translate([source],nextSingle,nextBatch,translate,token,renpy,syntax,terms,
-                    allowLanguageRecovery:false,isolateRefusals:false,bypassTemplates:bypassTemplates);
+                var second=await TranslateBudgeted([source],nextSingle,nextBatch,translate,token,renpy,syntax,terms,
+                    allowLanguageRecovery:false,isolateRefusals:false,bypassTemplates:bypassTemplates,budget:budget,pageOwner:pageOwner);
                 MergeRecovery(second);
                 foreach(var line in second.Keys)result.Models[line]=nextSingle.Model;
             }
@@ -402,11 +522,11 @@ internal static class RpgTranslationBatch
             if(payload.Count>1)
             {
                 var invalid=result.Failures.Where(p=>p.Value is "invalid-response" or "missing-entry" or "empty-entry" or "empty-batch").Select(p=>p.Key).ToArray();
-                if(invalid.Length>0)progress?.Publish(result);
-                foreach(var source in invalid.Take(8))
+                if(invalid.Length>0)PublishReady();
+                foreach(var source in invalid.Take(batchSettings.StreamBatches?payload.Count:8))
                 {
                     token.ThrowIfCancellationRequested();
-                    var single=await Translate([source],singleSettings,batchSettings,translate,token,renpy,syntax,terms,templates,false,bypassTemplates:bypassTemplates,dialogueContexts:dialogueContexts,standalone:standalone);
+                    var single=await TranslateBudgeted([source],singleSettings,batchSettings,translate,token,renpy,syntax,terms,templates,false,bypassTemplates:bypassTemplates,dialogueContexts:dialogueContexts,standalone:standalone,budget:budget,pageOwner:pageOwner);
                     MergeRecovery(single);
                     if(single is RpgTranslationBatchResult attempt && attempt.Failures.Values.Any(v=>v.StartsWith("provider-",StringComparison.Ordinal)))break;
                 }
@@ -415,22 +535,30 @@ internal static class RpgTranslationBatch
             foreach(var source in individualNames)
             {
                 var profile=standalone?.Invoke(source)??(Single:singleSettings,Batch:batchSettings);
-                var retry=await Translate([source],profile.Single,profile.Batch,translate,token,renpy,syntax,terms,
-                    allowLanguageRecovery:false,dialogueContexts:dialogueContexts,isolateRefusals:false);
+                var retry=await TranslateBudgeted([source],profile.Single,profile.Batch,translate,token,renpy,syntax,terms,
+                    allowLanguageRecovery:false,dialogueContexts:dialogueContexts,isolateRefusals:false,budget:budget,pageOwner:pageOwner);
                 MergeRecovery(retry);
             }
-            var missing=result.Failures.Where(p=>!individualNames.Contains(p.Key)&&TranslationAttemptStatus.ContentRejected(p.Value)).Select(p=>p.Key).ToArray();
+            var repairedByLine=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var item in protectedItems)
+            {
+                if(!item.Value.Any(x=>x.Source.Contains('\n') && result.Failures.TryGetValue(x.Source,out var reason) &&
+                    reason is "incomplete-message" or "placeholder-mismatch"))continue;
+                await RecoverSegments(item,preferLines:true);
+                foreach(var member in item.Value)repairedByLine.Add(member.Source);
+            }
+            var missing=result.Failures.Where(p=>!individualNames.Contains(p.Key)&&!repairedByLine.Contains(p.Key)&&TranslationAttemptStatus.ContentRejected(p.Value)).Select(p=>p.Key).ToArray();
             if(missing.Length>0)
             {
                 token.ThrowIfCancellationRequested();
                 // Valid siblings need not wait for this separate recovery request.
                 // The receiver still checks current manual edits, requests and permissions.
-                progress?.Publish(result);
+                PublishReady();
                 var retrySingle=ApiSettingsSnapshot.Copy(singleSettings);var retryBatch=ApiSettingsSnapshot.Copy(batchSettings);
                 const string correction="\nLanguage-boundary recovery: the preceding attempt changed a protected literal or placeholder, copied eligible foreign content, or changed protected language content. Preserve every supplied ⟦RPGn⟧ placeholder exactly once in its original item; never replace it with a guessed number or name. Translate every eligible passage in each entire item. Preserve the per-item verbatimPassages exactly. Do not copy a bilingual item unchanged and do not delete one half as redundant. Source selection and target language remain unchanged.";
                 string targetReminder=" Required output language: "+TranslationPromptBuilder.NormalizeTarget(singleSettings.TargetLanguage)+". If the supplied source is already in that language, return it exactly unchanged. Do not switch to another output language because of examples in earlier instructions or uncertainty about an unfamiliar phrase.";
                 retrySingle.CustomTranslationPrompt+=correction+targetReminder;retryBatch.CustomTranslationPrompt+=correction+targetReminder;
-                var recovered=await Translate(missing,retrySingle,retryBatch,translate,token,renpy,syntax,terms,templates,false,bypassTemplates:bypassTemplates,dialogueContexts:dialogueContexts,standalone:standalone);
+                var recovered=await TranslateBudgeted(missing,retrySingle,retryBatch,translate,token,renpy,syntax,terms,templates,false,bypassTemplates:bypassTemplates,dialogueContexts:dialogueContexts,standalone:standalone,budget:budget,pageOwner:pageOwner);
                 MergeRecovery(recovered);
             }
         }
@@ -439,8 +567,37 @@ internal static class RpgTranslationBatch
             foreach(var item in protectedItems)
             {
                 var first=item.Value[0];
-                if(!result.Failures.TryGetValue(first.Source,out var reason)||reason is not ("placeholder-mismatch" or "message-width"))continue;
+                if(first.Source.Contains('\n') && result.Failures.GetValueOrDefault(first.Source) is "incomplete-message" or "placeholder-mismatch")continue;
+                if(!result.Failures.TryGetValue(first.Source,out var reason)||reason is not ("placeholder-mismatch" or "message-width" or "incomplete-message"))continue;
                 await RecoverSegments(item);
+            }
+        }
+        foreach(var (id,names) in rowTerms)
+        {
+            if(!protectedItems.TryGetValue(id,out var members))continue;
+            foreach(var member in members)
+            {
+                var source=member.Source;
+                if(!result.TryGetValue(source,out var value) || result.SoftFailures.ContainsKey(source) ||
+                    !MissingName(id,value))continue;
+                if(!budget.TryRetryName(source))
+                {
+                    result.NameChecks[source]=names.Where(p=>TargetNameGrammar.CountInNewTranslation(value,p.Value,singleSettings.TargetLanguage)==0)
+                        .Select(p=>p.Key).ToArray();
+                    continue;
+                }
+                var profile=standalone?.Invoke(source)??(Single:singleSettings,Batch:batchSettings);
+                var correction=ApiSettingsSnapshot.Copy(profile.Single);
+                correction.CustomTranslationPrompt+="\nName correction for this sentence: use each required target name for its source. "+
+                    JsonSerializer.Serialize(names,TranslationLanguageSpans.MessageJson);
+                var revised=await TranslateBudgeted([source],correction,profile.Batch,translate,token,renpy,syntax,terms,
+                    allowLanguageRecovery:false,dialogueContexts:dialogueContexts,isolateRefusals:false,budget:budget,pageOwner:pageOwner);
+                if(revised is RpgTranslationBatchResult retry && !retry.SoftFailures.ContainsKey(source))MergeRecovery(revised);
+                else if(revised is RpgTranslationBatchResult attempt)
+                    result.RequestAttempts[source]+=attempt.RequestAttempts.GetValueOrDefault(source);
+                string[] missing=names.Where(p=>TargetNameGrammar.CountInNewTranslation(result[source],p.Value,singleSettings.TargetLanguage)==0)
+                    .Select(p=>p.Key).ToArray();
+                if(missing.Length>0)result.NameChecks[source]=(result.NameChecks.GetValueOrDefault(source)??[]).Union(missing).ToArray();
             }
         }
         return result;
@@ -451,6 +608,7 @@ internal static class RpgTranslationBatch
             {
                 foreach(var p in detail.RequestAttempts)result.RequestAttempts[p.Key]=result.RequestAttempts.GetValueOrDefault(p.Key)+p.Value;
                 foreach(var p in detail.SoftFailures)result.SoftFailures[p.Key]=p.Value;
+                foreach(var p in detail.NameChecks)result.NameChecks[p.Key]=p.Value;
                 foreach(var p in detail.Models)result.Models[p.Key]=p.Value;
                 foreach(var p in detail.Replies)result.Replies[p.Key]=p.Value;
                 foreach(var failure in detail.Failures)

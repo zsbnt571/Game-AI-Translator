@@ -68,6 +68,7 @@ internal static class TranslationLineLayout
         IReadOnlyDictionary<string,string> terms, Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token)
     {
         var accepted=new Dictionary<string,string>(StringComparer.Ordinal);
+        if (FreeTranslationProfiles.IsFree(settings.TranslationProviderKind)) return accepted;
         for(int attempt=0;attempt<2;attempt++){
             var remaining=previous.Keys.Where(s=>!accepted.ContainsKey(s) && FixedMessageBounds.Get(s)!=null).ToArray();
             if(remaining.Length==0)break;

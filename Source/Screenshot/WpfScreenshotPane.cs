@@ -114,7 +114,7 @@ internal sealed class WpfScreenshotPane : WC.Grid, IDisposable
         WpfThemeResources.SetButton(maximize, compact ? "" : model.Maximized ? "还原" : "最大化", model.Maximized ? "restore" : "expand");
         maximize.ToolTip = UiLanguage.Text(model.Maximized ? "还原" : "最大化");
         W.Automation.AutomationProperties.SetName(maximize, (string)maximize.ToolTip);
-        caption.Text = UiLanguage.Text(ScreenshotRebuildPane.ViewTitle(model.View)); dimensions.Text = model.IsImageView ? current is null ? "" : $"{current.Width} × {current.Height}" : $"{model.CurrentText.Length:N0}";
+        caption.Text = UiLanguage.Text(ScreenshotPaneLabels.ViewTitle(model.View)); dimensions.Text = model.IsImageView ? current is null ? "" : $"{current.Width} × {current.Height}" : $"{model.CurrentText.Length:N0}";
     }
     protected override W.Size MeasureOverride(W.Size availableSize)
     {
@@ -153,20 +153,4 @@ internal sealed class WpfScreenshotPane : WC.Grid, IDisposable
         finally { updating = false; }
     }
     public void Dispose() { model.NativeViewChanged -= Refresh; model.NativeStateApplied = null; model.NativeStateRequested = null; model.NativeImageCommand = null; image.Source = null; }
-}
-
-internal sealed partial class ScreenshotRebuildPane
-{
-    internal event Action? NativeViewChanged;
-    internal Func<ScreenshotPaneViewState>? NativeStateRequested;
-    internal Action<ScreenshotPaneViewState>? NativeStateApplied;
-    internal Action<string>? NativeImageCommand;
-    internal string NativeSelectedText = "";
-    internal string NativeEmptyText => IsImageView ? canvas.EmptyText : empty.Text;
-    internal void NativeStateChanged() => StateChanged?.Invoke(this, EventArgs.Empty);
-    internal void NativeActivate() => Activated?.Invoke(this, EventArgs.Empty);
-    internal void NativeMaximize() => MaximizeRequested?.Invoke(this, EventArgs.Empty);
-    internal void NativeCopy() => CopyRequested?.Invoke(this, EventArgs.Empty);
-    internal void NativeExport() => ExportRequested?.Invoke(this, EventArgs.Empty);
-    internal void NativeEdit() => EditRequested?.Invoke(this, EventArgs.Empty);
 }

@@ -29,7 +29,7 @@ internal sealed record GamePlaybackPlan(ApiSettings Settings,EditionPlayback? Ed
         {
             var result=new Dictionary<string,string>(pairs,StringComparer.Ordinal);
             scopes.Apply(scopes.Active,result,manual,display);
-            return result.Where(p=>policy.AllowsVisibleText(p.Key)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
+            return EmbeddedStartupCache.InCatalogOrder(game.ExePath,Settings,result.Where(p=>policy.AllowsVisibleText(p.Key)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal));
         }
         return new(Select(cache.Native),Select(cache.Display,true));
     }
@@ -68,7 +68,7 @@ public sealed partial class MainForm
         try
         {
             var previous=data!.Translation!;
-            await previous.StopAsync();
+            await previous.StopForReplacementAsync("switch-edition");
             previous.Dispose();
             data.Translation=null;
             MixedGameTranslation.Select(game.ExePath,choice);

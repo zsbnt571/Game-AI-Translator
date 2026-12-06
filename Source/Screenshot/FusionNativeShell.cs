@@ -18,8 +18,8 @@ public sealed partial class MainForm
         FormClosed+=(_,_)=>_folderContext.Dispose();
         InitializeNativeScreenshotWorkspace();InitializeNativeLibrary();
         DesktopStatus="就绪";_currentMainPage="内嵌翻译";
-        _trayIcon.Text="游戏翻译 · Fusion R1";
-        _gameStateTimer.Tick+=(_,_)=>{UpdateGameDiagnosticSnapshots();if(DesktopVisible&&!_workspaceResizing&&_currentMainPage=="内嵌翻译"){RefreshGameState();_=RefreshOtherGameSessionsAsync();_=RefreshLibraryWindowNamesAsync();_=RefreshGameDataStatusAsync();}};
+        _trayIcon.Text=BuildIdentity.ProductName;
+        _gameStateTimer.Tick+=(_,_)=>{_=PollTranslationReconnect();UpdateGameDiagnosticSnapshots();if(DesktopVisible&&!_workspaceResizing&&_currentMainPage=="内嵌翻译"){RefreshGameState();_=RefreshOtherGameSessionsAsync();_=RefreshLibraryWindowNamesAsync();_=RefreshGameDataStatusAsync();}};
         _gameStateTimer.Start();FormClosed+=(_,_)=>_gameStateTimer.Dispose();
     }
     private void RefreshNativeFusionChrome()

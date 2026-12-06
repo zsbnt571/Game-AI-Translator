@@ -68,6 +68,11 @@ internal sealed class WpfAiSettingsPage : C.StackPanel, IDisposable
         address.TextChanged+=(_,_)=>{if(!syncing){ResetCapability();RefreshVisibility();}};key.PasswordChanged+=(_,_)=>{if(!syncing)ResetCapability();};
         provider.TextChanged+=(_,_)=>{if(!syncing){ResetCapability();RefreshVisibility();}};harnessPath.TextChanged+=(_,_)=>{if(!syncing)ResetCapability();};
         thinking.ValueChanged+=(_,_)=>{if(syncing)return;options.ReasoningEffort=effortValues[Math.Clamp((int)thinking.Value,0,effortValues.Length-1)];RefreshThinking();};
+        if(!AiToolsAvailability.Enabled)
+        {
+            IsEnabled=false;syncing=true;foreach(var bind in labels)bind();
+            return;
+        }
         controller.Changed+=ControllerChanged;Refresh();RefreshChoices();Select(selectedId);
     }
     private sealed record Option(string Id,string Label){public override string ToString()=>Label;}
@@ -200,5 +205,5 @@ internal sealed class WpfAiSettingsPage : C.StackPanel, IDisposable
         try{controller.DeleteProfile(editingId);RefreshChoices();Select(null);Saved?.Invoke(null);}catch(Exception ex){status.Text=Error(ex);}
     }
     private static string Error(Exception ex){string code=ex is AiToolsException tool?tool.Code:"ai_connection_storage";return AiWorkspaceText146.Contains(code)?AiWorkspaceText146.Text(code):AiConnectionText.Text(code);}
-    public void Dispose(){if(disposed)return;disposed=true;controller.Changed-=ControllerChanged;loginLifetime?.Cancel();pageLifetime.Cancel();modelSearch.Dispose();pageLifetime.Dispose();if(ownsController)controller.Dispose();}
+    public void Dispose(){if(disposed)return;disposed=true;if(controller!=null)controller.Changed-=ControllerChanged;loginLifetime?.Cancel();pageLifetime.Cancel();modelSearch.Dispose();pageLifetime.Dispose();if(ownsController)controller.Dispose();}
 }

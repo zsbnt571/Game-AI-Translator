@@ -65,7 +65,12 @@ public static class ConfigurationManager
             var backupPath = path + ".bak";
             var json = FusionSecrets.Serialize(settings, path);
 
-            File.WriteAllText(temporaryPath, json);
+            using (var stream = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false), leaveOpen: true))
+                    writer.Write(json);
+                stream.Flush(flushToDisk: true);
+            }
             using (var validation = JsonDocument.Parse(File.ReadAllText(temporaryPath)))
             {
                 _ = validation.RootElement.ValueKind;
@@ -76,9 +81,14 @@ public static class ConfigurationManager
 
             if (File.Exists(path))
             {
-                if (File.Exists(backupPath)) File.Delete(backupPath);
                 AtomicDataRead.VerifyWritable(path);
-                File.Replace(temporaryPath, path, backupPath, true);
+                SaveStageHook?.Invoke("BeforeReplace");
+                // ReplaceFile can remove its backup destination before reporting a failure.
+                // Stage the previous generation separately until the primary is committed.
+                string previous = backupPath + "." + Guid.NewGuid().ToString("N") + ".pending";
+                SaveStageHook?.Invoke("Replacing");
+                File.Replace(temporaryPath, path, previous, true);
+                File.Move(previous, backupPath, overwrite: true);
             }
             else
             {

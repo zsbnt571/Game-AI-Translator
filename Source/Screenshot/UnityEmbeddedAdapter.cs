@@ -11,7 +11,7 @@ internal static partial class UnityEmbeddedAdapter
 {
     private const string LedgerName=".fusion-unity-embedded-install.json";
     internal sealed record InstalledFile(string Path,string Hash,bool Owned);
-    internal sealed record InstallLedger(int Version,string ExePath,string Backend,string Architecture,InstalledFile[] Files);
+    internal sealed record InstallLedger(int Version,string ExePath,string Backend,string Architecture,InstalledFile[] Files,bool Transferred=false);
     internal static UnityEmbeddedGame? Detect(string exe)
     {
         if(!File.Exists(exe)||!exe.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))return null;
@@ -43,10 +43,40 @@ internal static partial class UnityEmbeddedAdapter
             foreach(var item in ledger.Files){var file=new FileInfo(SafePath(game.Root,item.Path));stamp.Append('|').Append(item.Path).Append(':').Append(file.Exists?file.Length:-1).Append(':').Append(file.Exists?file.LastWriteTimeUtc.Ticks:0);}return stamp.ToString();}
         catch{return "invalid-install-record";}
     }
+    private static readonly Lazy<HashSet<string>> CurrentPluginHashes=new(()=>
+    {
+        var hashes=new HashSet<string>(StringComparer.Ordinal);
+        var assembly=typeof(UnityEmbeddedAdapter).Assembly;
+        foreach(string name in assembly.GetManifestResourceNames().Where(n=>n.StartsWith("Fusion.UnityEmbedded",StringComparison.Ordinal)&&n.EndsWith(".zip",StringComparison.Ordinal)))
+        {
+            using var bytes=assembly.GetManifestResourceStream(name)!;
+            using var zip=new ZipArchive(bytes,ZipArchiveMode.Read);
+            if(zip.GetEntry(FusionPluginPrefix+"FusionUnityEmbedded.dll") is not {} entry)continue;
+            using var file=entry.Open();
+            hashes.Add(Convert.ToHexString(SHA256.HashData(file)));
+        }
+        return hashes;
+    });
     internal static bool IsInstalled(string exe)
     {
         var game=Detect(exe);if(game is null)return false;
-        try{var ledger=ReadLedger(game);return ledger is not null&&ledger.Files.Length>0&&ledger.Files.All(f=>File.Exists(SafePath(game.Root,f.Path))&&Hash(SafePath(game.Root,f.Path))==f.Hash);}catch{return false;}
+        try{var ledger=ReadLedger(game);return ledger is not null&&!ledger.Transferred&&ledger.Files.Length>0&&ledger.Files.Where(f=>f.Path.Replace(Path.DirectorySeparatorChar,'/').Equals(FusionPluginPrefix+"FusionUnityEmbedded.dll",StringComparison.OrdinalIgnoreCase)).All(f=>CurrentPluginHashes.Value.Contains(f.Hash))&&ledger.Files.All(f=>File.Exists(SafePath(game.Root,f.Path))&&Hash(SafePath(game.Root,f.Path))==f.Hash);}catch{return false;}
+    }
+    private static InstallLedger? TransferredPlugin(UnityEmbeddedGame game)
+    {
+        const string relative=FusionPluginPrefix+"FusionUnityEmbedded.dll";
+        if(File.Exists(SafePath(game.Root,LedgerName)))return null;
+        string path=SafePath(game.Root,relative);
+        if(!File.Exists(path)||new FileInfo(path).Length>96*1024*1024)return null;
+        string hash=Hash(path);
+        if(!ArchivedTranslationComponents.UnityPlugins.Contains(hash)&&!CurrentPluginHashes.Value.Contains(hash))return null;
+        // Shared loader files have independent owners. Only the matched plugin is adopted.
+        return new(1,game.ExePath,game.Backend,game.Architecture,[new(relative,hash,true)],true);
+    }
+    internal static bool HasTransferred(string exe)
+    {
+        try{return Detect(exe) is {} game&&TransferredPlugin(game)!=null;}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException){return false;}
     }
     internal static void Install(string exe)
     {
@@ -54,6 +84,15 @@ internal static partial class UnityEmbeddedAdapter
         RecoverUpdate(game); CheckCompatibility(game);
         UnityLegacyMigration.Recover(game.ExePath,IsInstalled(game.ExePath));
         using var migration=UnityLegacyMigration.Begin(game.ExePath);
+        if(TransferredPlugin(game) is {} previous)
+        {
+            string source=SafePath(game.Root,previous.Files[0].Path);
+            string archive=SafePath(game.Root,".fusion-unity-backups/transferred-"+Guid.NewGuid().ToString("N")+"/FusionUnityEmbedded.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
+            File.Copy(source,archive);
+            if(Hash(archive)!=previous.Files[0].Hash)throw new IOException("组件备份失败，未安装。");
+            PortableDataStorage.WriteJson(SafePath(game.Root,LedgerName),previous);
+        }
         string pluginRoot=Path.Combine(game.Root,"BepInEx","plugins");
         if(Directory.Exists(pluginRoot)&&Directory.EnumerateFiles(pluginRoot,"*.dll",SearchOption.AllDirectories).Any(p=>Regex.IsMatch(Path.GetFileName(p),"AutoTranslator|MGITranslator|CloudMeadowTranslator|FusionUnityEmbedded",RegexOptions.IgnoreCase)&&
             !(HasRecord(exe)&&string.Equals(p,Path.Combine(pluginRoot,"FusionUnityEmbedded","FusionUnityEmbedded.dll"),StringComparison.OrdinalIgnoreCase))))
@@ -70,7 +109,7 @@ internal static partial class UnityEmbeddedAdapter
         foreach(var file in owned){string path=SafePath(game.Root,file.Path);if(File.Exists(path))File.Delete(path);}
         File.Delete(Path.Combine(game.Root,LedgerName));
     }
-    private static InstallLedger? ReadLedger(UnityEmbeddedGame game)
+    internal static InstallLedger? ReadLedger(UnityEmbeddedGame game)
     {
         string file=Path.Combine(game.Root,LedgerName);if(!File.Exists(file))return null;
         if(new FileInfo(file).Length>1024*1024)throw new IOException("安装记录超过限制。");

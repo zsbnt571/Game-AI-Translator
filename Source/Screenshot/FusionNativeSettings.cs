@@ -15,6 +15,7 @@ public sealed partial class MainForm
         CancelBindingCapture();
         _desktopDraft.DiscardAppearance();
         _desktopDraft.Load(_translationOptions);
+        TrimmedCaption.Enable(_translationOptions.ShowTruncatedTextOnHover);
         if (_fusion is not null)
             _nativeEmbeddedShortcut=GameShortcut.TryNormalize(_fusion.State.EmbeddedToggleKey,out var savedKey)?savedKey:"F8";
         _settingsDirty=false;
@@ -69,6 +70,8 @@ public sealed partial class MainForm
     {
         if (_applyingSettings || _loadingFusion || !_settingsLoadSucceeded) return;
         _settingsDirty = true; UpdateSettingsSaveState();
+        if (property == nameof(ApiSettings.ShowTruncatedTextOnHover))
+            TrimmedCaption.Enable(_desktopDraft.Get<bool>(property));
         if (property == nameof(ApiSettings.PreviewTextPanelVisible))
         {
             bool visible = _desktopDraft.Get<bool>(property); _translationOptions.PreviewTextPanelVisible = visible;

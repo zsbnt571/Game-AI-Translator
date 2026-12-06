@@ -66,28 +66,51 @@ if(args.Length==2&&args[0]=="--catalog")
     var timer=System.Diagnostics.Stopwatch.StartNew();var catalog=UnityEmbeddedCatalog.Read(args[1],CancellationToken.None);
     Console.WriteLine(JsonSerializer.Serialize(new{File=Path.GetFileName(args[1]),Texts=catalog.Texts.Length,Files=catalog.Files,Unreadable=catalog.Unreadable,Elapsed=timer.Elapsed.TotalSeconds,Examples=catalog.Texts.Take(8)}));return;
 }
+if(args.Length==2 && args[0]=="--offline-test-root")
+    AppDataPaths.Initialize(["--data-root="+args[1],"--disable-global-input"]);
 int checks=0;
 void Check(bool condition,string name){if(!condition)throw new Exception("FAILED: "+name);checks++;Console.WriteLine("PASS "+name);}
 await TransportTests.Run(Check);
 var runtime=new UnityBridgeRuntime(_=>{});
 object Call(string name,params object[] values)=>typeof(UnityBridgeRuntime).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(runtime,values);
-Dictionary<string,object> Request(string json)=>(Dictionary<string,object>)Call("Handle",(Dictionary<string,object>)BridgeJson.Parse(json));
+Dictionary<string,object> Request(string json)
+{
+    var response=(Dictionary<string,object>)Call("Handle",(Dictionary<string,object>)BridgeJson.Parse(json));
+    runtime.Tick();
+    runtime.LateTick();
+    Call("BeforeCanvasRender");
+    return response;
+}
 var text=new UnityEngine.UI.Text{text="Hello world"};
 Check((string)Call("Capture",text,"Hello world")=="Hello world","disabled passes through source");
 int epoch=Convert.ToInt32(Request("{\"op\":\"translationPrepare\"}")["epoch"]);
 Request("{\"op\":\"translationApply\",\"prime\":true,\"epoch\":"+epoch+",\"entries\":[{\"source\":\"Hello world\",\"text\":\"你好世界\"}]}");
 Request("{\"op\":\"translationEnable\"}");
-Check(text.text=="你好世界","enable restores existing label from cache");
+void PumpUntil(Func<bool> condition,string name)
+{
+    var timer=System.Diagnostics.Stopwatch.StartNew();
+    bool reached=condition();
+    while(!reached && timer.ElapsedMilliseconds<2500)
+    {
+        Thread.Sleep(12);
+        runtime.Tick();runtime.LateTick();Call("BeforeCanvasRender");
+        reached=condition();
+    }
+    Check(reached,name);
+}
+PumpUntil(()=>text.text=="你好世界","enable restores existing label from cache");
 var originalFont=text.font;
-Check((string)Call("Capture",new UnityEngine.UI.Text(),"Hello world")=="你好世界","cached string substituted before setter");
+var second=new UnityEngine.UI.Text{text="Hello world"};
+second.text=(string)Call("Capture",second,second.text);
+PumpUntil(()=>second.text=="你好世界","stable cached label is translated");
 Request("{\"op\":\"translationPrepare\"}");
 Check(text.text=="你好世界","prepare does not flash untranslated text");
 Request("{\"op\":\"translationDisable\"}");Check(text.text=="Hello world","disable restores original");
 bool rejected=false;try{Request("{\"op\":\"translationApply\",\"epoch\":"+epoch+",\"entries\":[]}");}catch(TargetInvocationException){rejected=true;}
 Check(rejected,"late translation cannot write after disable");
 Request("{\"op\":\"translationEnable\"}");text.text="Changed by game";Request("{\"op\":\"translationDisable\"}");Check(text.text=="Changed by game","disable preserves a newer game value");
-Request("{\"op\":\"translationEnable\"}");var missed=new UnityEngine.UI.Text();Call("Capture",missed,"New visible sentence");
-var poll=Request("{\"op\":\"translationPoll\"}");Check(((IEnumerable<string>)poll["texts"]).Contains("New visible sentence"),"untranslated visible text is queued for realtime fallback");
+Request("{\"op\":\"translationEnable\"}");var missed=new UnityEngine.UI.Text{text="New visible sentence"};Call("Capture",missed,missed.text);
+PumpUntil(()=>((IEnumerable<string>)Request("{\"op\":\"translationPoll\"}")["texts"]).Contains("New visible sentence"),"untranslated visible text is queued for realtime fallback");
 var strings=new List<string>();UnityEmbeddedCatalog.ReadTextResource("dialogues.json","{\"id\":\"npc_001\",\"text\":\"A pre-extracted sentence\",\"path\":\"images/a.png\"}",s=>{if(UnityEmbeddedCatalog.IsDisplayText(s))strings.Add(s);},CancellationToken.None);
 Check(strings.SequenceEqual(new[]{"A pre-extracted sentence"}),"structured resource skips identifier and file path");
 strings.Clear();UnityEmbeddedCatalog.ReadTextResource("strings.csv","id,English,Japanese\nmenu_play,Play game,ゲーム\nquote,\"First line\nSecond line\",test",strings.Add,CancellationToken.None);

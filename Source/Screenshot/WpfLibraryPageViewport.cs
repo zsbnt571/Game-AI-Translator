@@ -15,6 +15,7 @@ internal sealed class WpfLibraryPageViewport : WC.Panel, IDisposable
     internal void SetShelf(W.FrameworkElement view)=>shelf=NativeGameLibraryGrid.GridFromNativeView(view);
     private readonly WM.TranslateTransform headerOffset = new(), footerOffset = new();
     private bool disposed;
+    private int lastPhysicalOffset;
     internal double VerticalOffset => grid.ScrollOffset.Y * 96d / grid.DeviceDpi;
     internal double ExtentHeight => grid.PageExtentHeight * 96d / grid.DeviceDpi;
     internal double ViewportHeight => RenderSize.Height;
@@ -43,7 +44,10 @@ internal sealed class WpfLibraryPageViewport : WC.Panel, IDisposable
     private void UpdateOffsets()
     {
         if (disposed) return;
+        int physical=grid.ScrollOffset.Y;
         headerOffset.Y = -VerticalOffset;
+        shelf?.ParentScrolledWhileSelecting(physical-lastPhysicalOffset);
+        lastPhysicalOffset=physical;
         footerOffset.Y = HeaderHeight + grid.PageContentHeight * 96d / grid.DeviceDpi - VerticalOffset;
     }
     protected override W.Size MeasureOverride(W.Size availableSize)

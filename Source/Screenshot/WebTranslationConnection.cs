@@ -4,18 +4,34 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 namespace ScreenshotTranslationUiTester;
-internal sealed class WebTranslationConnection : IEmbeddedTranslationConnection
+internal sealed class WebTranslationConnection : IResumableTranslationMailbox
 {
+    public TranslationMailbox Mailbox { get; }
+    public void Remember(GameInfo game)
+    {
+        if(Connected&&peer!=null)Mailbox.Arm(game,peer,folder,secret,id);
+    }
+
     private readonly string exe,folder,secret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly CancellationTokenSource lifetime=new();private readonly SemaphoreSlim gate=new(1,1);
     private Process? peer;private bool ready,disposed;private int id;
-    internal WebTranslationConnection(string exe){this.exe=Path.GetFullPath(exe);folder=Path.Combine(WebGameAdapter.Storage(exe),"sessions",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);}
+    internal WebTranslationConnection(string exe):this(exe,null){}
+    internal WebTranslationConnection(string exe,TranslationMailbox? resume){
+        Mailbox=resume??new TranslationMailbox();
+        if(resume!=null)
+        {
+            secret=resume.ResumeRecord.Secret;
+            id=resume.FirstId;
+        }
+        this.exe=Path.GetFullPath(exe);folder=resume?.ResumeRecord.Directory??Path.Combine(WebGameAdapter.Storage(exe),"sessions",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);}
     public bool Connected=>ready&&!disposed&&peer is not null&&!peer.HasExited;
     public void PrimeStartup(IReadOnlyDictionary<string,string> entries)
     {
+        var overflow=new List<string>();
         var accepted=new Dictionary<string,string>(StringComparer.Ordinal);long size=1024;
-        foreach(var e in entries){if(e.Key.Length is <1 or >6000||e.Value.Length is <1 or >12000)continue;long bytes=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(e))+64;if(size+bytes>30*1024*1024||accepted.Count>=150000)break;accepted.Add(e.Key,e.Value);size+=bytes;}
+        foreach(var e in entries){if(e.Key.Length is <1 or >6000||e.Value.Length is <1 or >12000)continue;long bytes=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(e))+64;if(size+bytes>30*1024*1024||accepted.Count>=100000){overflow.Add(e.Key);continue;}accepted.Add(e.Key,e.Value);size+=bytes;}
         PortableDataStorage.WriteJson(Path.Combine(folder,"startup.json"),new{secret,entries=accepted});
+        EmbeddedStartupTail.For(this).Set(accepted.Count,overflow);
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true)
     {
@@ -39,9 +55,9 @@ internal sealed class WebTranslationConnection : IEmbeddedTranslationConnection
             await TranslationFrameCommands.PublishRestoreIntentAsync(folder,secret,cancellation);
 
         using var ct=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,cancellation);if(!TranslationFrameCommands.WaitForFrame(request))ct.CancelAfter(15000);await gate.WaitAsync(ct.Token);
-        try{if(!Connected)throw new IOException("网页翻译连接已断开。");int current=++id;request["id"]=current;request["secret"]=secret;string raw=request.ToJsonString();if(Encoding.UTF8.GetByteCount(raw)>262144)throw new IOException("翻译请求超过限制。");await GodotFileTransport.PublishAsync(Path.Combine(folder,"request.json"),raw,ct.Token);string response=Path.Combine(folder,"response-"+current+".json");
+        try{if(!Connected)throw new IOException("网页翻译连接已断开。");int current=Mailbox.Advance(ref id);request["id"]=current;request["secret"]=secret;string raw=request.ToJsonString();if(Encoding.UTF8.GetByteCount(raw)>262144)throw new IOException("翻译请求超过限制。");await GodotFileTransport.PublishAsync(Path.Combine(folder,"request.json"),raw,ct.Token);string response=Path.Combine(folder,"response-"+current+".json");
             while(true){ct.Token.ThrowIfCancellationRequested();if(!Connected)throw new IOException("游戏已经退出。");if(await GodotFileTransport.ReadJsonAsync(response,ct.Token) is {} r){if(r.GetProperty("id").GetInt32()!=current||r.GetProperty("secret").GetString()!=secret)throw new IOException("游戏连接响应校验失败。");try{File.Delete(response);}catch(IOException){}if(!r.GetProperty("ok").GetBoolean()){string message=r.TryGetProperty("error",out var error)&&error.ValueKind==JsonValueKind.String?error.GetString()??"":"";throw new IOException(message.Length is >0 and <=256?message:"游戏未接受请求。");}return r.GetProperty("result").Clone();}await Task.Delay(20,ct.Token);}
         }finally{gate.Release();}
     }
-    public void Dispose(){if(disposed)return;disposed=true;try{File.WriteAllText(Path.Combine(folder,"stop"),secret);File.Delete(Path.Combine(folder,"startup.json"));}catch(IOException){}catch(UnauthorizedAccessException){}lifetime.Cancel();peer?.Dispose();}
+    public void Dispose(){if(disposed)return;disposed=true;if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(folder,"stop"),secret);File.Delete(Path.Combine(folder,"startup.json"));}catch(IOException){}catch(UnauthorizedAccessException){}Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();}
 }

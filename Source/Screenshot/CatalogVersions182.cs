@@ -10,7 +10,7 @@ internal static class CatalogVersions182
     internal sealed record Header(string Id,DateTime At,string Reason,bool Complete,int Sources,string Digest);
     internal sealed record Difference(string State,string File,string Location,string Before,string After);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,object> gates=new(StringComparer.OrdinalIgnoreCase);
-    internal static string Root(GameInfo game,ApiSettings settings)=>Path.Combine(TranslationRoute.DataRoot(game.ExePath),"catalog-versions-182",CatalogPersistence182.Hash(RpgTranslationCache.Id(settings,RpgTranslationCache.Endpoint(settings.ApiUrl))));
+    internal static string Root(GameInfo game,ApiSettings settings)=>Path.Combine(TranslationCacheReset.TextRoot(game.ExePath),"catalog-versions-182",CatalogPersistence182.Hash(RpgTranslationCache.Id(settings,RpgTranslationCache.Endpoint(settings.ApiUrl))));
     internal static Header[] Headers(GameInfo game,ApiSettings settings)
     {
         string root=Root(game,settings);lock(gates.GetOrAdd(root,_=>new()))
@@ -26,7 +26,7 @@ internal static class CatalogVersions182
         return CatalogPersistence182.Read<Revision>(Path.Combine(Root(game,settings),id+".version.json"))??throw new IOException("版本记录不存在，请刷新。");
     }
     internal static Revision[] List(GameInfo game,ApiSettings settings)=>Headers(game,settings).Select(h=>Read(game,settings,h.Id)).ToArray();
-    internal static readonly string[] ContextSuffixes=[".dialogue-roles-v2.json",".characters-v1.json"];
+    internal static readonly string[] ContextSuffixes=[".dialogue-roles-v2.json",".characters-v1.json",".choice-context-v1.json"];
     internal static string PreparedStamp(string exe,ApiSettings settings)
     {
         string path=CatalogTranslationPreparation.PathFor(exe,settings);

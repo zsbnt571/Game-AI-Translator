@@ -46,13 +46,15 @@ internal static class YukarGameAdapter
     private static string Payload=>Path.Combine(AppContext.BaseDirectory,"adapters","yukar");
     private static readonly string[] Files=["FusionYukarBridge.exe","FusionYukarBridge.exe.config","0Harmony.dll","Mono.Cecil.dll","MonoMod.RuntimeDetour.dll","MonoMod.Utils.dll"];
     internal static string Fingerprint()=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("|",Files.Select(n=>OwnedGameFiles.Digest(Path.Combine(Payload,n)))))));
+    internal static bool HasTransferred(string exe)=>OwnedGameFiles.HasPrior(exe,Record(exe));
     internal static bool HasRecord(string exe)=>File.Exists(Record(exe));
     internal static bool IsInstalled(string exe){try{return OwnedGameFiles.Installed(exe,Record(exe),Fingerprint());}catch(IOException){return false;}}
     internal static string InspectionStamp(string exe)=>string.Join("|",new[]{Record(exe),Runner(exe)}.Select(p=>{var f=new FileInfo(p);return f.Exists?f.Length+":"+f.LastWriteTimeUtc.Ticks:"missing";}));
     private static void Stopped(string exe){if(FusionAdapterInstaller.ProcessState(new(exe,"","Bakin","","",SupportLevel.Candidate,null))!=FusionGameProcessState.Stopped)throw new IOException("请先退出游戏，再准备或恢复组件。");}
     internal static void Install(string exe)
     {
-        Stopped(exe);if(HasRecord(exe)){if(IsInstalled(exe))return;Restore(exe);}
+        Stopped(exe);Stopped(exe);OwnedGameFiles.RecoverPrior(exe,Record(exe));
+        if(HasRecord(exe)){if(IsInstalled(exe))return;Restore(exe);}
         var layout=Detect(exe)??throw new EmbeddedCompatibilityException("Bakin 运行环境接口尚未接入。");
         string root=Path.GetDirectoryName(exe)!,prefix=Path.GetRelativePath(root,layout.Directory).Replace('\\','/');prefix=prefix=="."?"":prefix+"/";
         Directory.CreateDirectory(GameMakerGameAdapter.InGame(exe,prefix+".fusion-yukar"));

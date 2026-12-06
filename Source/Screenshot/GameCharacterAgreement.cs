@@ -12,32 +12,32 @@ internal sealed record GameCharacterAgreement(string CharacterId,string Scope,st
         &&!CharacterId.Any(char.IsControl)&&!Scope.Any(char.IsControl)
         &&Gender is "male" or "female" or "unknown"&&Enum.IsDefined(Selection)
         &&Revision is {Length:64}&&Revision.All(Uri.IsHexDigit);
+    internal static bool Use(CharacterGenderSelection selection,string gender,ApiSettings settings)=>
+        gender is "male" or "female" && (selection is CharacterGenderSelection.Male or CharacterGenderSelection.Female
+            ||selection==CharacterGenderSelection.Auto&&GameDialogueRoles.Applies(settings));
     internal static GameDialogueContext? Resolve(GameCharacterProfiles profiles,ApiSettings settings,string source,GameDialogueContext? legacy,bool allowCatalog=false)
     {
-        if(!GameDialogueRoles.Applies(settings)||!profiles.TryResolve(source,out var role,allowCatalog)
-            ||role.Selection is not (CharacterGenderSelection.Male or CharacterGenderSelection.Female))return legacy;
-        // Keep 129's proved automatic context and identity byte-for-byte. The
-        // profile panel observes it, but does not need to re-key that result.
-        if(role.Selection==CharacterGenderSelection.Auto&&(legacy?.Roles is not null||AutomaticGenderAgreement.BlocksInheritedEvidence(source)))return legacy;
+        if(!profiles.TryResolve(source,out var role,allowCatalog))return legacy;
+        if(!Use(role.Selection,role.EffectiveGender,settings))
+            return legacy?.HasAgreement==true?GameDialogueContext.Create(legacy.Previous):legacy;
         var character=new GameCharacterAgreement(role.CharacterId,role.Scope,role.EffectiveGender,role.Selection,role.Identity);
         return character.Valid?GameDialogueContext.Create(legacy?.Previous??[],character:character):legacy;
     }
     internal static IReadOnlyDictionary<string,GameDialogueContext> Combine(GameCharacterProfiles profiles,ApiSettings settings,
         IEnumerable<string> sources,IReadOnlyDictionary<string,GameDialogueContext> legacy,IReadOnlySet<string>? blocked=null,bool allowCatalog=false)
     {
-        if(!GameDialogueRoles.Applies(settings))return legacy;
+        if(!GameDialogueRoles.Applies(settings)&&!profiles.HasManualGender)return legacy;
         var result=new Dictionary<string,GameDialogueContext>(legacy,StringComparer.Ordinal);
         foreach(string source in sources.Distinct(StringComparer.Ordinal))
         {
             if(blocked?.Contains(source)==true&&(!profiles.TryResolve(source,out var choice,allowCatalog)||choice.Selection==CharacterGenderSelection.Auto))continue;
-            if(Resolve(profiles,settings,source,legacy.GetValueOrDefault(source),allowCatalog) is {} context)result[source]=context;
+            if(Resolve(profiles,settings,source,legacy.GetValueOrDefault(source),allowCatalog) is {} context)result[source]=context;else result.Remove(source);
         }
         return result;
     }
     internal static ApiSettings Attach(ApiSettings settings,IReadOnlyDictionary<string,GameDialogueContext> contexts,IReadOnlyDictionary<string,string> sources)
     {
-        if(!GameDialogueRoles.Applies(settings))return settings;
-        var items=sources.Where(p=>contexts.TryGetValue(p.Value,out var context)&&context.Character?.Valid==true)
+        var items=sources.Where(p=>contexts.TryGetValue(p.Value,out var context)&&context.Character is {Valid:true} c&&Use(c.Selection,c.Gender,settings))
             .ToDictionary(p=>sources.Count==1?"source":p.Key,p=>new
             {
                 characterId=contexts[p.Value].Character!.CharacterId,
@@ -98,7 +98,7 @@ internal sealed class GameCharacterTranslationCache
     internal bool TryGet(string source,GameDialogueContext context,ApiSettings settings,IReadOnlyDictionary<string,string> terms,out string text,EmbeddedTextSyntax syntax,bool fallback=true)
     {
         text="";
-        if(context.Character is not {} character||!GameDialogueRoles.Applies(settings))return false;
+        if(context.Character is not {} character||!GameCharacterAgreement.Use(character.Selection,character.Gender,settings))return false;
         bool Read(Entry e)=>e.Terms==context.TermsStamp(terms,source)&&AutomaticTranslationQuality.Displayable(source,e.Text,settings,terms,syntax);
         if(entries.TryGetValue(Key(source,context),out var exact)&&Read(exact)){text=exact.Text;return true;}
         if(context.Roles is null&&equivalent.TryGetValue(EquivalentKey(source,context),out var sameChoice)&&Read(sameChoice)){text=sameChoice.Text;return true;}
@@ -110,7 +110,7 @@ internal sealed class GameCharacterTranslationCache
     internal bool TryRetained(string source,GameCharacterProfiles profiles,ApiSettings settings,IReadOnlyDictionary<string,string> terms,out string text,EmbeddedTextSyntax syntax,bool allowCatalog=false)
     {
         text="";
-        if(!GameDialogueRoles.Applies(settings)||!profiles.TryResolve(source,out var role,allowCatalog)
+        if(!profiles.TryResolve(source,out var role,allowCatalog)||role.Selection==CharacterGenderSelection.Unspecified
             ||!retained.TryGetValue(RetainedKey(source,role.CharacterId,role.Scope),out var e))return false;
         var context=GameDialogueContext.Create(e.Previous,character:e.Character);
         if(context is null||e.Terms!=context.TermsStamp(terms,source)||!AutomaticTranslationQuality.Displayable(source,e.Text,settings,terms,syntax))return false;
@@ -119,7 +119,7 @@ internal sealed class GameCharacterTranslationCache
     internal bool TryRetained(string source,GameCharacterBinding binding,ApiSettings settings,IReadOnlyDictionary<string,string> terms,out string text,EmbeddedTextSyntax syntax)
     {
         text="";
-        if(!GameDialogueRoles.Applies(settings)||!binding.Valid()
+        if(!binding.Valid()
             ||!retained.TryGetValue(RetainedKey(source,binding.CharacterId,binding.Scope),out var e))return false;
         var context=GameDialogueContext.Create(e.Previous,character:e.Character);
         if(context is null||e.Terms!=context.TermsStamp(terms,source)||!AutomaticTranslationQuality.Displayable(source,e.Text,settings,terms,syntax))return false;

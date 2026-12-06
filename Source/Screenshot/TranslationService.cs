@@ -11,6 +11,10 @@ namespace ScreenshotTranslationUiTester;
 
 public sealed class TranslationService
 {
+    private readonly FreeTranslationService freeTranslations;
+    public TranslationService() : this(new FreeTranslationService()) { }
+    internal TranslationService(FreeTranslationService freeTranslations) => this.freeTranslations = freeTranslations;
+
     // Optional bounded validation observer; production requests have no observer.
     internal static Action? RequestStartingForDiagnostics { get; set; }
     internal static Action<bool>? AuthorizationHeaderForDiagnostics { get; set; }
@@ -44,6 +48,7 @@ public sealed class TranslationService
         IReadOnlyList<TranslationItem> items, ApiSettings settings,
         IProgress<TranslationProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        SafeDiagnosticOutput.RegisterCredential(settings.ApiKey);
         using var enhancementLifetime=CharacterGenderEnhancementPolicy.Link(settings,cancellationToken);
         cancellationToken=enhancementLifetime.Token;
         cancellationToken.ThrowIfCancellationRequested();
@@ -52,11 +57,21 @@ public sealed class TranslationService
         var kept=items.Where(i=>!TranslationLanguagePolicy.NeedsProvider(i.Text,settings)).ToDictionary(i=>i.Id,i=>i.Text,StringComparer.Ordinal);
         var eligible=items.Where(i=>!kept.ContainsKey(i.Id)).Select(i=>i with {RequiredLiteralSpans=TranslationLanguageSpans.Required(i.Text,settings)}).ToArray();
         var result=eligible.Length==0?new TranslationBatchResult(new(StringComparer.Ordinal),0,0,[],false):
-            await TranslationQuota.Run(() => TranslationModelFallback.Run(settings,p=>TranslateEligibleBatchAsync(eligible,p,progress,cancellationToken)), cancellationToken);
+            await TranslationQuota.Run(() => FreeTranslationProfiles.IsFree(settings.TranslationProviderKind)
+                ? TranslateFreeBatchAsync(eligible, settings, progress, cancellationToken)
+                : TranslationModelFallback.Run(settings,p=>TranslateEligibleBatchAsync(eligible,p,progress,cancellationToken)), cancellationToken);
         if(kept.Count==0)return result;
         var translations=new Dictionary<string,string>(result.Translations,StringComparer.Ordinal);
         foreach(var pair in kept)translations[pair.Key]=pair.Value;
         return result with {Translations=translations,FullTranslation=string.Join("\n\n",items.Where(i=>translations.ContainsKey(i.Id)).Select(i=>translations[i.Id]))};
+    }
+
+    private async Task<TranslationBatchResult> TranslateFreeBatchAsync(IReadOnlyList<TranslationItem> items,
+        ApiSettings settings, IProgress<TranslationProgress>? progress, CancellationToken token)
+    {
+        progress?.Report(new(TranslationStage.OrganizingParagraphs, 0, 0, "正在整理段落"));
+        var result = await freeTranslations.Rows(items.Select(item => KeyValuePair.Create(item.Id, item.Text)), settings, token);
+        return CoreTranslationContentValidator.Revalidate(items, result, "machine-translation", settings.TargetLanguage);
     }
 
     private async Task<TranslationBatchResult> TranslateEligibleBatchAsync(
@@ -144,7 +159,12 @@ public sealed class TranslationService
     }
 
     public Task<PlainTranslationResult> TranslatePlainAsync(string text, ApiSettings settings, CancellationToken cancellationToken = default)
-        => TranslationQuota.Run(() => TranslationModelFallback.Run(settings,p=>TranslatePlainOnceAsync(text,p,cancellationToken)), cancellationToken);
+    {
+        SafeDiagnosticOutput.RegisterCredential(settings.ApiKey);
+        return TranslationQuota.Run(() => FreeTranslationProfiles.IsFree(settings.TranslationProviderKind)
+            ? freeTranslations.Plain(text, settings, cancellationToken)
+            : TranslationModelFallback.Run(settings,p=>TranslatePlainOnceAsync(text,p,cancellationToken)), cancellationToken);
+    }
 
     private async Task<PlainTranslationResult> TranslatePlainOnceAsync(
         string text, ApiSettings settings, CancellationToken cancellationToken)
@@ -163,8 +183,21 @@ public sealed class TranslationService
         var stats = new RequestStats();
         try
         {
-            using var request = BuildPlainRequest(text, settings);
-            var raw = await SendAsync(request, 1, text.Length, settings, null, stats, timeout.Token, "plain-test");
+            RawResponse raw;
+            bool stream=settings.StreamBatches && settings.RequestKind==TranslationRequestKind.GameJson &&
+                settings.OnStreamRow!=null && !ApiBatchStream.Disabled(settings);
+            try
+            {
+                using var request=BuildPlainRequest(text,settings,stream);
+                raw=await SendAsync(request,1,text.Length,settings,null,stats,timeout.Token,stream?"batch-stream":"plain-test");
+            }
+            catch(ApiBatchStream.Unsupported) when(stream)
+            {
+                ApiBatchStream.Remember(settings);
+                settings.OnStreamFallback?.Invoke();
+                using var fallback=BuildPlainRequest(text,settings);
+                raw=await SendAsync(fallback,1,text.Length,settings,null,stats,timeout.Token,"plain-test");
+            }
             CharacterGenderEnhancementPolicy.ThrowIfRevoked(settings);
             cancellationToken.ThrowIfCancellationRequested();
             string? translated;
@@ -182,6 +215,7 @@ public sealed class TranslationService
                 throw new InvalidDataException("服务已响应，但响应格式不是兼容 OpenAI 的聊天补全结果。请核对接口地址、模型及服务协议。", ex);
             }
             if (string.IsNullOrWhiteSpace(translated)) throw new ProviderEmptyTranslationException("API返回了空译文。");
+            translated = TranslationOutputText.WithoutIntroducedFormat(text,translated);
             if(plain && TranslationAttemptStatus.Refusal(translated))throw new ProviderRefusalException("模型拒绝");
             if(plain&&(!TranslationLanguageSpans.Preserved(text,translated,settings)||!TranslationLanguagePolicy.MenuNamesPreserved(text,translated)||
                 TranslationLanguageSpans.UnchangedEligibleText(text,translated,settings)||
@@ -213,7 +247,7 @@ public sealed class TranslationService
         var watch = Stopwatch.StartNew();
         var requestBytes = request.Content?.Headers.ContentLength ?? 0;
         WriteLog($"request start={DateTimeOffset.Now:O} number={number} url={request.RequestUri} model={settings.Model} " +
-                 $"paragraphs={paragraphCount} source_chars={characterCount} request_bytes={requestBytes} stream=false custom_parameters={!string.IsNullOrWhiteSpace(settings.AdvancedApiParameters)} mode={mode}");
+                 $"paragraphs={paragraphCount} source_chars={characterCount} request_bytes={requestBytes} stream={mode=="batch-stream"} custom_parameters={!string.IsNullOrWhiteSpace(settings.AdvancedApiParameters)} mode={mode}");
         try
         {
             progress?.Report(new(TranslationStage.SendingRequest, number, stats.WaitMs,
@@ -225,6 +259,7 @@ public sealed class TranslationService
                 TranslationBoundaryDiagnostics.Record("RequestBody",number.ToString(),null,
                     request.Content is null?"":await request.Content.ReadAsStringAsync(cancellationToken));
             }
+            FreeServiceTraffic.Sent();
             using var response = await SendHeadersAsync(request, cancellationToken);
             stats.HttpStatusCodes.Add((int)response.StatusCode);
             if(!response.IsSuccessStatusCode)stats.HttpFailureCount++;
@@ -236,7 +271,20 @@ public sealed class TranslationService
                      $"http_version={response.Version} content_type={Safe(contentType)} content_length={contentLength} transfer_encoding={Safe(transfer)}");
             progress?.Report(new(TranslationStage.ResponseReceived, number, stats.WaitMs,
                 $"已收到HTTP响应：{(int)response.StatusCode}", (int)response.StatusCode));
-            if (contentType.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase))
+            bool sse=contentType.StartsWith("text/event-stream",StringComparison.OrdinalIgnoreCase);
+            if(mode=="batch-stream" && response.IsSuccessStatusCode)
+            {
+                if(!sse)
+                {
+                    var ordinary=await ReadBodyAsync(response.Content,number,progress,stats,cancellationToken,Math.Clamp(settings.FirstByteTimeoutSeconds,10,90));
+                    InspectResponseMetadata(Encoding.UTF8.GetString(ordinary),number,watch.ElapsedMilliseconds,settings);
+                    throw new ApiBatchStream.Unsupported();
+                }
+                string envelope=await ApiBatchStream.Read(response.Content,settings,cancellationToken);
+                InspectResponseMetadata(envelope,number,watch.ElapsedMilliseconds,settings);
+                return new RawResponse(envelope,(int)response.StatusCode);
+            }
+            if (sse)
                 throw new InvalidOperationException("服务器在stream=false时仍返回text/event-stream，已停止读取。 ");
 
             progress?.Report(new(TranslationStage.ReadingResponse, number, stats.WaitMs, "正在读取响应：0字节"));
@@ -249,6 +297,9 @@ public sealed class TranslationService
             WriteLog($"response body time={DateTimeOffset.Now:O} number={number} elapsed_ms={watch.ElapsedMilliseconds} bytes={bytes.Length} chars={body.Length}");
             if (!response.IsSuccessStatusCode) TranslationQuota.CheckResponse((int)response.StatusCode, body);
             if(TranslationModelFallback.LanguageUnsupported((int)response.StatusCode,body))throw new TranslationModelFallback.UnsupportedLanguage();
+            if(mode=="batch-stream" && (int)response.StatusCode is 400 or 404 or 405 or 415 or 422 or 501 &&
+                (body.Contains("stream",StringComparison.OrdinalIgnoreCase) || (int)response.StatusCode is 405 or 415 or 501))
+                throw new ApiBatchStream.Unsupported();
             var metadata=InspectResponseMetadata(body, number, watch.ElapsedMilliseconds,settings);
             stats.PromptTokens+=metadata.PromptTokens;
             stats.CompletionTokens+=metadata.CompletionTokens;
@@ -493,7 +544,7 @@ public sealed class TranslationService
         return new(result, full, matches.Count > 0);
     }
 
-    private static HttpRequestMessage BuildPlainRequest(string text, ApiSettings settings)
+    private static HttpRequestMessage BuildPlainRequest(string text, ApiSettings settings,bool stream=false)
     {
         // Embedded game requests already attach evidence from their unprotected
         // originals in RpgTranslationBatch, preserving their per-item IDs.
@@ -502,10 +553,10 @@ public sealed class TranslationService
         return BuildRequest(settings, [
             new { role = "system", content = TranslationPromptBuilder.BuildPlainSystemPrompt(settings)+TranslationLibrary.RequestGuidance(settings,[text])+TranslationLanguageSpans.RequestGuidance(text,settings) },
             new { role = "user", content = text }
-        ]);
+        ],stream);
     }
 
-    private static HttpRequestMessage BuildRequest(ApiSettings settings, object[] messages)
+    private static HttpRequestMessage BuildRequest(ApiSettings settings, object[] messages,bool stream=false)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, NormalizeUrl(settings.ApiUrl));
         if(ApiConnectionPolicy.HasKey(settings)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
@@ -517,6 +568,12 @@ public sealed class TranslationService
             ["stream"] = false
         };
         ChatRequestParameters.Apply(body,settings);
+        if(stream)
+        {
+            body["stream"]=true;
+            if(body["stream_options"] is not JsonObject)body["stream_options"]=new JsonObject();
+            body["stream_options"]!["include_usage"]=true;
+        }
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
         return request;
     }
@@ -563,6 +620,7 @@ public sealed class TranslationService
                 if(usage.TryGetProperty("completion_tokens",out var completion)&&completion.TryGetInt32(out var parsedCompletion))completionTokens=parsedCompletion;
                 if(usage.TryGetProperty("total_tokens",out var total)&&total.TryGetInt32(out var parsedTotal))totalTokens=parsedTotal;
             }
+            else TranslationCostEstimate.Receipt.Value?.Invoke(null);
             WriteLog($"response fields number={requestNumber} first_effective_content_ms={elapsedMs} " +
                      $"content_chars={content.Length} content_bytes={Encoding.UTF8.GetByteCount(content)} " +
                      $"reasoning_chars={reasoning.Length} reasoning_bytes={Encoding.UTF8.GetByteCount(reasoning)} " +
@@ -896,8 +954,28 @@ public sealed class TranslationService
         return value.Trim();
     }
 
+    internal async Task<PlainTranslationResult> TestConnectionAsync(ApiSettings settings, CancellationToken token)
+    {
+        SafeDiagnosticOutput.RegisterCredential(settings.ApiKey);
+        if (!FreeTranslationProfiles.IsFree(settings.TranslationProviderKind))
+            return await TranslatePlainAsync("Hello, welcome to the village.", settings, token);
+        var probe = ApiSettingsSnapshot.Copy(settings);
+        bool englishTarget = TranslationLanguagePolicy.Canonical(probe.TargetLanguage) == "en";
+        probe.SourceLanguage = englishTarget ? SourceLanguageMode.Japanese : SourceLanguageMode.English;
+        probe.RequestKind = TranslationRequestKind.GameText;
+        string sample = englishTarget ? "ようこそ。" : "Hello, welcome to the village.";
+        var result = await TranslatePlainAsync(sample, probe, token);
+        if (result.RequestCount == 0 || string.IsNullOrWhiteSpace(result.Text) || result.Text.Trim().Equals(sample, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException(UiLanguage.Text("译文未通过原文校验。"));
+        return result;
+    }
+
     public async Task TestAsync(ApiSettings settings)
-    {var probe=ApiSettingsSnapshot.Copy(settings);probe.RequestKind=TranslationRequestKind.GameText;_ = await TranslatePlainAsync("Hello",probe);}
+    {
+        SafeDiagnosticOutput.RegisterCredential(settings.ApiKey);
+        if (FreeTranslationProfiles.IsFree(settings.TranslationProviderKind)) { await TestConnectionAsync(settings, default); return; }
+        var probe=ApiSettingsSnapshot.Copy(settings);probe.RequestKind=TranslationRequestKind.GameText;_ = await TranslatePlainAsync("Hello",probe);
+    }
 
     private static void ValidateSettings(ApiSettings settings)
     {

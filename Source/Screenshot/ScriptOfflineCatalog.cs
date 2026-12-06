@@ -36,7 +36,7 @@ internal sealed class ScriptOfflineCatalog
         if (issues.Count < 128) issues.Add(new(CatalogIssueKind.Incomplete, path, detail));
     }
 
-    internal void Add(string text, string file, string location, string digest, string kind, string locale = "")
+    internal void Add(string text, string file, string location, string digest, string kind, string locale = "",string[]? choicePrevious=null,string? choiceLocation=null)
     {
         if (string.IsNullOrWhiteSpace(text) || text.Length > 6000 || text.Contains('\0') || GameResourcePath.IsProgram(text)) return;
         if (rows.Count >= MaximumOrigins)
@@ -45,7 +45,7 @@ internal sealed class ScriptOfflineCatalog
             capped = true;
             return;
         }
-        rows.Add(new(text, file, location, digest, kind, "UTF-8", Language: locale));
+        rows.Add(new(text, file, location, digest, kind, "UTF-8", Language: locale){ChoicePrevious=choicePrevious,ChoiceLocation=choiceLocation});
     }
 
     internal RpgTextCatalogResult Finish(ApiSettings settings, bool originalFallback)
@@ -175,7 +175,7 @@ internal static class RenpyOfflineCatalog
                 token.ThrowIfCancellationRequested();
                 string kind = r[2].GetString()!;
                 catalog.Add(r[3].GetString()!, r[0].GetString()!, $"line:{r[1].GetInt32()}/{kind}/{r[6].GetString()}",
-                    r[5].GetString()!, "renpy-" + kind, ScriptOfflineCatalog.Locale(r[4].GetString()!));
+                    r[5].GetString()!, "renpy-" + kind, ScriptOfflineCatalog.Locale(r[4].GetString()!),r.GetArrayLength()==9?r[7].Deserialize<string[]>():null,r.GetArrayLength()==9?r[8].GetString():null);
             }
             foreach (var issue in parsed.RootElement.GetProperty("issues").EnumerateArray())
                 catalog.Issue(issue[0].GetString()!, issue[1].GetString()!);

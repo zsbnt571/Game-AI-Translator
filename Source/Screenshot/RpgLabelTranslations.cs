@@ -51,8 +51,9 @@ internal sealed class RpgLabelTranslations:IDisposable
         if(!followGameTarget){settings.GlossaryPackIds=[];settings.LibraryPacks=[];}
         return settings;
     }
+    private static string LabelRoot(string exe)=>TranslationCacheReset.Read(exe)?.TextGeneration is null?TranslationGameLocation.Storage(exe):TranslationCacheReset.TextRoot(exe);
     internal static string CachePath(string exe,ApiSettings source,ApplicationLanguage language,bool followGameTarget=false)
-    {var settings=NameSettings(source,language,followGameTarget);return Path.Combine(TranslationGameLocation.Storage(exe),"labels",RpgTranslationCache.Id(settings,RpgTranslationCache.Endpoint(settings.ApiUrl))+".json");}
+    {var settings=NameSettings(source,language,followGameTarget);return Path.Combine(LabelRoot(exe),"labels",RpgTranslationCache.Id(settings,RpgTranslationCache.Endpoint(settings.ApiUrl))+".json");}
     internal event Action? Changed;
     internal string Status {get;private set;}="";
     internal bool HasPendingDisplayChecks=>System.Threading.Volatile.Read(ref displayWorkerRunning)!=0||!displayChecks.IsEmpty||!displayRequests.IsEmpty;
@@ -292,7 +293,7 @@ internal sealed class RpgLabelTranslations:IDisposable
                 if(Language==ApplicationLanguage.SimplifiedChinese&&!followGameTarget)
                 {
                     var legacy=ApiSettingsSnapshot.Copy(source);legacy.TargetLanguage="zh-CN";
-                    var oldPath=Path.Combine(TranslationGameLocation.Storage(exe),"labels",RpgTranslationCache.Id(legacy,RpgTranslationCache.Endpoint(legacy.ApiUrl))+".json");
+                    var oldPath=Path.Combine(LabelRoot(exe),"labels",RpgTranslationCache.Id(legacy,RpgTranslationCache.Endpoint(legacy.ApiUrl))+".json");
                     var oldNames=RpgTranslationCache.Read(oldPath)??RpgTranslationCache.Read(oldPath+".previous");
                     if(oldNames is not null)foreach(var p in oldNames)RememberName(p.Key,p.Value);
                 }

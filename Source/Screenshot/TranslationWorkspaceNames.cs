@@ -85,9 +85,30 @@ internal sealed partial class TranslationWorkspaceStore
         }
         return protectedLines;
     }
+    internal Dictionary<string,string> ReadAutomaticForNames(ApiSettings settings,EmbeddedTextSyntax syntax)
+    {
+        var native=RpgTranslationCache.Load(exe,settings);
+        var entries=native.Entries;
+        foreach(var pair in RpgTranslationCache.LoadDisplay(exe,settings).Entries) entries.TryAdd(pair.Key,pair.Value);
+        if(CatalogTranslationPreparation.Read(exe,settings) is {} prepared)
+            foreach(var pair in prepared.Entries) entries.TryAdd(pair.Key,pair.Value.Translation);
+        if(syntax==EmbeddedTextSyntax.Renpy)
+            foreach(var pair in GameDialogueContextCache.Load(native.Path+".dialogue-context-v1.json").ForEditor(settings,Snapshot().Terms))
+                entries[pair.Key]=pair.Value;
+        return entries;
+    }
+
+    internal sealed record ImpactLine(string Source, string Before, string After, string Status);
+    internal sealed record NamePlan(IReadOnlyList<ImpactLine> Impact, Func<Entry> Commit);
+
     internal Task<Entry> ApplyNames(ApiSettings settings,EmbeddedTextSyntax syntax,IReadOnlyDictionary<string,string> automatic,
         IReadOnlyDictionary<string,(string Kind,string Localized,bool Keep)> changes,bool? toggle,
         Func<string,ApiSettings,CancellationToken,Task<string>>? translate=null,bool publishPreference=true)
+        => Task.FromResult(PrepareNames(settings,syntax,automatic,changes,toggle,publishPreference).Commit());
+
+    internal NamePlan PrepareNames(ApiSettings settings,EmbeddedTextSyntax syntax,IReadOnlyDictionary<string,string> automatic,
+        IReadOnlyDictionary<string,(string Kind,string Localized,bool Keep)> changes,bool? toggle,
+        bool publishPreference=true,bool preview=false)
     {
         using var gameScope=GameTranslationLiterals.ForGame(exe);
         using var renpy=RenpyTranslationText.ForGame(exe);
@@ -192,27 +213,52 @@ internal sealed partial class TranslationWorkspaceStore
         var entry=TranslationReviewHistory.New(toggle.HasValue?"人名使用原文":"修改统一译名后的替换",
             fixes.Select(p=>new Line(p.Key,p.Value.Old,p.Value.New,doc.Manual.GetValueOrDefault(p.Key),p.Value.New)).ToArray()) with
             {NamesBefore=before,NamesAfter=after,SwitchBefore=toggle.HasValue?doc.OriginalPeople:null,SwitchAfter=toggle};
-        TranslationReviewBackup.Create(exe);
-        Mutate(d=>{
-            if(d.Revision!=doc.Revision)throw new IOException("名称或译文已更新，请刷新再试。");
-            foreach(var p in after){
-                Assign(d,p.Key,p.Value);
-                d.NameAliases[p.Key]=specs[p.Key].Variants;
+        var impact = new List<ImpactLine>();
+        if (preview)
+        {
+            foreach (var (source, text) in data)
+            {
+                if (fixes.TryGetValue(source, out var fix))
+                    impact.Add(new(source,text,fix.New,"将更新译名"));
+                else if (checkedNames.Contains(source))
+                    impact.Add(new(source,text,text,pendingNames.Contains(source) ? "名字位置待核对" : "保留现有译文"));
+                else if (Protected(source) && Related(source))
+                    impact.Add(new(source,text,text,"保留手动更正"));
             }
-            foreach(var l in entry.Lines)d.Manual[l.Source]=l.After!;
-            if(toggle.HasValue)d.OriginalPeople=toggle.Value;
-            d.PendingReview=entry;
-        },trackRetired:false);
-        var skipped=UserSkippedSources();
-        var resolved=Issues().Where(i=>i.Code==TargetNameGrammar.PendingIssue &&
-            checkedNames.Contains(i.Source) && (!pendingNames.Contains(i.Source) || fixes.ContainsKey(i.Source))).Select(i=>i.Source).ToArray();
-        pendingNames.ExceptWith(fixes.Keys);
-        RecordIssues(pendingNames.Where(s=>!skipped.Contains(s)).Select(s=>new Issue(s,"名字位置待核对",DateTime.Now){Code=TargetNameGrammar.PendingIssue}),resolved);
-        if(toggle.HasValue&&publishPreference)WritePeoplePreference(toggle.Value);
-        foreach(string k in changes.Keys)GameTerminology.For(this).AllowRestored(k);
-        var conflicted=Issues().Where(i=>i.Code==TranslationNameDecisions.ConflictCode&&changes.ContainsKey(i.Source)).Select(i=>i.Source).ToArray();
-        if(conflicted.Length>0)RecordIssues([],conflicted);
-        return Task.FromResult(entry);
+            var originals = TranslationOriginIndex.ReadSaved(exe,settings)?.Entries.Select(row => row.Source) ?? [];
+            foreach (var source in originals.Concat(doc.Requests.Keys).Distinct(StringComparer.Ordinal))
+                if (!data.ContainsKey(source) && Related(source))
+                    impact.Add(new(source,"","","下次翻译时使用"));
+        }
+        bool Related(string source) => TranslationGlossary.Applicable(names,[CatalogueNameReview.VisibleNameEvidence(source,syntax)]).Count > 0;
+        return new(impact, Commit);
+
+        Entry Commit()
+        {
+            if (preview && Snapshot(true).Revision != doc.Revision)
+                throw new IOException("名称或译文已更新，请刷新再试。");
+            TranslationReviewBackup.Create(exe);
+            Mutate(d=>{
+                if(d.Revision!=doc.Revision)throw new IOException("名称或译文已更新，请刷新再试。");
+                foreach(var p in after){
+                    Assign(d,p.Key,p.Value);
+                    d.NameAliases[p.Key]=specs[p.Key].Variants;
+                }
+                foreach(var l in entry.Lines)d.Manual[l.Source]=l.After!;
+                if(toggle.HasValue)d.OriginalPeople=toggle.Value;
+                d.PendingReview=entry;
+            },trackRetired:false);
+            var skipped=UserSkippedSources();
+            var resolved=Issues().Where(i=>i.Code==TargetNameGrammar.PendingIssue &&
+                checkedNames.Contains(i.Source) && (!pendingNames.Contains(i.Source) || fixes.ContainsKey(i.Source))).Select(i=>i.Source).ToArray();
+            pendingNames.ExceptWith(fixes.Keys);
+            RecordIssues(pendingNames.Where(s=>!skipped.Contains(s)).Select(s=>new Issue(s,"名字位置待核对",DateTime.Now){Code=TargetNameGrammar.PendingIssue}),resolved);
+            if(toggle.HasValue&&publishPreference)WritePeoplePreference(toggle.Value);
+            foreach(string k in changes.Keys)GameTerminology.For(this).AllowRestored(k);
+            var conflicted=Issues().Where(i=>i.Code==TranslationNameDecisions.ConflictCode&&changes.ContainsKey(i.Source)).Select(i=>i.Source).ToArray();
+            if(conflicted.Length>0)RecordIssues([],conflicted);
+            return entry;
+        }
     }
     internal string[] SentencesToReview(string term,IEnumerable<string> sources,EmbeddedTextSyntax syntax)
     {
@@ -260,10 +306,20 @@ internal sealed partial class TranslationWorkspaceStore
         }
     }
     internal void ApplyRequestedRevisions(Document before,IReadOnlyDictionary<string,CatalogTranslationPreparation.RevisionPair> fixes,string reason)
+        =>ApplyRequestedRevisions(before,fixes,reason,true);
+    internal bool TryApplyGenderRevisions(Document before,IReadOnlyDictionary<string,CatalogTranslationPreparation.RevisionPair> fixes,bool createBackup)
+    {
+        lock(gate){
+            if(Snapshot(true).Revision!=before.Revision)return false;
+            ApplyRequestedRevisions(before,fixes,"按新性别重翻相关句子",createBackup);
+            return true;
+        }
+    }
+    private void ApplyRequestedRevisions(Document before,IReadOnlyDictionary<string,CatalogTranslationPreparation.RevisionPair> fixes,string reason,bool createBackup)
     {
         if(fixes.Count==0)return;
         var protectedLines=ProtectedCorrections(before);
-        TranslationReviewBackup.Create(exe);
+        if(createBackup)TranslationReviewBackup.Create(exe);
         Mutate(d=>{
             if(d.Revision!=before.Revision||fixes.Keys.Any(protectedLines.Contains))throw new IOException("译文已经更新，请刷新。");
             var lines=fixes.Select(p=>new Line(p.Key,p.Value.Old,p.Value.New,d.Manual.GetValueOrDefault(p.Key),p.Value.New)).ToArray();

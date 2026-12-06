@@ -9,9 +9,7 @@ internal sealed class WorkspacePaintBatch : IDisposable
     {
         // WPF compositor descendants own their presentation surfaces. Freezing
         // their HWND ancestor can retain black/stale surfaces after navigation.
-        if(WpfWorkspace.Enabled)return;
-        if(control.IsHandleCreated&&control.Visible&&!control.IsDisposed)
-        {root=control;WorkspaceRepaint.SetRedraw(control,false);}
+        return;
     }
     public void Dispose()
     {

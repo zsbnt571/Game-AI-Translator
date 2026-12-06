@@ -150,7 +150,15 @@ internal sealed partial class WpfAiToolsWorkspace : C.Grid, IDisposable
         // Billing belongs to the sidebar; the composer remains the last chat row.
         billingButton=Button("ApiBalance145",()=>TogglePopup(billingPopup,billingButton!),"AiBillingToggle");billingButton.Height=40;billingButton.MinHeight=40;billingButton.Margin=new(0,8,0,0);billingButton.HorizontalAlignment=W.HorizontalAlignment.Stretch;billingButton.MaxWidth=double.PositiveInfinity;billingButton.Padding=new(4,6,4,6);Id(billingPanel,"AiBillingSummary");billingPanel.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});billingPanel.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});var balanceLabel=Text("ApiBalance145",13);balanceLabel.TextWrapping=W.TextWrapping.NoWrap;balanceLabel.Margin=new(0,0,6,0);billingPanel.Children.Add(balanceLabel);Id(balance,"AiBalance");balance.FontSize=13;balance.TextWrapping=W.TextWrapping.NoWrap;balance.TextTrimming=W.TextTrimming.CharacterEllipsis;C.Grid.SetColumn(balance,1);billingPanel.Children.Add(balance);billingButton.Content=billingPanel;C.Grid.SetRow(billingButton,3);sidebar.Children.Add(billingButton);
         var billingBody=new C.StackPanel();billingBody.Children.Add(PopupHeading(billingPopup,billingButton,Text("ApiBalance145",18,true)));balanceDetail.Margin=new(0,6,0,8);billingBody.Children.Add(balanceDetail);var billingActions=new C.WrapPanel();balanceRefresh=Button("RefreshBalance",()=>_=RefreshBalance(),"AiRefreshBalance");billingActions.Children.Add(balanceRefresh);balanceLink=Button("OfficialBilling",OpenBilling,"AiOfficialBilling");billingActions.Children.Add(balanceLink);billingBody.Children.Add(billingActions);SetupPopup(billingPopup,billingButton,billingBody,"AiBillingPopup");billingPopup.Opened+=(_,_)=>Dispatcher.BeginInvoke(new Action(()=>{if(billingPopup.IsOpen)balanceRefresh.Focus();}),W.Threading.DispatcherPriority.Input);
-        InitializeWorkspace144();InitializeWorkspace146();controller.Changed+=Changed;controller.NativeProgressChanged+=NativeProgress;SizeChanged+=(_,_)=>ArrangePanels();Loaded+=(_,_)=>{Refresh();if(IsVisible){refreshTimer.Start();_=RefreshRunningGames();}};Unloaded+=(_,_)=>{refreshTimer.Stop();ClosePopups(false);};IsVisibleChanged+=(_,_)=>{if(IsVisible && IsLoaded){refreshTimer.Start();_=RefreshRunningGames();}else{refreshTimer.Stop();ClosePopups(false);}};refreshTimer.Tick+=(_,_)=>_=RefreshRunningGames();Refresh();
+        InitializeWorkspace144();InitializeWorkspace146();
+        if(!AiToolsAvailability.Enabled)
+        {
+            IsEnabled=false;syncing=true;
+            foreach(var bind in bindings)bind();
+            ArrangePanels();
+            return;
+        }
+        controller.Changed+=Changed;controller.NativeProgressChanged+=NativeProgress;SizeChanged+=(_,_)=>ArrangePanels();Loaded+=(_,_)=>{Refresh();if(IsVisible){refreshTimer.Start();_=RefreshRunningGames();}};Unloaded+=(_,_)=>{refreshTimer.Stop();ClosePopups(false);};IsVisibleChanged+=(_,_)=>{if(IsVisible && IsLoaded){refreshTimer.Start();_=RefreshRunningGames();}else{refreshTimer.Stop();ClosePopups(false);}};refreshTimer.Tick+=(_,_)=>_=RefreshRunningGames();Refresh();
     }
 
     private AiGameChoice? SelectedGame=>query.Length==0 && games.SelectedItem is AiGameChoice g?g:null;
@@ -671,5 +679,5 @@ private void ImportMod()=>_=RunAsync(async()=>
     {
         ColumnDefinitions[0].Width=new(ActualWidth<760?160:ActualWidth<1000?188:216);sidebar.Margin=new(0,0,ActualWidth<760?12:20,0);games.Width=ActualWidth<850?195:240;workspaceButton.MaxWidth=ActualWidth<850?175:300;gamePlaceholder.MaxWidth=Math.Max(40,games.Width-42);bodyViewport.VerticalScrollBarVisibility=C.ScrollBarVisibility.Disabled;chat.RowDefinitions[0].Height=new(1,W.GridUnitType.Star);conversationCard.Height=double.NaN;welcomeCard.VerticalAlignment=W.VerticalAlignment.Center;welcomeCard.MaxHeight=double.PositiveInfinity;modPage.RowDefinitions[2].Height=new(1,W.GridUnitType.Star);
     }
-    public void Dispose(){if(disposed)return;disposed=true;modArtworkEpoch++;ClosePopups(false);refreshTimer.Stop();controller.Changed-=Changed;controller.NativeProgressChanged-=NativeProgress;modelLifetime?.Cancel();modelLifetime?.Dispose();foreach(var selection in inlineSelections144)selection.Dispose();if(ownsController)controller.Dispose();}
+    public void Dispose(){if(disposed)return;disposed=true;modArtworkEpoch++;ClosePopups(false);refreshTimer.Stop();if(controller!=null){controller.Changed-=Changed;controller.NativeProgressChanged-=NativeProgress;}modelLifetime?.Cancel();modelLifetime?.Dispose();foreach(var selection in inlineSelections144)selection.Dispose();if(ownsController)controller.Dispose();}
 }

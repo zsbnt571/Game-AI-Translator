@@ -93,6 +93,12 @@ internal static class NativeDialogControls
     internal static WC.Button Button(string text, Action action, bool primary = false)
     {
         var button = WpfActionLayout.NormalButton(new WC.Button { Content = text, MinWidth = 92, Margin = new(0, 0, 8, 8) });
+        var label=new W.FrameworkElementFactory(typeof(WC.TextBlock));
+        label.SetBinding(WC.TextBlock.TextProperty,new System.Windows.Data.Binding());
+        label.SetBinding(W.FrameworkElement.ToolTipProperty,TrimmedCaption.Tip());
+        label.SetValue(WC.TextBlock.TextTrimmingProperty,W.TextTrimming.CharacterEllipsis);
+        label.SetValue(WC.TextBlock.TextWrappingProperty,W.TextWrapping.NoWrap);
+        button.Resources.Add(new W.DataTemplateKey(typeof(string)),new W.DataTemplate(typeof(string)){VisualTree=label});
         WpfUiLanguage.Property(button,WC.ContentControl.ContentProperty,UiLanguage.Original(text));
         if (primary) button.SetResourceReference(WC.Control.BackgroundProperty, "Fusion.Accent");
         button.Click += (_, _) => action(); return button;
@@ -120,8 +126,11 @@ internal sealed class NativeMessageDialog : NativeDialogWindow
             UiLanguage.LanguageChanged+=RefreshDetails;Closed+=(_,_)=>UiLanguage.LanguageChanged-=RefreshDetails;
             WC.Button? toggle = null; toggle = NativeDialogControls.Button("查看详情", () => { bool show = editor.Visibility != W.Visibility.Visible; editor.Visibility = show ? W.Visibility.Visible : W.Visibility.Collapsed; toggle!.Content = UiLanguage.Text(show ? "隐藏详情" : "查看详情"); Height = show ? 430 : 280; }); actions.Children.Add(toggle);
         }
-        if (kind == AppDialogKind.Confirmation) actions.Children.Add(ResultButton("取消", System.Windows.Forms.DialogResult.No));
-        actions.Children.Add(ResultButton("确定", kind == AppDialogKind.Confirmation ? System.Windows.Forms.DialogResult.Yes : System.Windows.Forms.DialogResult.OK, true));
+        bool confirm=kind is AppDialogKind.Confirmation or AppDialogKind.DestructiveConfirmation;
+        bool destructive=kind==AppDialogKind.DestructiveConfirmation;
+        if(destructive)Height=360;
+        if(confirm)actions.Children.Add(ResultButton("取消",System.Windows.Forms.DialogResult.No,destructive));
+        actions.Children.Add(ResultButton("确定",confirm?System.Windows.Forms.DialogResult.Yes:System.Windows.Forms.DialogResult.OK,!destructive));
         Content = NativeDialogControls.Layout(body, actions);
     }
 }

@@ -79,11 +79,12 @@ internal static class WebGameAdapter
     private sealed record Ledger(string Exe,string Archive,string Before,string After,string Payload,Dictionary<string,string>? Files=null);
     private static string Record(string exe)=>Path.Combine(Storage(exe),"install.json");
     internal static bool HasRecord(string exe)=>File.Exists(Record(exe))||LooseElectronGameAdapter.HasRecord(exe);
-    private static Ledger Read(string exe)
+    private static Ledger Read(string exe,string? archived=null)
     {
-        if(new FileInfo(Record(exe)).Length>16384)throw new IOException("安装记录无效。");
-        var r=JsonSerializer.Deserialize<Ledger>(File.ReadAllText(Record(exe)))??throw new IOException("安装记录无效。");
-        if(r.Exe!=Path.GetFullPath(exe)||r.Archive is not ("package.nw" or "resources/app.asar" or "package.json" or "package.nw/package.json"))throw new IOException("安装记录不属于此游戏。");
+        string record=archived??Record(exe);AppDataPaths.RejectReparsePoints(record);
+        if(new FileInfo(record).Length>16384)throw new IOException("安装记录无效。");
+        var r=JsonSerializer.Deserialize<Ledger>(File.ReadAllText(record))??throw new IOException("安装记录无效。");
+        if(!r.Exe.Equals(Path.GetFullPath(exe),StringComparison.OrdinalIgnoreCase)||r.Archive is not ("package.nw" or "resources/app.asar" or "package.json" or "package.nw/package.json"))throw new IOException("安装记录不属于此游戏。");
         if(r.Archive.EndsWith("/package.json",StringComparison.Ordinal)||r.Archive=="package.json"){
             string script=r.Archive[..^"package.json".Length]+".fusion-web-start.js";
             if(r.Files is null||r.Files.Count!=1||!r.Files.ContainsKey(script))throw new IOException("启动组件记录无效。");
@@ -93,9 +94,39 @@ internal static class WebGameAdapter
     internal static bool IsInstalled(string exe){if(LooseElectronGameAdapter.HasRecord(exe))return LooseElectronGameAdapter.IsInstalled(exe);try{var r=Read(exe);return r.Payload==PayloadHash()&&Hash(InGame(exe,r.Archive))==r.After&&(r.Files is null||r.Files.All(p=>Hash(InGame(exe,p.Key))==p.Value));}catch{return false;}}
     internal static string InspectionStamp(string exe)=>exe+"|"+LooseElectronGameAdapter.Stamp(exe)+"|"+string.Join("|",new[]{Record(exe),InGame(exe,"package.nw"),InGame(exe,"resources/app.asar"),InGame(exe,"package.json"),InGame(exe,"package.nw/package.json"),InGame(exe,".fusion-web-start.js"),InGame(exe,"package.nw/.fusion-web-start.js")}.Select(p=>{var f=new FileInfo(p);return f.Exists?f.Length+":"+f.LastWriteTimeUtc.Ticks:"missing";}));
     private static void Stopped(string exe){if(FusionAdapterInstaller.ProcessState(new(exe,"","网页游戏","","",SupportLevel.Candidate,null))!=FusionGameProcessState.Stopped)throw new IOException("请先退出游戏，再准备或恢复翻译。");}
+    private static Ledger? Transferred(string exe)
+    {
+        string storage=Storage(exe),backup=Path.Combine(storage,"original.bin");
+        if(HasRecord(exe)||!File.Exists(backup))return null;
+        AppDataPaths.RejectReparsePoints(backup);
+        foreach(string receipt in Directory.EnumerateFiles(storage,"restored-*.json").OrderDescending())
+        {
+            var owned=Read(exe,receipt);string path=InGame(exe,owned.Archive);
+            if(!File.Exists(path)||owned.After!=Hash(path)||owned.Before!=Hash(backup))continue;
+            if(owned.Files?.Any(p=>!File.Exists(InGame(exe,p.Key))||Hash(InGame(exe,p.Key))!=p.Value)==true)continue;
+            return owned;
+        }
+        return null;
+    }
+    internal static bool HasTransferred(string exe)
+    {
+        try{return LooseElectronGameAdapter.HasTransferred(exe)||Transferred(exe)!=null;}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException){return false;}
+    }
     internal static void Install(string exe)
     {
-        Stopped(exe);if(HasRecord(exe)){if(IsInstalled(exe))return;Restore(exe);}
+        Stopped(exe);
+        if(Transferred(exe) is {} owned)
+        {
+            string dir=Path.Combine(Storage(exe),"transferred-"+Guid.NewGuid().ToString("N"));
+            foreach(var (file,hash) in (owned.Files??new Dictionary<string,string>()).Append(new KeyValuePair<string,string>(owned.Archive,owned.After)))
+            {
+                string copy=Path.Combine(dir,file);Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(InGame(exe,file),copy);if(Hash(copy)!=hash)throw new IOException("组件备份失败，未安装。");
+            }
+            PortableDataStorage.WriteJson(Record(exe),owned);
+        }
+        if(HasRecord(exe)){if(IsInstalled(exe))return;Restore(exe);}
         var w=Detect(exe);if(w?.Candidate!=true)throw new EmbeddedCompatibilityException("此资源包的启动结构尚未接入。");
         if(w.Host=="Electron"&&Directory.Exists(w.Archive)){LooseElectronGameAdapter.Install(exe,w);return;}
         string storage=Storage(exe);Directory.CreateDirectory(storage);using var gate=new FileStream(Path.Combine(storage,"install.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
@@ -109,7 +140,7 @@ internal static class WebGameAdapter
             using(var a=new WebGameArchive(w.Archive))
             {
                 string script=w.Prefix+".fusion-web-renderer.js",pre=w.Preload is null?"":w.Preload[..(w.Preload.LastIndexOf('/')+1)]+".fusion-web-preload.js";
-                if(a.Names.Any(n=>n.Split('/').Last().StartsWith(".fusion-web-",StringComparison.Ordinal)))throw new IOException("资源包已有同名组件，未覆盖。");
+                if(a.Names.Any(n=>n.Split('/').Last().StartsWith(".fusion-web-",StringComparison.Ordinal)))throw new IOException(LibraryComponentInventory.Refusal("资源包已有同名组件，未覆盖。"));
                 string renderer=Renderer(w);
                 Add(script,renderer);
                 if(w.Host=="Electron")

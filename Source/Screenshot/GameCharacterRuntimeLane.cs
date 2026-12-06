@@ -73,7 +73,7 @@ internal sealed class GameCharacterRuntimeLane
     internal static bool Negotiated(JsonElement receipt)=>receipt.ValueKind==JsonValueKind.Object&&receipt.TryGetProperty("characterRuntimeContract",out var c)&&c.ValueKind==JsonValueKind.String&&c.GetString()==Contract;
     internal void Observe(JsonElement receipt,int generation)
     {
-        if(!GameDialogueRoles.Applies(settings))return;
+        if(CharacterGenderEnhancementPolicy.Revoked(settings))return;
         if(!Negotiated(receipt)){current.Clear();replies.Clear();profiles.ObserveRuntime(new Dictionary<string,GameCharacterBinding>());return;}
         if(epoch!=generation){epoch=generation;current.Clear();replies.Clear();profiles.ObserveRuntime(new Dictionary<string,GameCharacterBinding>());}
         if(!receipt.TryGetProperty("characterRequests",out var rows)||rows.ValueKind!=JsonValueKind.Array||rows.GetArrayLength()>32){current.Clear();replies.Clear();profiles.ObserveRuntime(new Dictionary<string,GameCharacterBinding>());return;}
@@ -102,7 +102,7 @@ internal sealed class GameCharacterRuntimeLane
     private GameDialogueContext? Context(Request request)
     {
         if(!request.Attributed)return null;
-        if(!profiles.TryResolveRuntime(request.RequestId,request.Binding,out var role)||role.Selection is not (CharacterGenderSelection.Male or CharacterGenderSelection.Female))return null;
+        if(!profiles.TryResolveRuntime(request.RequestId,request.Binding,out var role)||!GameCharacterAgreement.Use(role.Selection,role.EffectiveGender,settings))return null;
         return GameDialogueContext.Create([],character:new(role.CharacterId,role.Scope,role.EffectiveGender,role.Selection,role.Identity));
     }
     private static string Key(Request request,GameDialogueContext context)=>GameCharacterBinding.Hash(request.Source+"\0"+context.Identity);
@@ -120,13 +120,13 @@ internal sealed class GameCharacterRuntimeLane
     }
     internal async Task Advance(int providerSlots)
     {
-        if(!GameDialogueRoles.Applies(settings))return;
+        if(CharacterGenderEnhancementPolicy.Revoked(settings))return;
         if(job is {Work.IsCompleted:true} completed)
         {
             job=null;Dictionary<string,string> result;
             try{result=await completed.Work;}catch(OperationCanceledException)when(token.IsCancellationRequested||CharacterGenderEnhancementPolicy.Revoked(settings)){throw;}
             catch(Exception ex){result=new RpgTranslationBatchResult();((RpgTranslationBatchResult)result).Failures[completed.Request.Source]=SafeDiagnosticOutput.ExceptionSummary(ex);}
-            if(!GameDialogueRoles.Applies(settings))return;
+            if(CharacterGenderEnhancementPolicy.Revoked(settings))return;
             token.ThrowIfCancellationRequested();
             string source=completed.Request.Source,key=Key(completed.Request,completed.Context);var quality=result as RpgTranslationBatchResult;
             string reason=quality?.SoftFailures.GetValueOrDefault(source,"")??"";
@@ -164,7 +164,7 @@ internal sealed class GameCharacterRuntimeLane
             string key=Key(request,context);
             // Automatic enhancement never forces a retranslation of usable old
             // ordinary text. An explicit user choice may request its own variant.
-            if(context.Character!.Selection==CharacterGenderSelection.Auto&&ordinaryText is not null){Reply(request,ordinaryText);continue;}
+            if(prior is not null&&!doc.Requests.ContainsKey(source)){Reply(request,prior);continue;}
             bool stopped=failures.TryGetValue(key,out var failure)&&!failure.Resolved&&(failure.Attempts-retryBase.GetValueOrDefault(key)>=4||retryAfter.GetValueOrDefault(key)>DateTime.UtcNow);
             if(stopped){Reply(request,prior);continue;}
             if(job is null&&providerSlots>0)

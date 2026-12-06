@@ -7,15 +7,36 @@ internal static class RpgLocalizedMigration
 {
     internal sealed record Result(Dictionary<string,string> Additions,int Wrapped,int Mapped,int Conflicts);
 
-    internal static async Task PrimeAsync(JsonElement prepare,IReadOnlyDictionary<string,string> cache,TranslationGlossaryCache receipts,
-        TranslationWorkspaceStore.Document workspace,Func<JsonObject,Task<JsonElement>> send,CancellationToken token)
+    internal static IEnumerable<JsonObject> StartupRows(IReadOnlyDictionary<string,string> cache,TranslationGlossaryCache receipts,TranslationWorkspaceStore.Document workspace,IReadOnlySet<string>? skipped,bool exclusions)
     {
-        if(prepare.ValueKind!=JsonValueKind.Object||!prepare.TryGetProperty("localizedShells",out var support)||support.ValueKind!=JsonValueKind.True||
-            !prepare.TryGetProperty("epoch",out var generation)||!generation.TryGetInt32(out var epoch))return;
         var eligible=cache.Where(p=>RpgLocalizedText.Wrapped(p.Key)&&receipts.Matches(p.Key,p.Value,workspace.Terms)).ToDictionary();
         var overrides=eligible.SelectMany(p=>RpgLocalizedText.LegacyPairs(p.Key,p.Value)).Select(p=>p.Source).Where(workspace.Manual.ContainsKey).ToHashSet(StringComparer.Ordinal);
         foreach(var pair in workspace.Manual)
             if((overrides.Contains(pair.Key)||RpgLocalizedText.Wrapped(pair.Key))&&TranslationWorkspaceStore.Valid(pair.Key,pair.Value,EmbeddedTextSyntax.Rpg))eligible[pair.Key]=pair.Value;
+        foreach(var pair in eligible)
+            yield return new JsonObject(){["source"]=pair.Key,["text"]=pair.Value,["manual"]=overrides.Contains(pair.Key)};
+        if(exclusions)
+        {
+            var keep=workspace.Terms.Where(p=>p.Key==p.Value).Select(p=>p.Key).Concat(skipped??new HashSet<string>()).Distinct(StringComparer.Ordinal);
+            foreach(string source in keep)yield return new JsonObject(){["source"]=source,["keepOriginal"]=true};
+        }
+    }
+    internal static async Task PrimeAsync(JsonElement prepare,IReadOnlyDictionary<string,string> cache,TranslationGlossaryCache receipts,
+        TranslationWorkspaceStore.Document workspace,Func<JsonObject,Task<JsonElement>> send,CancellationToken token,IReadOnlySet<string>? skipped=null)
+    {
+        if(prepare.ValueKind!=JsonValueKind.Object||!prepare.TryGetProperty("localizedShells",out var support)||support.ValueKind!=JsonValueKind.True||
+            !prepare.TryGetProperty("epoch",out var generation)||!generation.TryGetInt32(out var epoch))return;
+        bool exclusions=prepare.TryGetProperty("lineExclusions",out var flag)&&flag.ValueKind==JsonValueKind.True;
+        await SendAsync(epoch,StartupRows(cache,receipts,workspace,skipped,exclusions),send,token);
+    }
+    internal static string Signature(IEnumerable<JsonObject> rows)
+    {
+        using var hash=System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        foreach(var row in rows)hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(row));
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+    internal static async Task SendAsync(int epoch,IEnumerable<JsonObject> rows,Func<JsonObject,Task<JsonElement>> send,CancellationToken token)
+    {
         JsonArray page=[];int bytes=0;
         async Task Flush()
         {
@@ -23,15 +44,15 @@ internal static class RpgLocalizedMigration
             if(!result.TryGetProperty("epoch",out var remote)||remote.GetInt32()!=epoch)throw new IOException("游戏翻译连接已更换。");
             page=[];bytes=0;
         }
-        foreach(var pair in eligible)
+        async Task Add(JsonObject row)
         {
             token.ThrowIfCancellationRequested();
-            var row=new JsonObject{["source"]=pair.Key,["text"]=pair.Value,["manual"]=overrides.Contains(pair.Key)};
             int length=System.Text.Encoding.UTF8.GetByteCount(row.ToJsonString());
-            if(length>58000)continue;
+            if(length>58000)return;
             if(page.Count>=128||page.Count>0&&bytes+length>58000)await Flush();
             page.Add(row);bytes+=length;
         }
+        foreach(var row in rows)await Add(row);
         if(page.Count>0)await Flush();
     }
     // Different ids can display exactly the same original. Keep every raw pair;

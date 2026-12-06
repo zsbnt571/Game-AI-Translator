@@ -124,6 +124,54 @@ internal static class GameMakerGameAdapter
         return start;
     }
 
+    private static bool HasBridgeStrings(string path)
+    {
+        // Both identifiers are emitted into the STRG section of Fusion's private derived resource.
+        byte[] a="obj_fusion130_bridge"u8.ToArray(),b="gml_GlobalScript_fusion130_bridge"u8.ToArray();
+        using var stream=File.OpenRead(path);
+        using var reader=new BinaryReader(stream);
+        if(stream.Length<16||reader.ReadUInt32()!=0x4d524f46)return false;
+        stream.Position=8;
+        while(stream.Position+8<=stream.Length)
+        {
+            uint kind=reader.ReadUInt32(),length=reader.ReadUInt32();
+            long end=stream.Position+length;
+            if(end>stream.Length)return false;
+            if(kind==0x47525453)
+            {
+                int keep=Math.Max(a.Length,b.Length)-1;
+                byte[] bytes=new byte[65536+keep];
+                int retained=0;bool controller=false,script=false;
+                while(stream.Position<end)
+                {
+                    int n=(int)Math.Min(65536,end-stream.Position);
+                    stream.ReadExactly(bytes.AsSpan(retained,n));
+                    var window=bytes.AsSpan(0,retained+n);
+                    controller|=window.IndexOf(a)>=0;script|=window.IndexOf(b)>=0;
+                    if(controller&&script)return true;
+                    retained=Math.Min(keep,window.Length);window[^retained..].CopyTo(bytes);
+                }
+                return false;
+            }
+            stream.Position=end;
+        }
+        return false;
+    }
+    internal static bool HasTransferred(string exe)
+    {
+        try
+        {
+            if(HasRecord(exe)||Detect(exe) is not {Candidate:true})return false;
+            string patched=InGame(exe,Patched);
+            if(!File.Exists(patched)||!ProbeResource(patched).Candidate||!HasBridgeStrings(patched))return false;
+            string font=InGame(exe,Owned[1]),catalog=InGame(exe,Owned[2]);
+            if(!File.Exists(font)||Hash(font)!=Hash(Path.Combine(ToolRoot,"bridge-font.otf"))||!File.Exists(catalog))return false;
+            using var input=File.OpenRead(catalog);if(input.Length>32*1024*1024)return false;
+            using var doc=JsonDocument.Parse(input);return doc.RootElement.ValueKind==JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("texts",out var texts)&&texts.ValueKind==JsonValueKind.Array;
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException){return false;}
+    }
     internal static void Install(string exe)
     {
         Stopped(exe);var engine=Detect(exe)??throw new IOException("未识别 GameMaker 资源。");
@@ -132,29 +180,59 @@ internal static class GameMakerGameAdapter
         GameFontCoverage.RequireChinesePayload(font);
         string bridgeHash=PayloadHash.Value;
         if(HasRecord(exe)){if(IsInstalled(exe)&&ReadLedger(exe).BridgeHash==bridgeHash)return;Restore(exe);}
-        foreach(string p in Owned)if(File.Exists(InGame(exe,p)))throw new IOException("游戏已有同名组件文件，已保留，未覆盖。");
+        bool transferred=HasTransferred(exe);
+        foreach(string p in Owned)if(!transferred&&File.Exists(InGame(exe,p)))throw new IOException(LibraryComponentInventory.Refusal("游戏已有同名组件文件，已保留，未覆盖。"));
         string stage=Path.Combine(Storage(exe),"build-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
         string sourceHash=Hash(engine.Resource),exeHash=Hash(exe),output=Path.Combine(stage,"patched.win");
-        var info=ToolStart(engine.Resource);
-        info.ArgumentList.Add("-o");info.ArgumentList.Add(output);
-        info.Environment["FUSION_GM_BUILD"]=stage;info.Environment["FUSION_GM_BRIDGE"]=bridge;
-        info.Environment.Remove("FUSION_GM_CATALOG_ONLY");
-        string marker=InGame(exe,GameTestCopyEnvironment.Marker);
-        if(File.Exists(marker)){
-            if(new FileInfo(marker).Length>128||File.ReadAllText(marker).Trim()!="FusionTranslationTestCopy/1")throw new IOException("测试副本标记无效。");
-            info.Environment["FUSION_GM_TEST_NAME"]="FusionGameMakerTest_"+HashText(Path.GetFullPath(exe))[..16];
-        }else info.Environment.Remove("FUSION_GM_TEST_NAME");
-        using(var process=Process.Start(info)??throw new IOException("无法启动资源处理组件。")){
-            var stdout=process.StandardOutput.ReadToEndAsync();var stderr=process.StandardError.ReadToEndAsync();
-            if(!process.WaitForExit(120000)){process.Kill(true);throw new IOException("GameMaker 资源处理超时，原资源未更改。");}
-            string log=stdout.GetAwaiter().GetResult()+stderr.GetAwaiter().GetResult();File.WriteAllText(Path.Combine(stage,"build.log"),log);
-            if(process.ExitCode!=0||!File.Exists(output))throw new IOException("GameMaker 资源处理失败，原资源未更改。"+SafeDiagnosticOutput.Summary(log.Length>1000?log[^1000..]:log));
+        void Generate(string directory,string script)
+        {
+            var info=ToolStart(engine.Resource);
+            info.ArgumentList.Add("-o");info.ArgumentList.Add(Path.Combine(directory,Path.GetFileName(output)));
+            info.Environment["FUSION_GM_BUILD"]=directory;info.Environment["FUSION_GM_BRIDGE"]=script;
+            info.Environment.Remove("FUSION_GM_CATALOG_ONLY");
+            string marker=InGame(exe,GameTestCopyEnvironment.Marker);
+            if(File.Exists(marker)){
+                if(new FileInfo(marker).Length>128||File.ReadAllText(marker).Trim()!="FusionTranslationTestCopy/1")throw new IOException("测试副本标记无效。");
+                info.Environment["FUSION_GM_TEST_NAME"]="FusionGameMakerTest_"+HashText(Path.GetFullPath(exe))[..16];
+            }else info.Environment.Remove("FUSION_GM_TEST_NAME");
+            using(var process=Process.Start(info)??throw new IOException("无法启动资源处理组件。")){
+                var stdout=process.StandardOutput.ReadToEndAsync();var stderr=process.StandardError.ReadToEndAsync();
+                if(!process.WaitForExit(120000)){process.Kill(true);throw new IOException("GameMaker 资源处理超时，原资源未更改。");}
+                string log=stdout.GetAwaiter().GetResult()+stderr.GetAwaiter().GetResult();File.WriteAllText(Path.Combine(directory,"build.log"),log);
+                if(process.ExitCode!=0||!File.Exists(Path.Combine(directory,Path.GetFileName(output))))throw new IOException("GameMaker 资源处理失败，原资源未更改。"+SafeDiagnosticOutput.Summary(log.Length>1000?log[^1000..]:log));
+            }
         }
+        Generate(stage,bridge);
         if(sourceHash!=Hash(engine.Resource)||exeHash!=Hash(exe))throw new IOException("游戏在处理期间更新，已停止安装。");
         var inputs=new[]{output,font,Path.Combine(stage,"catalog.json")};
         using var patch=JsonDocument.Parse(File.ReadAllText(Path.Combine(stage,"patch.json")));
         string saveName=patch.RootElement.GetProperty("saveName").GetString()??"";
         var record=new Ledger(Path.GetFullPath(exe),sourceHash,exeHash,bridgeHash,Owned.Select((p,i)=>(p,i)).ToDictionary(x=>x.p,x=>Hash(inputs[x.i])),saveName);
+        if(transferred)
+        {
+            string previous=InGame(exe,Patched);
+            bool matches=Hash(inputs[0])==Hash(previous);
+            if(!matches)
+            {
+                string check=Path.Combine(stage,"verify-history");Directory.CreateDirectory(check);
+                string script=Path.Combine(check,"bridge.gml");
+                File.WriteAllText(script,ArchivedTranslationComponents.ReferenceSource("GameMakerTranslationBridge.gml"),new UTF8Encoding(false));
+                Generate(check,script);
+                matches=Hash(Path.Combine(check,Path.GetFileName(output)))==Hash(previous);
+            }
+            if(!HasTransferred(exe)||!matches||Hash(inputs[2])!=Hash(InGame(exe,Owned[2])))
+                throw new IOException(LibraryComponentInventory.Refusal("历史组件与当前资源生成的目录不一致，已保留原文件。"));
+            var archived=new Ledger(Path.GetFullPath(exe),sourceHash,exeHash,"transferred",Owned.ToDictionary(p=>p,p=>Hash(InGame(exe,p))),saveName);
+            string backup=Path.Combine(Storage(exe),"transferred-"+Guid.NewGuid().ToString("N"));
+            foreach(var (relative,oldHash) in archived.Files)
+            {
+                string copy=Path.Combine(backup,relative);Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(InGame(exe,relative),copy);
+                if(Hash(copy)!=oldHash)throw new IOException("组件备份失败，未安装。");
+            }
+            PortableDataStorage.WriteJson(Record(exe),archived);
+            Restore(exe);
+        }
         PortableDataStorage.WriteJson(Record(exe),record);
         try {for(int i=0;i<Owned.Length;i++){string dest=InGame(exe,Owned[i]);Directory.CreateDirectory(Path.GetDirectoryName(dest)!);File.Copy(inputs[i],dest,false);}}
         catch{try{Restore(exe);}catch{}throw;}
@@ -319,12 +397,27 @@ internal static class GameMakerGameAdapter
     }
 }
 
-internal sealed class GameMakerTranslationConnection : IEmbeddedTranslationConnection
+internal sealed class GameMakerTranslationConnection : IResumableTranslationMailbox
 {
+    public TranslationMailbox Mailbox { get; }
+    public void Remember(GameInfo game)
+    {
+        if(Connected&&peer!=null)Mailbox.Arm(game,peer,folder,secret,id);
+    }
+
     private readonly string exe,folder,io,sessionId=Guid.NewGuid().ToString("N"),secret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly SemaphoreSlim gate=new(1,1);private readonly CancellationTokenSource lifetime=new();
     private Process? peer;private int id;private bool ready,disposed;
-    internal GameMakerTranslationConnection(string exe){
+    internal GameMakerTranslationConnection(string exe):this(exe,null){}
+    internal GameMakerTranslationConnection(string exe,TranslationMailbox? resume){
+        Mailbox=resume??new TranslationMailbox();
+        if(resume!=null)
+        {
+            secret=resume.ResumeRecord.Secret;
+            id=resume.FirstId;
+        }
+
+        if(resume!=null)sessionId=Path.GetFileName(resume.ResumeRecord.Directory);
         this.exe=Path.GetFullPath(exe);folder=GameMakerGameAdapter.InGame(exe,".fusion-gamemaker/sessions/"+sessionId);Directory.CreateDirectory(folder);
         var env=new ProcessStartInfo(exe);GameTestCopyEnvironment.Apply(env);
         string local=env.Environment["LOCALAPPDATA"]??Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -346,9 +439,11 @@ internal sealed class GameMakerTranslationConnection : IEmbeddedTranslationConne
     private void RemoveStartup(){try{File.Delete(Path.Combine(folder,"startup.json"));}catch(IOException){}catch(UnauthorizedAccessException){}}
     public bool Connected=>ready&&!disposed&&peer is not null&&!peer.HasExited;
     public void PrimeStartup(IReadOnlyDictionary<string,string> entries){
+        var overflow=new List<string>();
         var accepted=new Dictionary<string,string>(StringComparer.Ordinal);long bytes=1024;
-        foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0'))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>30L*1024*1024||accepted.Count>=100000)break;accepted[p.Key]=p.Value;bytes+=cost;}
+        foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0'))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>30L*1024*1024||accepted.Count>=100000){overflow.Add(p.Key);continue;}accepted[p.Key]=p.Value;bytes+=cost;}
         File.WriteAllText(Path.Combine(folder,"startup.json"),JsonSerializer.Serialize(new{secret,entries=accepted}),new UTF8Encoding(false));
+        EmbeddedStartupTail.For(this).Set(accepted.Count,overflow);
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true){
         if(!GameMakerGameAdapter.IsInstalled(exe))throw new IOException("翻译资源不完整或游戏已更新，请重新应用翻译。");
@@ -392,7 +487,7 @@ internal sealed class GameMakerTranslationConnection : IEmbeddedTranslationConne
         bool fontRequest=request["op"]?.GetValue<string>()=="fontPreferences";
         try{if(!Connected)throw new IOException("游戏连接已关闭。");
             if(fontRequest)request=GameMakerFontPolicy.Stage(exe,io,request);
-            ct.Token.ThrowIfCancellationRequested();int current=++id;request["id"]=current;request["secret"]=secret;string text=request.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
+            ct.Token.ThrowIfCancellationRequested();int current=Mailbox.Advance(ref id);request["id"]=current;request["secret"]=secret;string text=request.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
             await GodotFileTransport.PublishAsync(Path.Combine(io,"request.json"),text,ct.Token);
             string response=Path.Combine(io,"response-"+current+".json");
             while(true){ct.Token.ThrowIfCancellationRequested();if(!Connected)throw new IOException("游戏连接已关闭。");if(await GodotFileTransport.ReadJsonAsync(response,ct.Token) is {} raw){var r=NormalizeNumbers(raw);if(r.GetProperty("id").GetInt32()==current){if(r.GetProperty("secret").GetString()!=secret)throw new IOException("游戏未接受翻译请求。");try{File.Delete(response);}catch(IOException){}if(!r.GetProperty("ok").GetBoolean())throw new GameDataOperationException(r.TryGetProperty("error",out var error)&&error.ValueKind==JsonValueKind.String?error.GetString()!:"游戏未接受翻译请求。");return r.GetProperty("result").Clone();}}await Task.Delay(20,ct.Token);}
@@ -403,5 +498,5 @@ internal sealed class GameMakerTranslationConnection : IEmbeddedTranslationConne
             gate.Release();
         }
     }
-    public void Dispose(){if(disposed)return;disposed=true;try{File.WriteAllText(Path.Combine(io,"stop"),secret);}catch(IOException){}catch(UnauthorizedAccessException){}RemoveStartup();lifetime.Cancel();peer?.Dispose();}
+    public void Dispose(){if(disposed)return;disposed=true;if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(io,"stop"),secret);}catch(IOException){}catch(UnauthorizedAccessException){}RemoveStartup();Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();}
 }

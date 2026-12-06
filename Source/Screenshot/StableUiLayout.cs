@@ -29,7 +29,7 @@ internal sealed class SettingsPage : BufferedPage
 // The screenshot workspace owns local buffering and selects its own policy.
 internal sealed class WorkspacePageHost : BufferedPage
 {
-    private bool compositeChildren = !WpfWorkspace.Enabled;
+    private bool compositeChildren = false;
     internal bool CompositeChildren
     {
         get => compositeChildren;

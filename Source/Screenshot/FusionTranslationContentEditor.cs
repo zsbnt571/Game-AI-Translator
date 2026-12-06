@@ -14,19 +14,14 @@ public sealed partial class MainForm
     { if (!_applyingSettings && !_loadingFusion && _translationContentLoaded) UpdateTranslationContentStatus(); }
     private string TranslationContentMessage
     {
-        set { if (WpfWorkspace.Enabled) _contentDraft.Status = value; else _translationContentStatus.Text = value; }
+        set { _contentDraft.Status = value; }
     }
-    private readonly Label _translationContentStatus=WpfWorkspace.Enabled ? null! : Info("");
-    private readonly GameActionButton _saveTranslationContentButton=WpfWorkspace.Enabled ? null! : new("保存翻译内容")
-        {Name="SaveTranslationContent",Primary=true,MinimumLogicalWidth=136};
     private bool _translationContentLoaded,_guardingTranslationContent;
     private bool _characterEnhancementNeedsApply;
     private int _characterEnhancementApplyRevision;
-    private TranslationContentSettings ReadTranslationContentDraft()=>WpfWorkspace.Enabled?_contentDraft.Snapshot():TranslationContentSettings.From(UiSettings);
+    private TranslationContentSettings ReadTranslationContentDraft()=>_contentDraft.Snapshot();
     private bool TranslationContentHasChanges=>_translationContentLoaded&&_fusion is not null&&
         ReadTranslationContentDraft().Identity!=_fusion.State.TranslationContent!.Identity;
-    private bool IsTranslationContentControl(object? sender)=>new object[]{_targetLanguageBox,_sourceLanguageBox,
-        _sourceLanguageChoices,_translationStyleBox,_customPromptBox,_preserveIdentifiersBox,_preserveNumbersBox,_preserveVariablesBox,_characterGenderEnhancementBox}.Contains(sender!);
 
     private void LoadTranslationContentToControls()
     {
@@ -35,19 +30,7 @@ public sealed partial class MainForm
         try
         {
             content.ApplyTo(_translationOptions);
-            if (WpfWorkspace.Enabled) _contentDraft.Load(content);
-            else
-            {
-            _targetLanguageBox.SelectedItem=UiTargetLanguageDisplay.DisplayFromCode(content.TargetLanguage);
-            _sourceLanguageBox.SelectedIndex=(int)content.SourceLanguage;
-            _sourceLanguageChoices.SelectLanguages(content.SourceLanguages);
-            TranslationStyleSelection.Select(_translationStyleBox,content.TranslationStyle);
-            _translationStyleDescription.Text=TranslationStylePolicy.Description(content.TranslationStyle);
-            _customPromptBox.Text=content.CustomTranslationPrompt;
-            _preserveIdentifiersBox.Checked=content.PreserveIdentifiers;
-            _preserveNumbersBox.Checked=content.PreserveNumbers;_preserveVariablesBox.Checked=content.PreserveVariables;
-            _characterGenderEnhancementBox.Checked=content.CharacterGenderEnhancementEnabled;
-            }
+            _contentDraft.Load(content);
             _translationContentLoaded=true;
         }
         finally { _applyingSettings=previous; }
@@ -111,21 +94,11 @@ public sealed partial class MainForm
         _guardingTranslationContent=true;
         try
         {
-            if(WpfWorkspace.Enabled)
-            {
                 using var native=new NativeProfileDialog("翻译内容有未保存的修改","翻译内容有未保存的修改","保存目标语言、原文组合、风格、提示词、文字保护和角色增强；也可以放弃修改，或取消并继续编辑。",false);
                 var choice=native.ShowDialog(this);
                 if(choice==DialogResult.Cancel)return false;
                 if(choice==DialogResult.Yes)return SaveTranslationContentEditor();
                 LoadTranslationContentToControls();return true;
-            }
-            using var dialog=new ProfileDialogForm("翻译内容有未保存的修改","翻译内容有未保存的修改",
-                "保存目标语言、原文组合、风格、提示词、文字保护和角色增强；也可以放弃修改，或取消并继续编辑。",UiSettings,false)
-                {Name="UnsavedTranslationContentDialog"};
-            var result=ModalSafety.Show(this,dialog);
-            if(result==DialogResult.Cancel)return false;
-            if(result==DialogResult.Yes)return SaveTranslationContentEditor();
-            LoadTranslationContentToControls();return true;
         }
         finally { _guardingTranslationContent=false; }
     }

@@ -135,7 +135,7 @@ internal sealed class ScreenshotHistorySession : IScreenshotHistorySession, IDis
                 if (previous.Item is not null && previous.Item.ThumbnailJpeg.AsSpan().SequenceEqual(item.ThumbnailJpeg)) { next.Add((item, previous.Thumbnail)); continue; }
                 previous.Thumbnail?.Dispose(); Bitmap thumbnail;
                 try { using var stream = new MemoryStream(item.ThumbnailJpeg); using var image = Image.FromStream(stream); thumbnail = new(image); }
-                catch { thumbnail = new(86, 53); using var graphics = Graphics.FromImage(thumbnail); graphics.Clear(ScreenshotRebuildStyle.Palette.Control); }
+                catch { thumbnail = new(86, 53); using var graphics = Graphics.FromImage(thumbnail); graphics.Clear(ScreenshotWorkspaceStyle.Palette.Control); }
                 next.Add((item, thumbnail)); DecodeCount++;
             }
             foreach (var queue in remaining.Values) foreach (var card in queue) card.Thumbnail.Dispose();

@@ -2,7 +2,6 @@ namespace ScreenshotTranslationUiTester;
 
 public sealed partial class RecognitionRegionEditorForm : DesktopForm
 {
-    internal override bool UsesNativePresentation=>true;
     private enum Tool { Select, Create, Polygon }
     private readonly Bitmap _image;
     private readonly RegionEditorSession _session;

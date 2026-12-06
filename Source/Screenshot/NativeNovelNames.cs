@@ -13,7 +13,7 @@ public sealed partial class MainForm
 
     private void EnsureNativeNovelNames()
     {
-        if(!WpfWorkspace.Enabled||_selectedGame is not {} game||!NovelModification(game)||NovelSession() is not {} session)return;
+        if((_selectedGame is not {} game)||!NovelModification(game)||NovelSession() is not {} session)return;
         ApiSettings settings;
         try{settings=_fusion!.GameSettings(_appliedDesktopSettings,game.ExePath);}catch(InvalidOperationException){return;}
         string identity="game-target|"+FusionConfiguration.TranslationIdentity(settings);

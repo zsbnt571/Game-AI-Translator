@@ -84,7 +84,7 @@ internal sealed partial class TranslationWorkspaceStore
         bool edition=settings.TranslationEditionId.Length>0;
         if(edition&&!Guid.TryParseExact(settings.TranslationEditionId,"N",out _))throw new IOException("译文版本标识无效。");
         string filename=edition?hash+"-"+settings.TranslationEditionId+".json":hash+".json";
-        string path=Path.Combine(TranslationRoute.DataRoot(exe),"translation-workspace",filename);
+        string path=Path.Combine(TranslationCacheReset.TextRoot(exe),"translation-workspace",filename);
         return stores.GetOrAdd(path,_=>{
             var table=SourceLocaleTranslations.For(exe,settings);
             var last=new GameSourceLanguageTracker(exe);
@@ -401,7 +401,7 @@ internal sealed partial class TranslationWorkspaceStore
                 value.CustomTranslationPrompt=value.CustomTranslationPrompt[..^value.RequestTermsGuidance.Length];
             value.RequestTermsGuidance="";value.RequestTerms=snapshot;value.RequestNames=names;value.NameTitleSources=titles;
         }
-        if(CharacterGenderEnhancementPolicy.Applies(single)&&doc.GameExecutable.Length>0)
+        if(doc.GameExecutable.Length>0)
         {
             var profiles=GameCharacterProfiles.For(doc.GameExecutable);
             if(profiles.HasManualGender)
@@ -530,8 +530,7 @@ internal sealed partial class TranslationWorkspaceStore
             var receipt=new IssueRevalidation(DateTime.UtcNow,action,revision,version,previous){ReplacementIssue=replacement};
             // CreateNew prevents a simultaneous session from overwriting the
             // original evidence. Flush the receipt before removing the row.
-            using var stream=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.Read);
-            JsonSerializer.Serialize(stream,receipt,new JsonSerializerOptions{WriteIndented=true});stream.Flush(true);
+            TranslationStorage.WriteBytes(file,JsonSerializer.SerializeToUtf8Bytes(receipt,new JsonSerializerOptions{WriteIndented=true}),overwrite:false);
             return true;
         }
         catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or JsonException)

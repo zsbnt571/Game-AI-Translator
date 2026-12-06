@@ -9,7 +9,7 @@ internal static class WpfNativeMenus
     private static readonly Dictionary<ToolStripDropDown, WC.ContextMenu> OpenMenus = [];
     internal static bool Close(ToolStripDropDown model) { if (!OpenMenus.Remove(model, out var view)) return false; view.IsOpen = false; return true; }
     internal static bool InterceptOpening(ToolStripDropDown model, System.ComponentModel.CancelEventArgs args)
-    { if (Preparing.Contains(model) || args.Cancel || !WpfWorkspace.Enabled) return false; args.Cancel = Show(model); return args.Cancel; }
+    { if (Preparing.Contains(model) || args.Cancel) return false; args.Cancel = Show(model); return args.Cancel; }
     internal static WC.ContextMenu Create(ToolStripDropDown? model)
     {
         var menu = new WC.ContextMenu(); menu.Resources.MergedDictionaries.Add(WpfThemeResources.Create()); WpfThemeResources.Apply(menu.Resources);
@@ -76,7 +76,7 @@ internal static class WpfNativeMenus
     }
     internal static bool Show(ToolStripDropDown model, Control? anchor = null, Point? point = null, W.FrameworkElement? nativeAnchor = null)
     {
-        if (!WpfWorkspace.Enabled || W.Application.Current is null) return false;
+        if (W.Application.Current is null) return false;
         if (OpenMenus.Remove(model, out var previous)) previous.IsOpen = false;
         var opening = new System.ComponentModel.CancelEventArgs(); Preparing.Add(model);
         try { model.GetType().GetMethod("OnOpening", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.Invoke(model, [opening]); }

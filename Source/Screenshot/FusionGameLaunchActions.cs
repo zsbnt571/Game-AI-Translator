@@ -37,7 +37,11 @@ internal sealed class DesktopGameLaunchOperations : IGameLaunchOperations
 public sealed partial class MainForm
 {
     private IGameLaunchOperations _gameLaunchOperations = new DesktopGameLaunchOperations();
-    private Task RunGameActionAsync(string action)=>!_gameDetecting&&_selectedGame is {} game?RunGameActionForAsync(game,action):Task.CompletedTask;
+    private Task RunGameActionAsync(string action)
+    {
+        if(_gameDetecting||_selectedGame is not {} game)return Task.CompletedTask;
+        return action=="restore"?CleanGameAsync(game,GameCleanupAction.Component):RunGameActionForAsync(game,action);
+    }
     private Task LaunchOrdinaryGameSessionAsyncFor(GameInfo game,bool explicitModification=false)=>RunGameActionForCoreAsync(game,"plain",explicitModification);
     private Task RunGameActionForAsync(GameInfo game,string action)=>RunGameActionForCoreAsync(game,action,false);
     private async Task RunGameActionForCoreAsync(GameInfo game,string action,bool explicitModification)

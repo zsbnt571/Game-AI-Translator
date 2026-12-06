@@ -39,8 +39,7 @@ internal sealed class GameMediaStore
         if(Directory.Exists(selected)||File.Exists(selected))selected=Path.Combine(parent,name+" ("+id.ToString("N")[..8]+")");
         for(int suffix=2;Directory.Exists(selected)||File.Exists(selected);suffix++)selected=Path.Combine(parent,name+" ("+id.ToString("N")[..8]+"-"+suffix+")");
         CheckPath(selected);Directory.CreateDirectory(selected);CheckPath(selected);
-        using(var file=new FileStream(Path.Combine(selected,".fusion-game-id"),FileMode.CreateNew,FileAccess.Write,FileShare.None))
-        using(var writer=new StreamWriter(file)){writer.Write(id.ToString("N"));writer.Flush();file.Flush(true);}
+        TranslationStorage.WriteBytes(Path.Combine(selected,".fusion-game-id"),System.Text.Encoding.UTF8.GetBytes(id.ToString("N")),overwrite:false);
         return selected;
     }
     internal static void CheckPath(string path)
@@ -92,17 +91,14 @@ internal sealed class GameMediaStore
     internal void Commit(GameMediaEntry entry)
     {
         if(!Valid(entry)||!File.Exists(FilePath(entry.FileName)))throw new IOException("媒体文件尚未保存完成。");
-        var metadata=FilePath(entry.FileName+".json");var temp=FilePath(entry.FileName+".json.writing");
-        using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-        {JsonSerializer.Serialize(stream,entry);stream.Flush(true);}
-        File.Move(temp,metadata,false);
+        var metadata=FilePath(entry.FileName+".json");
+        TranslationStorage.WriteBytes(metadata,JsonSerializer.SerializeToUtf8Bytes(entry),overwrite:false);
     }
     internal GameMediaEntry SaveScreenshot(Bitmap image)
     {
-        var name=NewName("screenshot",".png");var file=FilePath(name);var temp=FilePath(name+".writing");
-        using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-        {image.Save(stream,ImageFormat.Png);stream.Flush(true);}
-        File.Move(temp,file,false);var entry=new GameMediaEntry(name,"screenshot",DateTimeOffset.UtcNow,image.Width,image.Height);
+        var name=NewName("screenshot",".png");var file=FilePath(name);
+        PortableDataStorage.WriteEncoded(file,stream=>image.Save(stream,ImageFormat.Png),overwrite:false);
+        var entry=new GameMediaEntry(name,"screenshot",DateTimeOffset.UtcNow,image.Width,image.Height);
         Commit(entry);return entry;
     }
 }

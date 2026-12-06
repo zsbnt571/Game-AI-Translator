@@ -13,8 +13,6 @@ public sealed partial class MainForm
     private readonly HashSet<string> _commonModificationBusy=new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _modificationRevoking=new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,Task> _modificationRevocations=new(StringComparer.OrdinalIgnoreCase);
-    private Button? _commonModificationToggle;
-    private Label? _commonModificationStatus;
 
     private static bool HasDataModification(GameInfo game)=>game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz" or "renpy"||NovelModification(game);
     private GameDataSession? ModificationSession(GameInfo game)=>game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz"?_dataSessions.GetValueOrDefault(game.ExePath):
@@ -116,9 +114,7 @@ public sealed partial class MainForm
                 _ = RevokeModificationSpeedAsync(game);
             }
         }
-        if(_commonModificationToggle is null)return;
-        var state=NativeCommonModificationAction;_commonModificationToggle.Text=state.Text;_commonModificationToggle.Enabled=state.Enabled;
-        if(_commonModificationStatus is not null)_commonModificationStatus.Text=NativeCommonModificationStatus;
+
     }
     private async Task ToggleCommonModificationAsync()
     {

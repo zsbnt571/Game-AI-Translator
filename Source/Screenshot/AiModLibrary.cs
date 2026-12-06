@@ -236,7 +236,7 @@ internal sealed class AiModLibrary
             byte[] before = ReadVerified(target, m.OriginalSha256), after = ReadPayload(m);
             string backup = Local(id, "original.bin");
             if (File.Exists(backup)) ReadVerified(backup, m.OriginalSha256);
-            else AtomicNew(backup, before);
+            else WriteLocal(backup, before, overwrite: false);
             if (Hash(ReadBounded(backup, MaximumFileBytes)) != m.OriginalSha256) throw Error("mod_backup_failed");
             Apply(m, target, before, after, "install", "installed", isGameRunning);
             return Entry(m);
@@ -318,7 +318,7 @@ internal sealed class AiModLibrary
         string dir = Local(m.Id, "");
         if (Directory.Exists(dir)) throw Error("mod_destination_exists");
         Directory.CreateDirectory(dir);
-        AtomicNew(Local(m.Id, "replacement.bin"), payload);
+        WriteLocal(Local(m.Id, "replacement.bin"), payload, overwrite: false);
         SaveManifest(m);
     }
 
@@ -363,7 +363,7 @@ internal sealed class AiModLibrary
         WriteLocal(Local(id, "transaction.json"), JsonSerializer.SerializeToUtf8Bytes(journal, JsonOptions));
         // Keep failure/transaction history; later success does not erase it.
         if (journal.State != "prepared")
-            AtomicNew(Local(id, "transaction-" + Guid.NewGuid().ToString("N") + ".json"), JsonSerializer.SerializeToUtf8Bytes(journal, JsonOptions));
+            WriteLocal(Local(id, "transaction-" + Guid.NewGuid().ToString("N") + ".json"), JsonSerializer.SerializeToUtf8Bytes(journal, JsonOptions), overwrite: false);
     }
     private byte[] ReadPayload(Manifest m)
     {
@@ -495,11 +495,10 @@ internal sealed class AiModLibrary
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(bytes); stream.Flush(true);
     }
-    private static void WriteLocal(string target, byte[] bytes)
+    private static void WriteLocal(string target, byte[] bytes, bool overwrite = true)
     {
         CheckLinks(target);
-        if (!File.Exists(target)) { AtomicNew(target, bytes); return; }
-        ReplaceFile(target, bytes);
+        TranslationStorage.WriteBytes(target, bytes, overwrite: overwrite);
     }
     private static void ReplaceFile(string target, byte[] bytes)
     {

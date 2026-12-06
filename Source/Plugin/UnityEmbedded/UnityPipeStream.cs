@@ -16,6 +16,12 @@ namespace Fusion.UnityEmbedded
         volatile bool disposed;
         UnityPipeStream(SafeFileHandle handle){this.handle=handle;}
 
+        internal static bool AvailableForResume(string name)
+        {
+            return !string.IsNullOrEmpty(name)&&name.Length<=200&&name.IndexOfAny(new[]{'\\','/','\0'})<0&&
+                WaitNamedPipe("\\\\.\\pipe\\"+name,1);
+        }
+
         internal static UnityPipeStream Connect(string name,int timeoutMilliseconds,Func<bool> cancelled)
         {
             if(string.IsNullOrEmpty(name)||name.Length>200||name.IndexOfAny(new[]{'\\','/','\0'})>=0)throw new ArgumentException("Invalid local pipe name.","name");

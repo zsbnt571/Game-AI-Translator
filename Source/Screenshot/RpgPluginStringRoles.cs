@@ -14,6 +14,21 @@ internal static partial class RpgPluginLiterals
     {
         string At(int i)=>i>=0 && i<ts.Count?ts[i].Value:"";
         bool Subscript(int i)=>i>0 && At(i)=="[" && (ts[i-1].Kind=='i' && At(i-1) is not ("return" or "yield") || At(i-1) is "]" or ")" or "?.");
+        // A one-expression accessor can prove that a parameter is a property key.
+        // Accept only an indexed this-field, with no calls, branches or string production.
+        var lookupArguments=new Dictionary<string,int>(StringComparer.Ordinal);
+        for(int f=0;f<ts.Count;f++)
+        {
+            if((f&1023)==0)check();
+            if(At(f)!="function"||At(f-1)!="="||At(f-3)!="."||At(f+1)!="("||pair[f+1]<=f+1)continue;
+            int end=pair[f+1],body=end+1;
+            if(At(body)!="{"||pair[body]<=body||pair[body]-body>24||At(body+1)!="return"||At(body+2)!="this"||At(body+3)!=".")continue;
+            int stop=pair[body]-1;if(At(stop)==";")stop--;
+            if(At(stop)!="]"||At(stop-2)!="["||ts[stop-1].Kind!='i')continue;
+            if(Enumerable.Range(body+2,stop-body-1).Any(j=>ts[j].Kind!='i' && At(j) is not ("." or "[" or "]")))continue;
+            for(int j=f+2;j<end;j+=2)
+                if(At(j)==At(stop-1))lookupArguments[At(f-2)]=(j-f-2)/2;
+        }
         var omit=new HashSet<int>();
         var wrappers=new HashSet<string>(StringComparer.Ordinal);
         var braces=new Stack<int>();
@@ -51,6 +66,20 @@ internal static partial class RpgPluginLiterals
             string name=At(i);
             if(ts[i].Kind=='p'&&name=="{"&&pair[i]>i){braces.Push(i);continue;}
             if(ts[i].Kind!='i')continue;
+            if(At(i+1)=="("&&pair[i+1]>i+1)
+            {
+                if(name=="alert"&&i+2<ts.Count&&ts[i+2].Kind=='s'&&Regex.IsMatch(At(i+2),
+                    @"\b(?:package\.json|(?:update|check|configure)\s+(?:the\s+)?(?:plugin\s+)?parameters?\s+(?:for|of)|(?:plugin|script)\s+(?:load|initialization)\s+error)\b",
+                    RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))omit.Add(i+2);
+                int slot=name=="setNamespace"?1:At(i-1)=="."&&At(i-2)=="this"?lookupArguments.GetValueOrDefault(name,-1):-1;
+                if(slot>=0)
+                {
+                    int arg=i+2;
+                    for(int n=0;n<slot&&arg<pair[i+1];n++)
+                    {while(arg<pair[i+1]&&At(arg)!=",")arg=pair[arg]>arg?pair[arg]+1:arg+1;arg++;}
+                    if(arg<pair[i+1]&&ts[arg].Kind=='s'&&At(arg+1) is "," or ")")omit.Add(arg);
+                }
+            }
             if(At(i+1)=="=" && (i==0||At(i-1)!=".") && braces.TryPeek(out var block))
                 bindings[(block,name)]=i+2;
             if(At(i+1)=="=" && TechnicalVariable.IsMatch(name))OmitValue(i+2);

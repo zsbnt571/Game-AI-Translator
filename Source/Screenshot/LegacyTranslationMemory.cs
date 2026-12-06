@@ -85,6 +85,15 @@ internal static class LegacyTranslationMemory
                     output.Write(original);if(original.Length>0&&original[^1]!=10)output.WriteByte(10);
                     output.Write(Encoding.UTF8.GetBytes(suffix.ToString()));output.Flush(true);
                 }
+                using(var expected=IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+                {
+                    expected.AppendData(original);
+                    if(original.Length>0 && original[^1]!=10)expected.AppendData(new byte[]{10});
+                    expected.AppendData(Encoding.UTF8.GetBytes(suffix.ToString()));
+                    using var check=File.OpenRead(pending);
+                    if(!SHA256.HashData(check).AsSpan().SequenceEqual(expected.GetHashAndReset()))
+                        throw new IOException("Translation memory verification failed.");
+                }
                 if(File.Exists(path))
                 {
                     if(!File.ReadAllBytes(path).AsSpan().SequenceEqual(original))throw new IOException("译文正在变化，未合并。");

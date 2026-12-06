@@ -66,14 +66,24 @@ internal static class GodotOverrideConfiguration
         // party are not silently discarded or confused with a different path.
         return(matches[0],value);
     }
-    private static bool Equal(string? a,string b)
+    private static bool Equal(string? a,Entry entry)
     {
+        string b=entry.Value;
         if(a==b)return true;
-        try{return a is not null&&a.StartsWith('"')&&b.StartsWith('"')&&JsonSerializer.Deserialize<string>(a)==JsonSerializer.Deserialize<string>(b);}catch(JsonException){return false;}
+        if(a is null||!a.StartsWith('"')||!b.StartsWith('"'))return false;
+        try
+        {
+            var actual=JsonSerializer.Deserialize<string>(a);
+            var expected=JsonSerializer.Deserialize<string>(b);
+            if(entry.Section=="autoload"&&entry.Key=="FusionTranslation"&&actual?.StartsWith('*')==true&&expected?.StartsWith('*')==true)
+                return string.Equals(actual.Replace((char)92,'/'),expected.Replace((char)92,'/'),StringComparison.OrdinalIgnoreCase);
+            return actual==expected;
+        }
+        catch(JsonException){return false;}
     }
     internal static bool Owns(string text,Entry[] entries)
     {
-        try{var lines=Parse(text);return entries.All(e=>Equal(Find(lines,e).Value,e.Value));}catch(IOException){return false;}
+        try{var lines=Parse(text);return entries.All(e=>Equal(Find(lines,e).Value,e));}catch(IOException){return false;}
     }
     internal static (string Text,Entry[] Entries) Install(string text,Entry[] entries)
     {

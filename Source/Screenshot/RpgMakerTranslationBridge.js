@@ -1,8 +1,85 @@
 /* Fusion RPG MV/MZ text cache and display hooks. Game data and saves stay original. */
 function createFusionRpgTranslation(g) {
     "use strict";
+    var startupId="",reconciling=false,allowLive=true,rawExact=Object.create(null),exactVariants=Object.create(null);
+    var displayObservations=new Set(),reportedDisplays=new Set();
+    // Some plugins draw a growing string on another bitmap, outside updateMessage.
+    // Compare to the current authored page before consulting any translation table.
+    var blockedPaths=Object.create(null),seenSamples=Object.create(null),openingPages=[],sourcePaths=Object.create(null);
+    function blockFragment(path,value){
+        var row=blockedPaths[path]||(blockedPaths[path]={n:0,s:[]});row.n++;
+        if((seenSamples[path]||0)<5){
+            var chars=Array.from(value);row.s.push({length:chars.length,start:chars.slice(0,20).join("")});
+            seenSamples[path]=(seenSamples[path]||0)+1;
+        }
+    }
+    var pageEvents=[],pageSerial=0,lastStandard=null,aheadTickets=new WeakMap(),selectedTicket=0;
+    function evidence(kind,page,source,extra){
+        if(!page||!source||source.length>6000||pageEvents.length>=512)return;
+        if(!page.evidenceId)page.evidenceId=++pageSerial;
+        var row={kind:kind,id:page.evidenceId,text:source,at:Date.now()};
+        if(extra)Object.assign(row,extra);
+        pageEvents.push(row);
+    }
+    function finishedPage(page,source,ready){
+        if(!page||!source||page.evidenceFinish===source)return;
+        page.evidenceFinish=source;
+        evidence("finish",page,source,{ready:!!ready,catalog:!!page.matched,seen:page.evidenceStart||page.changedAt||Date.now()});
+    }
+    function paintedPage(page,source){
+        if(!page||!source||page.evidencePaint===source)return;
+        page.evidencePaint=source;evidence("paint",page,source);
+    }
+    function takeRevealReport(){
+        var report={blocks:blockedPaths,pages:openingPages,customPaint:paintTotals,pageEvents:pageEvents.splice(0)};blockedPaths=Object.create(null);openingPages=[];return report;
+    }
+    function revealingFragment(value,path){
+        var message=activeMessage(),state=message&&message._textState;
+        if(!state||typeof value!=="string"||!value||typeof state.text!=="string")return false;
+        var page=message._fusionOriginal;
+        if(!page||value===page||value===state.text)return false;
+        if(state._fusionFragmentPage!==page){
+            state._fusionFragmentPage=page;
+            state._fusionAuthoredLines=key(page).split("\n").concat(key(state.text).split("\n"));
+        }
+        var partial=state._fusionAuthoredLines.some(function(line){return value.length<line.length&&line.indexOf(value)===0;});
+        if(partial)blockFragment(path,value);return partial;
+    }
+    function recordDisplay(source){
+        if(revealingFragment(source,"rpg.recordDisplay"))return;
+        if(typeof source!=="string"||source.length<1||source.length>6000||reportedDisplays.has(source)||displayObservations.size>=256)return;
+        displayObservations.add(source);
+    }
+    function takeDisplayObservations(){
+        var seen=Array.from(displayObservations);displayObservations.clear();
+        if(reportedDisplays.size>50000)reportedDisplays.clear();
+        seen.forEach(function(s){reportedDisplays.add(s);});return seen;
+    }
+    function rememberExact(source,target){
+        var normalized=key(source);
+        exactStartup[source]=target;
+        if(startupId){
+            if(normalized!==source&&!Object.prototype.hasOwnProperty.call(rawExact,source))
+                (exactVariants[normalized]||(exactVariants[normalized]=[])).push(source);
+            rawExact[source]=target;
+        }
+        if(normalized!==source&&exactStartup[normalized]===undefined)exactStartup[normalized]=key(target);
+    }
+    function forgetExact(source){
+        var normalized=key(source);
+        delete rawExact[source];delete exactStartup[source];
+        var variants=exactVariants[normalized];
+        if(variants){
+            variants=variants.filter(function(v){return v!==source;});
+            if(variants.length)exactVariants[normalized]=variants;else delete exactVariants[normalized];
+        }
+        if(rawExact[normalized]!==undefined)exactStartup[normalized]=rawExact[normalized];
+        else if(variants&&variants.length)exactStartup[normalized]=key(rawExact[variants[0]]);
+        else delete exactStartup[normalized];
+    }
     var enabled=false,cache=Object.create(null),outputs=Object.create(null),pending=Object.create(null),retry=Object.create(null),queue=[],windows=[],hooks=[],epoch=0,hookRevision=0,hookOwner={};
     var drawings=[],drawingBytes=0,replaying=false,rawAllText=null,displayDepth=0,localizedPlainOwner=null;
+    var splitMessages=Object.create(null),keepOriginal=Object.create(null);
     var creatingMessageContents=0;
     var messagePage=null,messageCanvas=null,messageDrawScope=null,messageReplaying=false;
     var messageFontResult={messageRedrawPending:false,messageRedrawn:false};
@@ -49,6 +126,7 @@ function createFusionRpgTranslation(g) {
             }
             body=body.replace(/<(?:br|line break)>/gi,wrapped?'\n':'');
         }
+        body=body.replace(/\\[.!|><^]/g,"");
         var fragments=body.split(/(\\C\[\d{1,3}\])/ig),color=0,runs=[];
         for(var i=0;i<fragments.length;i++){
             if(i%2){color=Number(fragments[i].slice(3,-1));continue;}
@@ -100,15 +178,25 @@ function createFusionRpgTranslation(g) {
         if(found===undefined)found=translated(selected);
         if(found===undefined)found=translated(displayBoundary(selected));
         if(g.Window_Message&&this instanceof g.Window_Message){
-            this._fusionLocalizedPage={raw:raw,source:selected};
-            this._fusionShownText=found===undefined?selected:found;
+            if(!this._fusionLocalizedPage||this._fusionLocalizedPage.raw!==raw||this._fusionLocalizedPage.source!==selected)
+                this._fusionLocalizedPage={raw:raw,source:selected};
+            this._fusionLocalizedPage.target=found;
+            this._fusionShownText=!this._fusionPresentation||this._fusionPresentation.skip?found===undefined?selected:found:selected;
             if(messagePage&&messagePage.owner===this)messagePage.painted=this._fusionShownText;
         }
         if(found===undefined){text(displayBoundary(selected),this,true);return displayed;}
+        if(startingMessage===this&&this._fusionPresentation&&!this._fusionPresentation.skip)return displayed;
         // The engine already parsed the source. Deliver equivalent escape
         // tokens to its painter without invoking the third-party converter again.
         return displayed.indexOf("\x1b")>=0?found.replace(/\\/g,"\x1b"):found;
     };}
+    function displayedPageText(message,raw){
+        var page=message._fusionLocalizedPage;
+        if(!page||page.raw!==raw)return messageText(raw);
+        if(!enabled)return page.source;
+        var value=translated(displayBoundary(page.source));
+        return value===undefined?(page.target===undefined?page.source:page.target):value;
+    }
     function messageText(source){
         if(localizationWrapper(source))return source;
         if(!enabled||!characters)return text(source,null,true);
@@ -154,7 +242,7 @@ function createFusionRpgTranslation(g) {
         // backslashes. A literal \\V marker must never read a game variable.
         var escaped=value.replace(/\\/g,"\x1b").replace(/\x1b\x1b/g,"\x00");
         for(var pass=0;pass<2;pass++)escaped=escaped.replace(/\x1bV\[(\d+)\]/gi,function(code,id){
-            try{return g.$gameVariables?String(g.$gameVariables.value(Number(id))):code;}catch(_){return code;}
+            try{var v=g.$gameVariables&&g.$gameVariables.value(Number(id));return v==null?code:String(v);}catch(_){return code;}
         });
         return escaped.replace(/\x1b([NP])\[(\d+)\]/gi,function(code,kind,id){
             id=Number(id);kind=kind.toUpperCase();
@@ -176,13 +264,73 @@ function createFusionRpgTranslation(g) {
         });
         return result===null?undefined:result;
     }
+    function lineNeedsLookup(line){
+        // Name/control-only lines belong to the engine, including actor substitution.
+        var body=line.replace(/\\(?:N(?:T|D)?(?:C|R|[1-5])?<[^<>\r\n]+>|[A-Z]+\[[^\]\r\n]*\])/gi,"").replace(/<[^<>\r\n]+>/g,"");
+        return valid(body);
+    }
+    var exactStartup=Object.create(null),lookupIndex=null;
+    function knownLabel(value){
+        if(!value||value.length>80)return false;
+        var actors=g.$dataActors;
+        if(actors&&actors.some(function(actor){return actor&&actor.name===value;}))return true;
+        var terms=g.$dataSystem&&g.$dataSystem.terms;
+        if(terms&&[terms.commands,terms.basic,terms.params].some(function(labels){return Array.isArray(labels)&&labels.indexOf(value)>=0;}))return true;
+        var message=g.$gameMessage;
+        return !!(message&&Array.isArray(message._choices)&&message._choices.indexOf(value)>=0);
+    }
+    function independent(a,b){
+        if(a.length>80||b.length>180)return false;
+        var title=/^[A-Z][A-Za-z’\x27-]*(?: [A-Z][A-Za-z’\x27-]*){0,3} (?:and|or|of|per|for|to|in|at|with) [A-Z][A-Za-z’\x27-]*(?: [A-Z][A-Za-z’\x27-]*){0,3}$/;
+        if(title.test(a)&&(/^[A-Z][A-Za-z’\x27-]+(?: (?:[A-Z][A-Za-z’\x27-]+|and|or|of|per|for|to|in|at|with)){1,6}$/.test(b)||/^[A-Z][a-z]+(?: [a-z]+){0,3} to [a-z]+\b/.test(b)))return true;
+        var parallel=/^(To|From|For|With|Without) [A-Z][A-Za-z’\x27 -]+$/,m=parallel.exec(a);
+        if(m&&b.indexOf(m[1]+" ")===0&&parallel.test(b))return true;
+        if(/^[A-Z]{2,}(?: [A-Z]{2,}){1,6}$/.test(a)&&/^[A-Z][a-z]/.test(b)&&/[.!?][\x22\x27”’)]*$/.test(b))return true;
+        return /^(?:it|he|she|we|they|you|i)(?:[\x27’](?:s|re|m|ve)| (?:is|are|was|were|have|has|will|can))\b/i.test(a)&&/^[a-z][a-z\x27’ -]{0,35} (?:doesn[\x27’]t|don[\x27’]t|didn[\x27’]t|isn[\x27’]t|aren[\x27’]t|cannot|can[\x27’]t) [a-z]/i.test(b);
+    }
+    function hardBreak(left,right){
+        left=left.trim();right=right.trim();
+        var marker=/^(?:【[^】]+】|[^\\\r\n:：]{1,70}[:：]|(?:\\[A-Za-z]+(?:\[[^\]]*\]|<[^>]*>)?|<[^>]+>|\s)+)$/i;
+        var item=/^(?:[•●◆]\s*|[-*]\s+|\d+[.)、]\s*)\S/;
+        return !left||!right||independent(left,right)||knownLabel(left)||knownLabel(right)||/[.!?。！？؟।॥…][\x22\x27”’»」』】）)\]]*$/.test(left)||marker.test(left)||marker.test(right)||item.test(left)||item.test(right);
+    }
+    function fold(left,right){
+        return left+(/\s$/.test(left)||/^\s/.test(right)||/[\u3040-\u30ff\u3400-\u9fff]$/.test(left)&&/^[\u3040-\u30ff\u3400-\u9fff]/.test(right)?"":" ")+right;
+    }
+    function paragraphs(value){
+        var lines=key(value).split("\n"),parts=[lines[0]];
+        for(var i=1;i<lines.length;i++){
+            if(hardBreak(lines[i-1],lines[i]))parts.push(lines[i]);
+            else parts[parts.length-1]=fold(parts[parts.length-1],lines[i]);
+        }
+        return parts;
+    }
+    function exact(source){return cache[source]===undefined?exactStartup[source]:cache[source];}
     function translated(value){
+        if(revealingFragment(value,"rpg.translated"))return undefined;
+        var stored=storedTranslation(value);
+        if(typeof value!=="string"||value.indexOf("\n")<0)return stored;
+        var parts=value.split(/(\r\n|[\r\n])/);
+        if(!parts.some(function(s,i){return !(i%2)&&keepOriginal[key(s)];}))return stored;
+        if(stored!==undefined){
+            var shown=stored.split(/(\r\n|[\r\n])/);
+            if(shown.length===parts.length){
+                for(var i=0;i<parts.length;i+=2)if(keepOriginal[key(parts[i])])shown[i]=parts[i];
+                return shown.join("");
+            }
+            return parts.map(function(s,i){if(i%2||keepOriginal[key(s)])return s;var t=storedTranslation(s);return t===undefined?s:t;}).join("");
+        }
+        return stored;
+    }
+    function storedTranslation(value){
+        if(keepOriginal[key(value)])return value;
         if(Object.prototype.hasOwnProperty.call(cache,value))return cache[value];
-        var normalized=key(value),result=cache[normalized];
+        if(Object.prototype.hasOwnProperty.call(exactStartup,value))return exactStartup[value];
+        var normalized=key(value),result=exact(normalized);
         if(result===undefined)result=templateTranslation(normalized);
         if(result===undefined&&normalized.indexOf("\n")>=0){
-            var lines=normalized.split("\n"),all=true;
-            result=lines.map(function(line){if(!valid(line))return line;var found=cache[line];if(found===undefined)found=templateTranslation(line);if(found!==undefined)return found;all=false;return line;}).join("\n");
+            var lines=paragraphs(normalized),all=true;
+            result=lines.map(function(line){if(!lineNeedsLookup(line)||keepOriginal[line])return line;var found=exact(line);if(found===undefined)found=templateTranslation(line);if(found!==undefined)return found;all=false;return line;}).join("\n");
             if(!all)result=undefined;
         }
         if(result!==undefined&&/<WordWrap>/i.test(value)&&!/<WordWrap>/i.test(result))result="<WordWrap>"+result;
@@ -198,7 +346,25 @@ function createFusionRpgTranslation(g) {
         function control(v){return !/^\\[VN]\[\d+\]$/i.test(v);}
         a=a.filter(control);b=b.filter(control);return a.every(function(v,i){return v===b[i];});
     }
-    function text(value,owner,priority) {
+    function labelParts(name){
+        return /^([^\\<>\[\]*+\r\n]{1,80}?)([ \t]*(?:\+[ \t]*)?\*[ \t]*)$/.exec(name);
+    }
+    function labelValue(name){
+        var parts=labelParts(name),base=parts?parts[1]:name,dedicated=translated(name);
+        if(base.length>48||/[.!?。！？]/.test(base)||base.trim().split(/\s+/).length>4)return dedicated;
+        var translation=dedicated===undefined&&parts?translated(base):dedicated;
+        if(typeof translation!=="string")return undefined;
+        var annotated=labelParts(translation);
+        return (annotated?annotated[1]:translation)+(parts?parts[2]:"");
+    }
+    function commandLabel(name,owner,priority){
+        if(!enabled||typeof name!=="string")return name;
+        var display=labelValue(name);if(display!==undefined)return display;
+        var parts=labelParts(name);if(parts){text(parts[1],owner,priority);return name;}
+        return text(name,owner,priority);
+    }
+    function text(value,owner,priority,path) {
+        if(revealingFragment(value,"rpg.text"))return value;
         if(!enabled||!valid(value)||localizationWrapper(value)||/^(?:Loading\s+)?(?:img|audio|movies|data|js)[\/\\].+\.(?:png|jpg|jpeg|webp|ogg|m4a|wav|webm|mp4|json|js)(?:\?\S*)?$/i.test(value.trim()))return value;
         if(characters&&characters.isOutput(value))return value;
         var found=translated(value);if(found!==undefined)return found;
@@ -208,6 +374,16 @@ function createFusionRpgTranslation(g) {
         // display value, not the marker or the script that assigned it. Reads
         // use the same bounded V/N/P/G expansion as cached templates; neither
         // the message data nor the underlying game variables are overwritten.
+        if(value.indexOf("\n")>=0){
+            var lines=paragraphs(value);
+            // Keep the page in its source language until all editable lines resolve.
+            // capture() reuses the normal host permission, deduplication and retry path.
+            // With no known lines, retain the host's whole-message lookup and context.
+            if(splitMessages[value]||(lines.length>1&&lines.some(knownLabel))||lines.some(function(line){return lineNeedsLookup(line)&&translated(line)!==undefined;})){
+                lines.forEach(function(line){if(lineNeedsLookup(line)&&translated(line)===undefined)text(line,owner,priority);});
+                return originalValue;
+            }
+        }
         var expanded=expand(value);
         if(expanded!==value){
             value=expanded;
@@ -217,7 +393,7 @@ function createFusionRpgTranslation(g) {
         if(owner){owner._fusionTexts=owner._fusionTexts||Object.create(null);owner._fusionTexts[value]=true;}
         if(Object.prototype.hasOwnProperty.call(cache,value))return cache[value];
         if(owner&&windows.indexOf(owner)<0&&windows.length<100)windows.push(owner);
-        if(!pending[value]&&(!retry[value]||retry[value]<Date.now())&&Object.keys(pending).length<256){pending[value]=true;if(priority)queue.unshift(value);else queue.push(value);}
+        if(allowLive&&!pending[value]&&(!retry[value]||retry[value]<Date.now())&&Object.keys(pending).length<256){pending[value]=true;sourcePaths[value]=path||"rpg.text";if(priority)queue.unshift(value);else queue.push(value);}
         return originalValue;
     }
     // Only look through straight-line Show Text commands in the active interpreter.
@@ -232,8 +408,8 @@ function createFusionRpgTranslation(g) {
         var list=interpreter._list,pos=interpreter._index,first=list&&list[pos],pages=[];
         if(!first||first.code!==101)return pages;
         var end=Math.min(list.length,pos+64);
-        while(pos<end&&pages.length<4){
-            var item=list[pos++];
+        while(pos<end&&pages.length<6){
+            var commandIndex=pos,item=list[pos++];
             if(!item||item.indent!==first.indent)break;
             if(item.code!==101){
                 // Comments, waits, sound and picture changes leave the event on this path.
@@ -248,38 +424,86 @@ function createFusionRpgTranslation(g) {
             }
             if(pos===end&&list[pos]&&list[pos].code===401)break;
             var source=key(lines.join("\n"));
-            if(valid(source)&&!localizationWrapper(source)&&pages.indexOf(source)<0)pages.push(source);
+            if(valid(source)&&!localizationWrapper(source)&&pages.indexOf(source)<0){
+                pages.push(source);
+                var tickets=aheadTickets.get(interpreter);
+                if(!tickets||tickets.list!==list){tickets={list:list,byIndex:new Map()};aheadTickets.set(interpreter,tickets);}
+                if(commandIndex===interpreter._index){
+                    selectedTicket=tickets.byIndex.get(commandIndex)||0;tickets.byIndex.delete(commandIndex);
+                }else if(!tickets.byIndex.has(commandIndex)){
+                    var ticket=++pageSerial;tickets.byIndex.set(commandIndex,ticket);
+                    evidence("ahead",{evidenceId:ticket},source,{ticket:ticket});
+                }
+            }
         }
         return pages;
     }
     function beginEventMessage(original){
         return function(){
-            if(enabled&&g.$gameMessage&&!g.$gameMessage.isBusy())messageAhead=eventMessages(this);
+            if(enabled&&g.$gameMessage&&!g.$gameMessage.isBusy()){selectedTicket=0;messageAhead=eventMessages(this);}
             return original.apply(this,arguments);
         };
     }
-    function pendingMessageStart(original){
-        return function(){
-            if(original.apply(this,arguments))return true;
-            var gameMessage=g.$gameMessage;
-            if(!enabled||this._textState||this.pause||!gameMessage||!rawAllText||!gameMessage.hasText||
-                !gameMessage.hasText()||(gameMessage.scrollMode&&gameMessage.scrollMode())||(this.isAnySubWindowActive&&this.isAnySubWindowActive()))return false;
-            var source=rawAllText.call(gameMessage);
-            if(typeof source!=="string"||localizationWrapper(source))return false;
-            var normalized=key(source);
-            if(!valid(normalized)||outputs[source]||translated(source)!==undefined)return false;
-            var requestKey=expand(normalized),now=Date.now();
-            if(!openingMessage||openingMessage.owner!==gameMessage||openingMessage.source!==source){
-                openingMessage={owner:gameMessage,source:source,requestKey:null,deadline:now+3000};
-            }
-            // text() queues the displayed actor name or variable value. A change before
-            // the first glyph must follow the same request without extending the wait.
-            if(openingMessage.requestKey!==requestKey){
-                openingMessage.requestKey=requestKey;
-                messageText(source);
-            }
-            return !!pending[requestKey]&&now<openingMessage.deadline;
-        };
+    var openingHealthy=false,healthUntil=0,openingKeep="";
+    function openingPolicy(q){
+        openingKeep=typeof q.openingKeep==="string"?q.openingKeep:"";
+        if(typeof q.openingHealthy==="boolean"){
+            openingHealthy=q.openingHealthy;healthUntil=Date.now()+1200;
+        }
+    }
+    function openingInput(win,page){
+        var input=g.Input,touch=g.TouchInput;
+        if((input&&input.isLongPressed&&input.isLongPressed("ok"))||
+           (touch&&touch.isLongPressed&&touch.isLongPressed()))return "longPress";
+        var skipping=[g.$gameSystem,g.$gameMessage,win,g.SceneManager&&g.SceneManager._scene].some(function(owner){
+            return owner&&["isSkip","isSkipping","isSkipMode","isFastForward","_autoSkip","_skipMode","_isSkipping"].some(function(name){
+                try{return owner[name]===true||typeof owner[name]==="function"&&owner[name]()===true;}catch(_){return false;}
+            });
+        });
+        if(skipping)return "skipMode";
+        var keys=["ok","cancel"];
+        var trigger=0;
+        if(input&&input.isTriggered){
+            if(input.isTriggered("ok"))trigger|=1;
+            if(input.isTriggered("cancel"))trigger|=2;
+        }
+        if(touch&&touch.isTriggered&&touch.isTriggered())trigger|=4;
+        if(touch&&touch.isCancelled&&touch.isCancelled())trigger|=8;
+        if(page.started==null){
+            page.inherited=!!(win&&(win._showFast||win._lineShowFast)||trigger||
+                input&&input.isPressed&&keys.some(function(k){return input.isPressed(k);})||touch&&touch.isPressed&&touch.isPressed());
+        }else if(trigger&~page.triggered)return "newPress";
+        page.triggered=trigger;
+        return null;
+    }
+    var startingMessage=null;
+    function skipping(win){
+        var input=openingInput(win,{});
+        return input==="longPress"||input==="skipMode";
+    }
+    function noteSwap(kind,elapsed){
+        if(openingPages.length<512)openingPages.push({result:kind,ms:elapsed||0});
+    }
+    function finishDialogue(win){
+        var page=win._fusionPresentation;
+        if(!enabled||!page||page.swapped||win._textState||!g.$gameMessage||!rawAllText||!g.$gameMessage.isBusy())return;
+        var raw=rawAllText.call(g.$gameMessage);
+        if(raw!==win._fusionOriginal)return;
+        var now=Date.now(),first=page.finished==null;
+        if(first){page.finished=now;}
+        var wanted=displayedPageText(win,raw);
+        var evidenceSource=win._fusionLocalizedPage&&win._fusionLocalizedPage.raw===raw?win._fusionLocalizedPage.source:raw;
+        var inspect=wanted!==evidenceSource&&evidenceSource.indexOf("\n")>=0;
+        var originals=inspect?evidenceSource.split("\n"):null,rendered=inspect?wanted.split("\n"):null;
+        var mixed=inspect&&originals.length===rendered.length&&originals.some(function(s,i){
+            return s===rendered[i]&&valid(s)&&!keepOriginal[key(s)]&&!knownLabel(s)&&translated(s)===undefined;
+        });
+        finishedPage(page,evidenceSource,!mixed&&(wanted!==evidenceSource||page.cachedSkip));
+        if(wanted===win._fusionShownText||!repaintMessageText(win,wanted))return;
+        page.swapped=true;
+        if(mixed)evidence("mixed",page,evidenceSource,{painted:originals.filter(function(s,i){return s!==rendered[i];})});
+        else paintedPage(page,evidenceSource);
+        noteSwap(first?"readyAtFinish":"late",now-page.finished);
     }
     function wrap(proto,name,make) {
         if(!proto||typeof proto[name]!=="function"||proto[name]._fusionHookOwner===hookOwner)return;
@@ -289,6 +513,961 @@ function createFusionRpgTranslation(g) {
         hooks=hooks.filter(function(h){return h.proto!==proto||h.name!==name;});
         hooks.push({proto:proto,name:name,original:original,replacement:replacement});
     }
+    // Buffer plain bitmap lettering until the end of the current render pass.
+    // Window_Message and formatted/control-code draws retain their native paths.
+    var paintBatches=new Map(),activeBlocks=[],glyphRuns=new WeakMap(),windowLine=null;
+    var growthEvidence=[],bitmapIds=new WeakMap(),bitmapSerial=0,paintGeneration=0,pendingSlots=Object.create(null);
+    function noteSlot(source,slot){
+        if(!pending[key(source)])return;
+        if(!Object.prototype.hasOwnProperty.call(pendingSlots,source))pendingSlots[source]=slot;
+        else if(pendingSlots[source]!==slot)pendingSlots[source]="";
+    }
+    var paintScheduled=false,blockBytes=0;
+    function normalizedSource(s){return paragraphs(s).join("\n");}
+    // Comparison drops ECMAScript whitespace on both sides. The source and target
+    // retain their spelling, controls and spaces as cache and provider identities.
+    function paintKey(value){return value.replace(/\s+/g,"");}
+    var paintCode=/\\\\|[\\\x1b](?:[A-Za-z]+(?:\[[^\]\r\n]*\]|<[^>\r\n]*>)?|[.!|><^{}$])|<\/?[A-Za-z][^>\r\n]{0,160}>/gi;
+    var invisiblePaint=/^(?:\\(?:C|I|FS|PX|PY|OC|OW)\[\d+\]|\\[.!|><^{}$]|<\/?(?:WordWrap|br)>|\\(?:RESETSHAKE|SHAKE|WAVE|SLIDE|CIRCLE)(?:<[^>]*>)?)$/i;
+    var paintCatalogue=new Set(),paintCatalogueIndex=null,paintCatalogueReady=false,paintCatalogueExpected=false;
+    var paintFallbacks=new Map(),paintFallbackRequests=[];
+    var paintRevision=-1,paintOffset=0,paintResync=false,paintScope=null,paintConfirmed="";
+    function resetPaintCatalog(){
+        paintCatalogue.clear();paintCatalogueIndex=null;paintCatalogueReady=false;paintCatalogueExpected=false;paintFallbacks.clear();
+        paintRevision=-1;paintOffset=0;paintResync=false;paintScope=null;paintConfirmed="";
+    }
+    function acceptPaintCatalog(batch){
+        if(!batch||!Array.isArray(batch.sources))return;
+        if(batch.offset===0&&batch.revision!==paintRevision){
+            paintCatalogue.clear();paintScope=null;paintOffset=0;paintRevision=batch.revision;
+        }
+        if(paintOffset!==batch.offset||paintRevision!==batch.revision){paintResync=true;paintCatalogueReady=false;return;}
+        paintScope=null;
+        batch.sources.forEach(function(s){if(typeof s==="string"&&s.length<=6000)paintCatalogue.add(s);});
+        paintOffset+=batch.sources.length;paintResync=false;paintCatalogueIndex=null;
+        paintCatalogueReady=batch.complete===true;paintCatalogueExpected=true;
+    }
+    function paintParts(raw){
+        var parts=[""],tokens=[],offset=0;
+        raw.replace(paintCode,function(token,at){
+            parts[parts.length-1]+=raw.slice(offset,at);offset=at+token.length;
+            token=token.replace(/^\x1b/,"\\");
+            if(token==="\\\\")parts[parts.length-1]+="\\";
+            else if(!invisiblePaint.test(token)){tokens.push(token);parts.push("");}
+            return token;
+        });
+        parts[parts.length-1]+=raw.slice(offset);return {parts:parts,tokens:tokens};
+    }
+    function paintBinding(token){
+        if(!/^\\(?:[NPV]\[\d+\]|G)$/i.test(token))return null;
+        var value=expand(token);
+        return value===token?null:value;
+    }
+    function paintProjection(form){
+        var chunks=[form.parts[0]],unknown=[];
+        form.tokens.forEach(function(token,i){
+            var value=paintBinding(token);
+            if(value===null){unknown.push(token);chunks.push(form.parts[i+1]);}
+            else chunks[chunks.length-1]+=value+form.parts[i+1];
+        });
+        return {parts:chunks.map(paintKey),tokens:unknown};
+    }
+    function putPaintKey(map,key,raw){
+        if(!key)return;
+        if(!map.has(key))map.set(key,raw);
+        else if(map.get(key)!==raw)map.set(key,null);
+    }
+    function paintIndex(sources){
+        var plain=new Map(),dynamic=[],bindings=new Map();
+        sources.forEach(function(raw){
+            if(typeof raw!=="string"||!raw.length)return;
+            var form=paintParts(raw);
+            if(form.tokens.length){
+                dynamic.push({raw:raw,form:form});
+                form.tokens.forEach(function(token){if(/^\\(?:[NPV]\[\d+\]|G)$/i.test(token))bindings.set(token,null);});
+            }else putPaintKey(plain,paintKey(form.parts[0]),raw);
+        });
+        return {keys:Array.from(plain.keys()).sort(),plain:plain,dynamic:dynamic,bindings:bindings,tick:-1};
+    }
+    function refreshBindings(index){
+        if(!index.dynamic.length)return;
+        var frame=g.Graphics&&typeof g.Graphics.frameCount==="number"?g.Graphics.frameCount:paintTick;
+        if(index.tick===frame&&index.bound)return;
+        index.tick=frame;var changed=!index.bound;
+        index.bindings.forEach(function(previous,token){
+            var current=paintBinding(token);
+            if(current!==previous){index.bindings.set(token,current);changed=true;}
+        });
+        if(!changed)return;
+        var plain=new Map(),patterns=new Map(),leading=[];
+        index.dynamic.forEach(function(entry){
+            var pattern=paintProjection(entry.form);
+            if(!pattern.tokens.length){putPaintKey(plain,pattern.parts[0],entry.raw);return;}
+            var bucket=pattern.parts[0].charAt(0);
+            if(bucket&&!patterns.has(bucket))patterns.set(bucket,[]);
+            (bucket?patterns.get(bucket):leading).push({raw:entry.raw,pattern:pattern});
+        });
+        index.bound={plain:plain,keys:Array.from(plain.keys()).sort(),patterns:patterns,leading:leading};
+    }
+    // Unresolved fields need a literal anchor after the field. A trailing field
+    // cannot establish completion. A still-possible candidate counts as a rival.
+    function patternRelation(pattern,visible){
+        var pieces=pattern.parts,first=pieces[0],n=visible.length;
+        if(first.indexOf(visible)===0)return {complete:pieces.length===1&&first===visible,key:pieces.join(""),pending:!first};
+        if(visible.indexOf(first)!==0||pieces.length===1)return null;
+        var cursor=first.length,values=Object.create(null),ranges=Object.create(null),ends=0,ended=false;
+        for(var i=1;i<pieces.length;i++){
+            var literal=pieces[i];if(!literal)return {pending:true};
+            var at=visible.indexOf(literal,cursor);
+            if(at<0){
+                // Until the following literal is visible, an arbitrary field
+                // provides no evidence that would justify showing a translation.
+                var rest=visible.slice(cursor);
+                var anchored=!!first||i>1||rest.length>0&&literal.indexOf(rest)===0;
+                return {pending:!anchored,complete:false,key:pieces.join(""),values:values};
+            }
+            if(visible.indexOf(literal,at+1)>=0)return {pending:true};
+            values[pattern.tokens[i-1]]=visible.slice(cursor,at);ranges[pattern.tokens[i-1]]=[cursor,at];
+            ends=at+literal.length;cursor=ends;ended=i===pieces.length-1;
+        }
+        if(ended&&ends<n)return null;
+        return {complete:ended&&ends===n,key:visible,values:values,ranges:ranges,pending:!ended};
+    }
+    function visiblePaintTarget(raw,values){
+        var t=translated(raw);
+        if(typeof t!=="string")return undefined;
+        return t.replace(paintCode,function(token){
+            token=token.replace(/^\x1b/,"\\");
+            if(token==="\\\\")return "\\";
+            if(invisiblePaint.test(token))return "";
+            var value=paintBinding(token);
+            return value!==null?value:values&&values[token]!==undefined?values[token]:"";
+        });
+    }
+    function findPaint(index,visible,preferComplete,physical){
+        var result=null,count=0;
+        function checkKeys(table){
+            var keys=table.keys,lo=0,hi=keys.length;
+            while(lo<hi){var m=(lo+hi)>>>1;if(keys[m]<visible)lo=m+1;else hi=m;}
+            var k=keys[lo];if(!k||k.indexOf(visible)!==0)return;
+            count+=table.plain.get(k)===null?2:1;
+            if(keys[lo+1]&&keys[lo+1].indexOf(visible)===0&&!(preferComplete&&k===visible))count++;
+            result={source:table.plain.get(k),key:k,complete:k===visible,count:visible.length};
+        }
+        function checkPatterns(list){
+            for(var i=0;i<list.length&&count<2;i++){
+                var d=list[i],match=patternRelation(d.pattern,visible);
+                if(match){count++;result=Object.assign({source:d.raw,count:visible.length},match);}
+            }
+        }
+        checkKeys(index);refreshBindings(index);
+        if(index.bound&&count<2){
+            checkKeys(index.bound);checkPatterns(index.bound.leading);
+            var bucket=index.bound.patterns.get(visible.charAt(0));if(bucket)checkPatterns(bucket);
+        }
+        if(count>1)return {ambiguous:true};
+        if(!result||result.pending)return result?{pending:true}:null;
+        if(result.ranges&&physical){
+            var offsets=[];
+            for(var pos=0;pos<physical.length;pos++)if(!/\s/.test(physical[pos]))offsets.push(pos);
+            Object.keys(result.ranges).forEach(function(token){
+                var range=result.ranges[token];
+                if(range[0]<range[1])result.values[token]=physical.slice(offsets[range[0]],offsets[range[1]-1]+1);
+            });
+        }
+        result.target=visiblePaintTarget(result.source,result.values);return result;
+    }
+    function screenCatalog(visible,physical){
+        if(!visible)return null;
+        if(paintCatalogueReady){
+            if(!paintCatalogueIndex)paintCatalogueIndex=paintIndex(paintCatalogue);
+            return findPaint(paintCatalogueIndex,visible,false,physical);
+        }
+        if(paintScope&&visible.indexOf(paintScope.prefix)===0)return findPaint(paintScope.index,visible,false,physical);
+        return undefined;
+    }
+    function prefixMatch(value,preferComplete){
+        var visible=paintKey(value);if(!visible)return null;
+        var trusted=screenCatalog(visible,value);
+        if(trusted){
+            if(trusted.ambiguous||trusted.pending)return {ambiguous:true};
+            return trusted.target===undefined?null:trusted;
+        }
+        if(trusted===undefined&&paintCatalogueExpected)return null;
+        if(!lookupIndex){
+            var sources=new Set(Object.keys(rawExact));
+            Object.keys(exactStartup).forEach(function(raw){if(!exactVariants[raw]||rawExact[raw]!==undefined)sources.add(raw);});
+            Object.keys(cache).forEach(function(raw){sources.add(raw);});
+            lookupIndex=paintIndex(sources);
+        }
+        var found=findPaint(lookupIndex,visible,preferComplete,value);
+        if(found&&found.pending)return {ambiguous:true};
+        if(trusted===null&&paintCatalogueExpected&&found&&!found.complete)return null;
+        return found;
+    }
+    function safePlain(s){return typeof s==="string" && s.length>0 && s.length<=6000 && !/[\\\x00-\x1f<>]/.test(s);}
+    function canCollect(b){return b && b._context && typeof b._context.getImageData==="function" && typeof b.measureTextWidth==="function";}
+    function styleOf(b){var s={};styleKeys.forEach(function(k){s[k]=b[k];});return s;}
+    function sameStyle(a,b){return styleKeys.every(function(k){return a[k]===b[k];});}
+    function withStyle(b,style,operation){
+        var old=styleOf(b);try{styleKeys.forEach(function(k){b[k]=style[k];});return operation();}
+        finally{styleKeys.forEach(function(k){b[k]=old[k];});}
+    }
+    function trimBlocks(b,area){
+        for(var i=activeBlocks.length-1;i>=0;i--){
+            var block=activeBlocks[i];
+            if(block.bitmap===b&&(!area||intersects(block.area,area))){blockBytes-=block.bytes;activeBlocks.splice(i,1);if(glyphRuns.get(b)===block)glyphRuns.delete(b);}
+        }
+    }
+    function customMutation(b,area){
+        if(paintBatches.has(b))flushPaints(b);
+        trimBlocks(b,area);
+        var run=glyphRuns.get(b);
+        if(run&&(!area||intersects(run.area,area)))glyphRuns.delete(b);
+    }
+    function collectPaint(b,original,args){
+        var value=args[0],x=Number(args[1]),y=Number(args[2]),height=Number(args[4]);
+        if(!enabled||!canCollect(b)||!safePlain(value)||!isFinite(x+y+height)||height<=0||height>256||
+            x<0||y<0||x>=b.width||y>=b.height||args[5]&&args[5]!=="left")return false;
+        var batch=paintBatches.get(b);
+        if(!batch){batch=[];paintBatches.set(b,batch);}
+        if(batch.length>=2048){flushPaints(b);return false;}
+        var line=windowLine && windowLine.bitmap===b?windowLine:null;
+        var state=drawingState&&drawingState.state;
+        batch.push({args:args.slice(),style:styleOf(b),original:original,x:x,y:y,h:height,line:line,full:state&&(!line||state.text===line.source)?state.text:null,state:state,index:state&&state.index});
+        if(!paintScheduled){paintScheduled=true;Promise.resolve().then(function(){paintScheduled=false;flushPaints();});}
+        return true;
+    }
+    function rawDraw(b,c){withStyle(b,c.style,function(){c.original.apply(b,c.args);});}
+    function makeRows(b,calls){
+        var rows=[];
+        calls.forEach(function(c){
+            var row=rows[rows.length-1],s=c.args[0],isGlyph=Array.from(s).length===1;
+            if(row&&row.y===c.y&&row.h===c.h&&sameStyle(row.style,c.style)&&
+                (c.line&&row.line===c.line||isGlyph&&row.glyph&&Math.abs(row.right-c.x)<2)){
+                row.index=c.index;row.witnessedFull=row.witnessedFull||!!(c.full&&c.index<c.full.length);row.source+=s;row.right=c.x+withStyle(b,c.style,function(){return b.measureTextWidth(s);});row.calls.push(c);return;
+            }
+            rows.push({x:c.x,y:c.y,h:c.h,line:c.line,glyph:isGlyph&&!c.line,full:c.full,state:c.state,index:c.index,witnessedFull:!!(c.full&&c.index<c.full.length),style:c.style,source:s,
+                right:c.x+withStyle(b,c.style,function(){return b.measureTextWidth(s);}),calls:[c]});
+        });
+        return rows;
+    }
+    function rowWidth(b,r){
+        var w=r.line?r.line.width:r.glyph?b.width-r.x:Number(r.calls[0].args[3]);
+        return Math.max(1,Math.min(b.width-r.x,r.columnWidth||Infinity,w>0?w:b.width-r.x));
+    }
+    // Each unit is a word (including Hangul), or a CJK grapheme, together
+    // with punctuation that must travel with it. Spaces stay inside French quotes.
+    var paintOpen="([{（［｛「『【〔〖〘〚《〈«‹“‘„‚¿¡",paintClose=".,!?;:)]}，。、！？；：）］｝」』】〕〗〙〛》〉”’»›…‥％%｡､";
+    function paintUnits(paragraph){
+        var units=[],space="",opening="",word="",germanQuote=false;
+        function add(text){units.push({before:space,text:opening+text});opening="";space="";}
+        function flush(){if(word){add(word);word="";}}
+        var chars=Array.from(paragraph);
+        for(var i=0;i<chars.length;i++){
+            var ch=chars[i],next=chars[i+1]||"";
+            if(/\s/.test(ch)){flush();if(opening)opening+=ch;else space+=ch;continue;}
+            if((ch==="'"||ch==="’"||ch==="-")&&word&&next&&!/[\s.,!?;:]/.test(next)){word+=ch;continue;}
+            var quote=ch==='"'||ch==="'",close=paintClose.indexOf(ch)>=0||quote&&!space&&!opening&&(word||units.length)
+                ||ch==="“"&&germanQuote;
+            if(ch==="„")germanQuote=true;else if(ch==="“"&&close)germanQuote=false;
+            if(close){
+                flush();
+                if(units.length&&!opening){var last=units[units.length-1];last.text+=space+ch;space="";}
+                else opening+=ch;
+            }else if(paintOpen.indexOf(ch)>=0||quote){flush();opening+=ch;}
+            else if(/[\u3005-\u30ff\u3400-\u9fff\uf900-\ufaff]/.test(ch)||ch.codePointAt(0)>=0x20000&&ch.codePointAt(0)<=0x323af){
+                flush();while(i+1<chars.length&&/[\u3099\u309a\ufe00-\ufe0f]/.test(chars[i+1]))ch+=chars[++i];add(ch);
+            }else word+=ch;
+        }
+        flush();if(opening){if(units.length)units[units.length-1].text+=space+opening;else add("");}
+        return units;
+    }
+    function wrapBlock(b,text,width,slots){
+        var authored=text.split(/\r?\n/);
+        var paragraph=authored.reduce(function(left,right){
+            if(!left||!right||paintOpen.indexOf(left.slice(-1))>=0||paintClose.indexOf(right.charAt(0))>=0||
+                right.charAt(0)==="“"&&left.lastIndexOf("„")>left.lastIndexOf("“"))return left+right;
+            return fold(left,right);
+        });
+        var units=paintUnits(paragraph);
+        if(authored.length===slots){
+            // Preserve authored line breaks only between the same word/punctuation
+            // units used for automatic reflow, including locale-specific quotes.
+            var boundaries=new Set(),offset=0;
+            units.forEach(function(unit){offset+=paintKey(unit.text).length;boundaries.add(offset);});
+            offset=0;
+            if(authored.every(function(line){
+                offset+=paintKey(line).length;
+                return !line.trim()||boundaries.has(offset)&&b.measureTextWidth(line)<=width;
+            }))return authored;
+        }
+        function fit(limit){
+            var lines=[],line="";
+            units.forEach(function(unit){
+                var combined=line?line+unit.before+unit.text:unit.text;
+                if(line&&b.measureTextWidth(combined)>limit){lines.push(line);line=unit.text;}
+                else line=combined;
+            });
+            if(line)lines.push(line);return lines;
+        }
+        var lines=fit(width);if(lines.length<=slots)return lines;
+        // Find the least compression that fits the original row boxes. Bitmap.drawText
+        // uses canvas maxWidth for an indivisible word wider than the physical box.
+        var low=width,high=Math.max(width,Math.ceil(b.measureTextWidth(paragraph)));
+        while(high-low>1){var mid=Math.floor((low+high)/2);if(fit(mid).length>slots)low=mid;else high=mid;}
+        return fit(high);
+    }
+    // A row position is a place to look for continuity, never proof of a sentence.
+    var rowHistory=new WeakMap(),paintTick=0;
+    function rowSlot(r){return r.x+"/"+r.y+"/"+r.h;}
+    function historyFor(b){
+        var map=rowHistory.get(b);if(!map){map=new Map();rowHistory.set(b,map);}return map;
+    }
+    function nextLine(a,b){return Math.abs(a.x-b.x)<=1&&Math.abs(a.y+a.h-b.y)<=Math.max(2,Math.min(12,a.h/3))&&a.h===b.h&&sameStyle(a.style,b.style);}
+    function signatures(rows){return rows.map(function(r){return r.source;});}
+    function extendsRows(before,after){
+        if(!before||!before.length||after.length<before.length)return false;
+        for(var i=0;i<before.length-1;i++)if(before[i]!==after[i])return false;
+        var last=before.length-1;
+        return after[last].indexOf(before[last])===0 &&
+            (after[last]!==before[last] || after.length>before.length);
+    }
+    function rowGap(a,b){
+        if(!a.h||a.h!==b.h||Math.abs(a.x-b.x)>1||!sameStyle(a.style,b.style))return 0;
+        var steps=Math.round((b.y-a.y)/a.h);
+        return steps>=2&&steps<=8&&Math.abs(b.y-a.y-steps*a.h)<=Math.max(2,a.h/4)?steps-1:0;
+    }
+    function pageRowText(rows){
+        return rows.map(function(row,i){return (i?"\n".repeat(1+rowGap(rows[i-1],row)):"")+row.source;}).join("");
+    }
+    function pageContinues(rows,following){
+        var tail=rows[rows.length-1];
+        if(nextLine(tail,following))return true;
+        var gap=rowGap(tail,following);
+        if(!gap)return false;
+        var before=pageRowText(rows),after=before+"\n".repeat(gap+1)+following.source;
+        var hit=screenCatalog(paintKey(after))||prefixMatch(after,false);
+        if(!hit||!hit.source||hit.ambiguous)return false;
+        var pos=0,lines=hit.source.split(/\r?\n/);
+        for(var i=0;i<lines.length-1;i++){
+            pos+=paintKey(lines[i]).length;
+            if(pos!==paintKey(before).length)continue;
+            var blanks=0;while(i+1<lines.length&&!lines[i+1].trim()){blanks++;i++;}
+            if(blanks===gap)return true;
+        }
+        return false;
+    }
+    function joinedHit(rows,locked){
+        var visible=pageRowText(rows);
+        var hit=prefixMatch(visible,false);
+        if(!hit||hit.ambiguous||hit.target===undefined||locked&&locked!==hit.source)return null;
+        // Preserve native typewriter cadence when the visible text already has the
+        // spelling and spaces of its source. The key used for identity stays raw.
+        var ordinary=hit.source.replace(/\r?\n/g," "),shown=signatures(rows).reduce(fold);
+        if(ordinary.indexOf(shown)===0){hit.key=ordinary;hit.count=shown.length;}
+        return hit;
+    }
+    function portion(target,source,end){
+        if(end>=source.length)return target;
+        return skipping(activeMessage())?target:undefined;
+    }
+    function blockValue(block){
+        if(block.rowPage)return block.pageDisplay;
+        var rows=block.rows,tail=rows[rows.length-1];
+        // A foreground answer obtained during this native reveal is applied atomically.
+        var onScreen=bitmapIds.has(block.bitmap)&&paintPages.get(bitmapIds.get(block.bitmap)+":"+rowSlot(rows[0]));
+        if(onScreen&&(onScreen.conflictNow||onScreen.fallback)&&paintKey(signatures(rows).join(""))===paintKey(onScreen.flat)){
+            return paintFallbacks.get(onScreen.flat);
+        }
+        if(onScreen&&onScreen.cold){
+            var native=paintKey(signatures(rows).join("")),rel=patternRelation(paintProjection(paintParts(onScreen.cold)),native);
+            if(rel&&!rel.complete)return undefined;
+        }
+        // A reply to an earlier pause is valid only for that exact whole source.
+        // Applying it to one physical row would leave the growing page half translated.
+        if(rows.length>1&&!tail.full&&!joinedHit(rows,null)){
+            var independentRows=rows.map(function(row){return exact(key(row.source));});
+            if(independentRows.every(function(value){return value!==undefined;})){block.complete=true;return independentRows;}
+        }
+        if(block.reveal&&!tail.full){
+            if(block.reveal.settled){var ready=translated(block.reveal.source);if(ready!==undefined)return ready;}
+            // A longer preloaded whole page may own this reveal. Never paint an
+            // exact translation for just the current, still-growing prefix.
+            var known=joinedHit(rows,block.locked);
+            if(known&&known.complete){block.complete=true;return known.target;}
+            if(known&&known.key&&(!known.complete||block.locked===known.source||block.atomicLines)){
+                block.locked=known.source;return portion(known.target,known.key,known.count);
+            }
+            return undefined;
+        }
+        if(block.drift)return undefined;
+        if(tail.full && tail.index>0 && rows.every(function(r){return r.state===tail.state;})){
+            var target=translated(tail.full);
+            if(target!==undefined){block.complete=tail.index>=tail.full.length;return portion(target,tail.full,tail.index);}
+        }
+        if(rows.length===1&&!block.typing&&!rows[0].glyph){
+            var marked=labelParts(rows[0].source);
+            if(marked){var canonical=labelValue(rows[0].source);if(canonical!==undefined)return canonical;}
+            var possibleWhole=prefixMatch(rows[0].source,false);
+            var label=possibleWhole&&possibleWhole.ambiguous?undefined:labelValue(rows[0].source);if(label!==undefined){block.complete=true;return label;}
+        }
+        var hit=joinedHit(rows,block.locked);
+        if(hit){block.complete=hit.complete;block.locked=hit.complete?null:hit.source;return hit.complete?hit.target:portion(hit.target,hit.key,hit.count);}
+        if(rows.length!==1){
+            var perRow=rows.map(function(r){return translated(r.source);});
+            return perRow.every(function(value){return value!==undefined;})?perRow:undefined;
+        }
+        var raw=rows[0].source;
+        var relation=prefixMatch(raw,false);
+        var result=relation&&relation.ambiguous?undefined:translated(raw);
+        if(result!==undefined)return result;
+        return undefined;
+    }
+    function sameDisplay(a,b){
+        return a===b || Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every(function(v,i){return v===b[i];});
+    }
+    function drawBlock(block,wanted,restore){
+        var b=block.bitmap;if(restore)b._context.putImageData(block.image,block.area.x,block.area.y);
+        if(wanted===undefined || Array.isArray(wanted)){
+            block.rows.forEach(function(r,i){
+                if(!wanted || wanted[i]===undefined){r.calls.forEach(function(c){rawDraw(b,c);});return;}
+                var call=r.calls[0],args=call.args.slice();args[0]=wanted[i];args[3]=rowWidth(b,r);
+                withStyle(b,r.style,function(){call.original.apply(b,args);});
+            });
+        }
+        else{
+            var first=block.rows[0];withStyle(b,first.style,function(){
+                var width=block.layoutWidth;
+                var lines=wrapBlock(b,wanted,width,block.rows.length);
+                lines.forEach(function(s,i){if(!s)return;var r=block.rows[i];var args=r.calls[0].args.slice();
+                    args[0]=s;args[1]=r.x;args[2]=r.y;args[3]=width;withStyle(b,r.style,function(){r.calls[0].original.apply(b,args);});});
+            });
+        }
+        block.shown=wanted;
+        if(b._setDirty)b._setDirty();else if(b._baseTexture&&b._baseTexture.update)b._baseTexture.update();
+    }
+    function prevGlyph(b,first){
+        if(!first.glyph&&!first.state)return null;
+        var p=glyphRuns.get(b);if(!p||p.rows.length>32)return null;
+        var tail=p.rows[p.rows.length-1];
+        if(!sameStyle(first.style,tail.style)||first.h!==tail.h||!first.glyph&&first.state!==tail.state)return null;
+        if(tail.y===first.y && Math.abs(first.x-tail.right)<2)return p;
+        if(nextLine(tail,first) && (!p.complete&&p.typing&&Math.abs(tail.y+tail.h-first.y)<=2||tail.state&&tail.state===first.state||joinedHit(p.rows.concat(first),p.locked)))return p;
+        return null;
+    }
+    function appendGlyphs(previous,rows){
+        var combined=previous.rows.slice(),tail=combined[combined.length-1],first=rows[0];
+        if(first.y===tail.y){
+            combined[combined.length-1]=Object.assign({},tail,{source:tail.source+first.source,right:first.right,
+                calls:tail.calls.concat(first.calls),full:first.full,index:first.index,state:first.state,witnessedFull:tail.witnessedFull||first.witnessedFull});
+            return combined.concat(rows.slice(1));
+        }
+        return combined.concat(rows);
+    }
+    function paintRows(b,rows,previous){
+        var additions=rows;
+        if(previous)rows=appendGlyphs(previous,rows);
+        var first=rows[0],last=rows[rows.length-1],parts=signatures(rows),history=historyFor(b),id=rowSlot(first);
+        var old=history.get(id),equal=old&&old.parts.length===parts.length&&old.parts.every(function(s,i){return s===parts[i];});
+        var growing=!!previous||!!(old&&sameStyle(old.style,first.style)&&extendsRows(old.parts,parts));
+        var typing=growing&&!(old&&old.complete)||equal&&old.typing,locked=(growing||equal)&&old?old.locked:null;
+        // Use the declared row boxes. Outline padding borrowed from neighbouring rows would invalidate their pending translations.
+        var x=Math.max(0,Math.floor(first.x)),y=Math.max(0,Math.floor(first.y));
+        var width=Math.max.apply(null,rows.map(function(r){return rowWidth(b,r);}));
+        if(rows.length>1&&rows.every(function(row){return row.glyph&&!row.line;})){
+            var observedWidth=Math.max.apply(null,rows.slice(0,-1).map(function(row){return row.right-row.x;}));
+            if(observedWidth>0)width=Math.min(width,observedWidth);
+        }
+        // The final physical row may extend past an earlier soft wrap. Restore
+        // every source glyph while keeping the original translation wrap width.
+        var covered=width;
+        if(rows.length>1&&last.glyph)covered=Math.max(width,last.right-first.x);
+        var area={x:x,y:y,w:Math.min(b.width,Math.ceil(first.x+covered))-x,h:Math.min(b.height,Math.ceil(last.y+last.h))-y};
+        var bytes=area.w*area.h*4;
+        var oldBlock=previous||activeBlocks.slice().reverse().find(function(c){return c.bitmap===b&&c.rows[0].x===first.x&&c.rows[0].y===first.y&&c.rows[0].h===first.h;});
+        var sameArea=oldBlock&&oldBlock.area.x===area.x&&oldBlock.area.y===area.y&&oldBlock.area.w===area.w&&oldBlock.area.h===area.h;
+        var image;
+        try{
+            if(bytes<=0||bytes>4*1024*1024||parts.join("").length>6000)throw new RangeError();
+            if(oldBlock&&!sameArea)b._context.putImageData(oldBlock.image,oldBlock.area.x,oldBlock.area.y);
+            image=sameArea?oldBlock.image:b._context.getImageData(x,y,area.w,area.h);
+        }catch(_){additions.forEach(function(r){r.calls.forEach(function(c){rawDraw(b,c);});});return;}
+        trimBlocks(b,area);forget(b,area);
+        while(activeBlocks.length&&(blockBytes+bytes>16*1024*1024||activeBlocks.length>=256)){
+            var evicted=activeBlocks.shift();blockBytes-=evicted.bytes;
+            if(glyphRuns.get(evicted.bitmap)===evicted)glyphRuns.delete(evicted.bitmap);
+        }
+        if(!bitmapIds.has(b))bitmapIds.set(b,++bitmapSerial);
+        var generation=old&&(equal||growing)?old.generation:++paintGeneration;
+        var slot="bitmap."+bitmapIds.get(b)+"."+generation+"."+id.replace(/\//g,".");
+        var block={bitmap:b,slot:slot,surfaceStamp:startupId?surfaceStamp(b):null,rows:rows,layoutWidth:Math.min(b.width,Math.ceil(first.x+width))-first.x,area:area,image:image,bytes:bytes,source:parts.join("\n"),typing:typing,locked:locked,
+            atomicLines:!previous&&rows.length>1&&rows.every(function(row){return row.line&&!row.glyph;}),
+            drift:!!((growing||equal)&&old&&old.drift)||!!(locked&&!joinedHit(rows,locked)),
+            since:equal?old.since:paintTick,probeAt:equal?old.probeAt:0};
+        if(growing&&old&&old.reveal&&old.reveal.source!==parts.reduce(fold)){
+            blockFragment("rpg.progressive",old.reveal.source);
+            if(old.reveal.sent&&growthEvidence.length<128&&(previous||parts.reduce(fold).length-old.reveal.source.length<=2)){
+                growthEvidence.push({before:old.reveal.source,after:parts.reduce(fold),slot:slot});
+            }
+        }
+        if(typing){
+            block.reveal=equal&&old.reveal ? old.reveal : {
+                source:last.full&&last.index===last.full.length&&rows.every(function(r){return r.state===last.state;})&&
+                    parts.join("")===last.full ? last.full : parts.reduce(fold),
+                changedAt:Date.now(),sent:false,
+                continued:!!(growing&&old&&old.reveal&&(old.reveal.sent||old.reveal.continued))
+            };
+        }
+        // A bitmap row may finish while a lower row is still typing. Only the page
+        // coordinator may publish these rows, including on a retained, idle bitmap.
+        var progressive=!first.line&&!first.state&&(typing||first.glyph||
+            (equal||growing)&&old&&old.progressive||rows.length>1&&rows.some(function(r){return sentenceEnding.test(r.source);}));
+        block.rowPage=!!(progressive&&(block.surfaceStamp||surfaceStamp(b)));
+        var wanted=blockValue(block);
+        history.delete(id);history.set(id,{generation:generation,parts:parts,progressive:progressive,typing:typing,reveal:block.reveal,complete:block.complete,locked:block.locked,drift:block.drift,style:first.style,since:block.since,probeAt:block.probeAt});
+        if(history.size>256)history.delete(history.keys().next().value);
+        activeBlocks.push(block);blockBytes+=bytes;
+        if(last.glyph||last.state)glyphRuns.set(b,block);else glyphRuns.delete(b);
+        if(sameArea && sameDisplay(oldBlock.shown,wanted) && sameStyle(oldBlock.rows[0].style,first.style) &&
+            (wanted!==undefined||oldBlock.source===block.source)){block.shown=wanted;return;}
+        drawBlock(block,wanted,!!sameArea);
+    }
+    function paintGroup(b,rows){
+        for(var i=0;i<rows.length;){
+            var first=rows[i],previous=prevGlyph(b,first),old=historyFor(b).get(rowSlot(first)),end=i+1;
+            for(var k=rows.length;k>i+1;k--){
+                var candidate=rows.slice(i,k),parts=signatures(candidate),tail=candidate[candidate.length-1];
+                var continuous=old&&old.typing&&!old.complete&&sameStyle(first.style,old.style)&&
+                    (extendsRows(old.parts,parts)&&(parts.length===old.parts.length||Array.from(tail.source).length<=2)||
+                    old.parts.length===parts.length&&old.parts.every(function(s,n){return s===parts[n];}));
+                if(continuous||first.state&&candidate.every(function(r){return r.state===first.state;})||
+                    joinedHit(candidate,null)){end=k;break;}
+            }
+            paintRows(b,rows.slice(i,end),previous);i=end;
+        }
+    }
+    function flushPaints(only){
+        paintBatches.forEach(function(calls,b){
+            if(only&&b!==only)return;paintBatches.delete(b);
+            var rows=makeRows(b,calls),group=[];
+            var sorted=rows.slice().sort(function(a,c){return a.y-c.y||a.x-c.x;});
+            for(var j=1;j<sorted.length;j++){
+                var left=sorted[j-1],right=sorted[j];
+                if(left.y===right.y&&right.x>left.x)left.columnWidth=right.x-left.x;
+            }
+            rows.forEach(function(r){
+                if(group.length&&(!nextLine(group[group.length-1],r)||group.length===32)){paintGroup(b,group);group=[];}
+                group.push(r);
+            });
+            if(group.length)paintGroup(b,group);
+            reconcilePaintedRows(b);
+        });
+    }
+    // Row-at-a-time redraws leave earlier rows in separate bitmap leases.
+    // Only a complete cached page can take ownership of their joint layout.
+    function newPaintTotals(){return {receivedNotPainted:0,unpaintedExamples:[],pages:0,catalog:0,first:0,late:0,translated:0,noCandidate:0,ambiguous:0,diverged:0,ambiguousExamples:[],divergedExamples:[]};}
+    function notePaintFailure(page,reason,flat){
+        if(!page.counted||page[reason])return;
+        page[reason]=true;paintTotals[reason]++;
+        var list=paintTotals[reason+"Examples"],chars=Array.from(flat);
+        if(list.length<5)list.push({length:chars.length,start:chars.slice(0,20).join("")});
+    }
+    var paintOwners=new WeakMap(),paintPages=new Map(),paintTotals=newPaintTotals(),paintQueries=[],paintCurrent="",paintCurrentSlot="";
+    function paintPageGroups(){
+        var groups=new Map();
+        activeBlocks.forEach(function(block){
+            if(block.rows[0].line||block.rows[0].state)return;
+            if(startupId&&!sameSurface(block.bitmap,block.surfaceStamp))return;
+            var list=groups.get(block.bitmap);if(!list){list=[];groups.set(block.bitmap,list);}list.push(block);
+        });
+        return groups;
+    }
+    function showPaintFallback(bitmap,rows,leases,page){
+        var answer=paintFallbacks.get(page.flat);if(typeof answer!=="string")return;
+        var width=Math.min.apply(null,leases.map(function(block){return block.layoutWidth;}));
+        var lines=withStyle(bitmap,rows[0].style,function(){return wrapBlock(bitmap,answer,width,rows.length);}),offset=0;
+        leases.forEach(function(block){
+            var display=block.rows.map(function(){return lines[offset++]||"";});
+            if(!sameDisplay(block.shown,display))drawBlock(block,display,true);
+        });
+        if(!page.shown&&page.counted){page.shown=true;paintTotals.translated++;paintTotals.late++;notePaintSwap(page);}
+    }
+    function notePaintSwap(page){
+        if(!page.evidenceMixed)paintedPage(page,page.source||page.rowSource||page.flat);
+        if(page.measured||page.skipHit)return;
+        page.measured=true;
+        var now=Date.now();
+        noteSwap(page.finishedAt==null||page.finishedAt===now?"readyAtFinish":"late",page.finishedAt==null?0:now-page.finishedAt);
+    }
+    function observePaintPages(matches){
+        paintQueries=[];paintFallbackRequests=[];paintCurrent="";paintCurrentSlot="";paintConfirmed="";
+        matches.forEach(function(reply){
+            if(reply&&typeof reply.prefix==="string"&&Array.isArray(reply.candidates))paintScope={prefix:paintKey(reply.prefix),index:paintIndex(new Set(reply.candidates))};
+        });
+        var groups=paintPageGroups(),visiblePages=new Set();
+        groups.forEach(function(blocks,bitmap){
+            blocks.sort(function(a,b){return a.area.y-b.area.y;});
+            var rows=[],leases=[];
+            function examine(){
+                if(!rows.length)return;
+                var parts=signatures(rows),flat=parts.reduce(fold),first=rows[0],slot=rowSlot(first);
+                if(!bitmapIds.has(bitmap))bitmapIds.set(bitmap,++bitmapSerial);
+                var id=bitmapIds.get(bitmap)+":"+slot,old=paintPages.get(id);
+                var typing=leases.some(function(l){return l.typing;});
+                // A custom painter can draw a finished sentence in one call, including after a skip.
+                // Short controls and menu labels still follow their independent lookup path.
+                var prose=sentenceEnding.test(flat)&&valid(flat)&&paintKey(flat).length>=6&&
+                    rows.every(function(r){return !knownLabel(r.source);})&&(startupId||surfaceStamp(bitmap));
+                if(!(rows.length>1||first.glyph||typing||old||Array.from(flat).length===1||prose))return;
+                var continuing=old&&(flat===old.flat||flat.indexOf(old.flat)===0);
+                var page=continuing?old:{evidenceStart:Date.now(),flat:flat,first:false,counted:false,matched:false,shown:false};
+                if(!continuing&&old)closeRowPage(old);
+                if(!continuing||flat!==page.flat){
+                    var changed=Date.now();
+                    if(continuing&&changed>page.changedAt)page.cadence=changed-page.changedAt;
+                    page.changedAt=changed;page.finishedAt=null;page.rowPainted=false;
+                }
+                visiblePages.add(id);paintPages.set(id,page);page.flat=flat;
+                leases.forEach(function(lease){paintOwners.set(lease,page);});
+                var compact=paintKey(flat);
+                var hit=joinedHit(rows,null),candidate=screenCatalog(compact,flat);
+                if(!page.counted&&Array.from(compact).length===1&&hit&&leases[0].shown!==undefined)page.first=true;
+                if(!page.counted&&(rows.length>1||typing||prose)){
+                    page.counted=true;paintTotals.pages++;if(page.first)paintTotals.first++;
+                }
+                if(candidate===undefined){
+                    // Peers predating the catalogue protocol return a single raw source.
+                    for(var m=0;m<matches.length;m++){
+                        var reply=matches[m];
+                        if(!reply||typeof reply.source!=="string"||!reply.prefix||compact.indexOf(paintKey(reply.prefix))!==0)continue;
+                        var legacy=patternRelation(paintProjection(paintParts(reply.source)),compact);
+                        if(legacy&&!legacy.pending){candidate=Object.assign({source:reply.source},legacy);break;}
+                    }
+                }
+                // A catalogue can contain independent rows rather than the whole page.
+                // Starting the next row closes that source, not the visible page.
+                if(page.source&&rows.length>1&&sourcesCoverFirstRows(parts,page.source)){
+                    page.source=null;page.cold=null;
+                }
+                var projection=page.source&&paintProjection(paintParts(page.source));
+                var relation=projection&&patternRelation(projection,compact);
+                // A wildcard can keep absorbing text even after its expected suffix failed
+                // to arrive. A settled page must then use the observed complete text.
+                var unsettledField=relation&&!relation.complete&&projection.tokens.length&&
+                    Date.now()-page.changedAt>=(sentenceEnding.test(flat)?1500:4000);
+                if(page.source&&(unsettledField||!relation||relation.pending||candidate&&
+                    (candidate.ambiguous||candidate.pending||candidate.source!==page.source))){
+                    notePaintFailure(page,"diverged",flat);page.source=null;page.cold=null;page.fallback=true;
+                    leases.forEach(function(l){l.locked=null;if(l.shown!==undefined)drawBlock(l,undefined,true);});
+                }
+                page.conflictNow=!!(candidate&&candidate.ambiguous);
+                if(page.conflictNow)notePaintFailure(page,"ambiguous",flat);
+                if((page.conflictNow||page.fallback)&&page.counted&&valid(flat)&&
+                    Date.now()-page.changedAt>=(sentenceEnding.test(flat)?1500:4000)){
+                    if(paintFallbacks.has(flat))showPaintFallback(bitmap,rows,leases,page);
+                    else if(allowLive&&paintFallbackRequests.length<16)paintFallbackRequests.push(flat);
+                    paintCurrent=flat;paintCurrentSlot=leases[0].slot;
+                }
+                if(!page.fallback&&candidate&&candidate.source){
+                    page.source=candidate.source;
+                    if(!page.cold&&translated(page.source)===undefined)page.cold=page.source;
+                    relation=candidate;
+                }
+                var missing=page.counted&&!page.source&&!page.fallback&&candidate!==undefined&&(!candidate||candidate.pending);
+                if(!!page.missing!==!!missing){paintTotals.noCandidate+=missing?1:-1;page.missing=missing;}
+                if(!page.fallback&&!page.conflictNow&&(!candidate||candidate.source)&&leases.some(function(l){return l.rowPage;})){
+                    page.rowSource=pageRowText(rows);
+                    if(page.source){
+                        paintConfirmed=page.source;paintCurrent=page.source;paintCurrentSlot=leases[0].slot;
+                        if(page.counted&&!page.matched){page.matched=true;paintTotals.catalog++;}
+                    }else if(!paintCatalogueReady&&paintQueries.length<16&&flat.length<=6000&&paintQueries.indexOf(flat)<0)paintQueries.push(flat);
+                    leases.forEach(function(l){l.rowPage=true;});
+                    presentRowPage(page,bitmap,rows,leases,true);
+                    if(page.finishedAt!=null&&!page.source){paintCurrent=page.rowSource;paintCurrentSlot=leases[0].slot;}
+                    return;
+                }
+                if(page.source){
+                    if(page.counted&&!page.matched){page.matched=true;paintTotals.catalog++;}
+                    paintConfirmed=page.source;paintCurrent=page.source;paintCurrentSlot=leases[0].slot;
+                    if(relation&&relation.complete&&translated(page.source)!==undefined)reconcilePaintedRows(bitmap);
+                }else if(!paintCatalogueReady&&paintQueries.length<16&&flat.length<=6000&&paintQueries.indexOf(flat)<0)paintQueries.push(flat);
+                var finished=!!(hit&&hit.complete||page.source&&relation&&relation.complete||page.waitedComplete);
+                if(page.counted&&skipping(activeMessage())&&!page.skipRecorded){
+                    page.skipRecorded=true;
+                    page.skipHit=!!(hit&&hit.target!==undefined&&hit.target!==hit.source);
+                    noteSwap(page.skipHit?"skipTranslated":"skipOriginal",0);
+                }
+                if(finished&&page.finishedAt==null){page.finishedAt=Date.now();if(page.counted)finishedPage(page,page.source||flat,!!(hit&&hit.target!==undefined&&hit.target!==hit.source));}
+                if(page.counted&&!page.shown&&hit&&hit.complete&&hit.target!==hit.source){
+                    page.shown=true;paintTotals.translated++;notePaintSwap(page);
+                    if(page.cold||page.waitedComplete)paintTotals.late++;
+                }
+                // Catalogue misses still need a foreground source. Geometry alone can also
+                // describe adjacent buttons, so only claim settled prose on the same surface.
+                page.stableProse=!!prose&&!(hit&&!hit.complete)&&(!typing||leases.length>1)&&!page.source&&!page.fallback&&!page.conflictNow&&!candidate;
+                if(page.stableProse&&Date.now()-page.changedAt>=(typing?1500:300)){
+                    var whole=parts.join("\n");
+                    if(allowLive){text(whole,null,true);noteSlot(whole,leases[0].slot);}
+                    paintCurrent=whole;paintCurrentSlot=leases[0].slot;
+                }
+                if(!page.shown&&(page.stableProse&&paintCurrentSlot===leases[0].slot||page.source&&relation&&relation.complete||leases.some(function(l){return l.reveal&&l.reveal.sent;})))page.waitedComplete=true;
+                if(!paintCurrent&&page.counted&&(hit&&hit.complete||leases[leases.length-1].reveal&&leases[leases.length-1].reveal.settled)){paintCurrent=hit&&hit.complete?hit.source:flat;paintCurrentSlot=leases[0].slot;}
+            }
+            blocks.forEach(function(l){if(rows.length&&!pageContinues(rows,l.rows[0])){examine();rows=[];leases=[];}rows=rows.concat(l.rows);leases.push(l);});examine();
+        });
+        paintPages.forEach(function(page,id){if(!visiblePages.has(id)){closeRowPage(page);paintPages.delete(id);}});
+    }
+    var rowTerminal=Object.create(null), watchedRows=new Set();
+    function sourcesCoverFirstRows(parts,source){
+        var joined="";
+        for(var i=0;i<parts.length-1;i++){
+            joined+=paintKey(parts[i]);
+            if(joined===paintKey(source))return true;
+        }
+        return false;
+    }
+    function closeRowPage(page){
+        if(page&&page.evidenceId)evidence("end",page,page.source||page.rowSource||page.flat);
+        if(!page||!page.rowSource||!page.rowReceived||page.rowPainted)return;
+        paintTotals.receivedNotPainted++;
+        if(paintTotals.unpaintedExamples.length<5){
+            var chars=Array.from(page.rowSource);
+            paintTotals.unpaintedExamples.push({length:chars.length,start:chars.slice(0,20).join("")});
+        }
+    }
+    function presentRowPage(page,bitmap,rows,leases,observe){
+        var sources=signatures(rows),raw=pageRowText(rows),now=Date.now();
+        var hit=joinedHit(rows,null),whole=hit&&hit.complete?hit.target:undefined;
+        var skip=skipping(activeMessage()),last=sources.length-1;
+        // A known multi-row page has an explicit end. A single exact row alone
+        // does not say whether the next native draw will start another row.
+        var age=now-page.changedAt;
+        var settleMs=Math.max(sentenceEnding.test(sources[last])?300:1500,(page.cadence||0)*2);
+        var settled=skip||age>=settleMs||
+            whole!==undefined&&sources.length>1&&hit.source.indexOf("\n")>=0;
+        if(page.source){
+            var relation=patternRelation(paintProjection(paintParts(page.source)),paintKey(raw));
+            if(!relation)return;
+            whole=visiblePaintTarget(page.source,relation.values);
+            if(whole!==undefined)page.rowReceived=true;
+            if(!relation.complete&&!skip)return;
+            settled=skip||relation.complete&&(rows.length>1||age>=settleMs);
+        }
+        var values=sources.map(function(source){return exact(key(source));});
+        if(skip&&!page.skipRecorded){
+            page.skipRecorded=true;page.skipHit=whole!==undefined||values.every(function(v){return v!==undefined;});noteSwap(page.skipHit?"skipTranslated":"skipOriginal",0);
+        }
+        if(whole!==undefined||values.some(function(value){return value!==undefined;}))page.rowReceived=true;
+        if(observe&&allowLive&&whole===undefined&&!(hit&&!hit.complete)&&(!page.source||sources.length===1&&settled)){
+            // Without a sentence boundary, a physical row can be only a soft wrap.
+            // Try the complete page first. If it is terminally rejected, the
+            // observed row boundaries still permit individual recovery.
+            var softWrap=sources.slice(0,-1).some(function(s,i){return values[i]===undefined&&!sentenceEnding.test(s);});
+            if(softWrap&&watchedRows.size<128)watchedRows.add(raw);
+            if(softWrap&&!rowTerminal[raw]){
+                if(settled&&age>=500){text(raw,null,true);noteSlot(raw,leases[0].slot);}
+            }else{
+                for(var i=0;i<sources.length;i++){
+                    var source=sources[i];
+                    if(values[i]!==undefined||!valid(source)||knownLabel(source))continue;
+                    if(i===last&&(!settled||age<(sentenceEnding.test(source)?500:4000)))continue;
+                    if(watchedRows.size<128)watchedRows.add(source);
+                    if(!rowTerminal[source]){text(source,null,true);noteSlot(source,leases[0].slot);}
+                }
+            }
+        }
+        if(!settled)return;
+        if(page.finishedAt==null){page.finishedAt=now;if(page.counted)finishedPage(page,page.source||raw,whole!==undefined||values.every(function(v){return v!==undefined;}));}
+        var lines;
+        if(whole!==undefined){
+            var width=Math.min.apply(null,leases.map(function(l){return l.layoutWidth;}));
+            var slots=0,physical=rows.map(function(row,n){if(n)slots+=rowGap(rows[n-1],row);return slots++;});
+            lines=withStyle(bitmap,rows[0].style,function(){
+                var wrapped=wrapBlock(bitmap,whole,width,slots);
+                if(wrapped.some(function(line,n){return line&&physical.indexOf(n)<0;}))return wrapBlock(bitmap,whole,width,rows.length);
+                return physical.map(function(n){return wrapped[n]||"";});
+            });
+        }else{
+            if(!values.every(function(v,i){return v!==undefined||rowTerminal[sources[i]]||!valid(sources[i])||knownLabel(sources[i]);}))return;
+            lines=values;
+        }
+        var offset=0;
+        leases.forEach(function(lease){
+            var display=lease.rows.map(function(){var line=lines[offset++];return whole!==undefined?(line||""):line;});
+            lease.pageDisplay=display;
+            if(!sameDisplay(lease.shown,display))drawBlock(lease,display,true);
+        });
+        page.rowPainted=true;
+        var partial=whole===undefined&&values.some(function(v){return v!==undefined;})&&
+            values.some(function(v,i){return v===undefined&&valid(sources[i])&&!knownLabel(sources[i]);});
+        if(partial&&!page.evidenceMixed)evidence("mixed",page,raw,{painted:sources.filter(function(s,i){return values[i]!==undefined;})});
+        if(!partial&&page.evidenceMixed)paintedPage(page,page.source||raw);
+        page.evidenceMixed=partial;
+        if(!page.shown&&page.rowReceived){page.shown=true;paintTotals.translated++;notePaintSwap(page);}
+    }
+    function reconcilePaintedRows(bitmap){
+        var parts=activeBlocks.filter(function(block){return block.bitmap===bitmap;}).sort(function(a,b){return a.area.y-b.area.y;});
+        for(var i=0;i<parts.length;i++){
+            if(parts[i].rowPage){
+                var leases=[parts[i]],rows=parts[i].rows.slice();
+                while(i+1<parts.length&&pageContinues(rows,parts[i+1].rows[0])){
+                    leases.push(parts[++i]);rows=rows.concat(parts[i].rows);
+                }
+                var id=bitmapIds.get(bitmap)+":"+rowSlot(rows[0]),page=paintPages.get(id);
+                if(page&&page.rowSource===pageRowText(rows)&&page.flat===signatures(rows).reduce(fold))
+                    presentRowPage(page,bitmap,rows,leases,false);
+                continue;
+            }
+            var rows=parts[i].rows.slice();
+            for(var j=i+1;j<parts.length&&rows.length<32;j++){
+                if(!pageContinues(rows,parts[j].rows[0]))break;
+                rows=rows.concat(parts[j].rows);
+                var hit=joinedHit(rows,null);
+                if(!hit||!hit.complete||parts.slice(i,j+1).some(function(block){var page=paintOwners.get(block);return page&&(page.fallback||page.conflictNow);}))continue;
+                var width=Math.min.apply(null,parts.slice(i,j+1).map(function(block){return block.layoutWidth;}));
+                var physical=[],slots=0;
+                rows.forEach(function(row,n){if(n)slots+=rowGap(rows[n-1],row);physical.push(slots++);});
+                var wrapped=withStyle(bitmap,rows[0].style,function(){return wrapBlock(bitmap,hit.target,width,slots);});
+                var lines=physical.map(function(n){return wrapped[n]||"";});
+                if(wrapped.some(function(line,n){return line&&physical.indexOf(n)<0;}))
+                    lines=withStyle(bitmap,rows[0].style,function(){return wrapBlock(bitmap,hit.target,width,rows.length);});
+                var offset=0;
+                for(var k=i;k<=j;k++){
+                    var lease=parts[k],display=lease.rows.map(function(){return lines[offset++]||"";});
+                    if(!sameDisplay(lease.shown,display))drawBlock(lease,display,true);
+                }
+                i=j;break;
+            }
+        }
+    }
+    function stableSource(block){
+        if(block.reveal||block.shown!==undefined||block.drift||block.rows.length!==1||paintTick-block.since<3)return null;
+        var r=block.rows[0],source=r.full||r.source;
+        if(r.full&&r.index<r.full.length&&r.source!==r.full)return null;
+        if(!valid(source)||Array.from(source.trim()).length<2||prefixMatch(source,false))return null;
+        if(!r.full&&r.glyph&&r.calls.length===1)return null;
+        return source;
+    }
+    var sentenceEnding=/[.!?。！？…‥؟।॥｡．][\s"'’”»›」』】〕〗〙〛〉》）)\]}]*$/;
+    function requestFinishedReveal(block,now){
+        var reveal=block.reveal;
+        if(block.rowPage||reveal.sent||paintTick-block.since<3)return;
+        var source=reveal.source,tail=block.rows[block.rows.length-1];
+        if(now-reveal.changedAt<(sentenceEnding.test(source)?1500:4000))return;
+        // A supplied engine cursor is stronger evidence than time spent paused.
+        if(tail.full&&tail.index<tail.full.length&&source!==tail.full)return;
+        if(!valid(source)||Array.from(source.trim()).length<2)return;
+        var hit=prefixMatch(source,false);
+        if(hit&&(!hit.complete||hit.ambiguous)&&exact(key(source))===undefined&&!sentenceEnding.test(source))return;
+        reveal.settled=true;
+        var found=translated(source);
+        if(found!==undefined){if(block.shown!==found)drawBlock(block,found,true);return;}
+        text(source,null,true);
+        if(pending[key(source)]){reveal.sent=true;noteSlot(source,block.slot);}
+    }
+    function observeStableBlocks(liveFill){
+        paintTick++;
+        var now=Date.now();
+        activeBlocks.forEach(function(block){
+            var page=paintOwners.get(block);
+            if(page&&(page.conflictNow||page.fallback||page.stableProse))return;
+            if(page&&page.source){
+                var atRest=block.reveal&&page.flat===block.reveal.source&&sentenceEnding.test(page.flat)&&now-block.reveal.changedAt>=1500;
+                // A completed new sentence may share its opening with an earlier page.
+                var projected=paintProjection(paintParts(page.source));
+                var rel=patternRelation(projected,paintKey(page.flat));
+                if(!atRest||rel&&rel.complete||projected.tokens.length)return;
+                page.source=null;page.cold=null;
+            }
+            if(block.rowPage)return;
+            if(block.reveal){if(liveFill)requestFinishedReveal(block,now);return;}
+            var source=stableSource(block);if(source){text(source,null,true);noteSlot(source,block.slot);}
+        });
+    }
+    function catalogCandidates(){
+        var now=Date.now(),candidates=[];
+        activeBlocks.forEach(function(block){
+            if(now<block.probeAt||candidates.length>=8)return;
+            var source=stableSource(block);
+            if(source&&paintCatalogueReady){
+                var hit=screenCatalog(paintKey(source));
+                if(hit&&hit.complete&&hit.source)source=hit.source;
+                else if(hit)source=null;
+            }
+            if(source&&candidates.indexOf(source)<0){block.probeAt=now+2500;candidates.push(source);}
+        });return candidates;
+    }
+    // Repaint only a unique, still-visible owner of a bitmap that was drawn in memory.
+    var ownerMap=new WeakMap(),ownerParents=new WeakMap(),ownerScene=null,ownerFrame=-1;
+    function surfaceStamp(bitmap){
+        try{
+            var scene=g.SceneManager&&g.SceneManager._scene;
+            if(!scene||!bitmap||!bitmap._context||bitmap._url||bitmap._image||bitmap.destroyed||bitmap._destroyed)return null;
+            var frame=g.Graphics&&typeof g.Graphics.frameCount==="number"?g.Graphics.frameCount:paintTick;
+            if(scene!==ownerScene||frame!==ownerFrame){
+                ownerScene=scene;ownerFrame=frame;ownerMap=new WeakMap();ownerParents=new WeakMap();
+                var stack=[scene],seen=new Set();
+                function register(surface,node){
+                    if(surface)ownerMap.set(surface,ownerMap.has(surface)?null:node);
+                }
+                while(stack.length&&seen.size<8192){
+                    var n=stack.pop();if(!n||seen.has(n))continue;
+                    seen.add(n);
+                    if(g.Window_Base&&n instanceof g.Window_Base)register(n.contents,n);
+                    var surface=n.bitmap;
+                    if(surface){
+                        var parent=n;
+                        while((parent=ownerParents.get(parent))){
+                            if(parent.contents===surface&&(n===parent._contentsSprite||n===parent._windowContentsSprite))break;
+                        }
+                        if(!parent)register(surface,n);
+                    }
+                    var children=n.children||[];
+                    for(var j=0;j<children.length;j++){
+                        if(children[j]&&!seen.has(children[j])){ownerParents.set(children[j],n);stack.push(children[j]);}
+                    }
+                }
+                if(stack.length)ownerMap=new WeakMap();
+            }
+            var owner=ownerMap.get(bitmap);
+            if(!owner||owner.contents!==bitmap&&owner.bitmap!==bitmap)return null;
+            var state=[],current=owner;
+            while(current&&state.length<64){
+                if(current.visible===false||current.renderable===false||current.alpha===0||current.opacity===0||
+                    current.destroyed||current._destroyed)return null;
+                var crop=current._frame||{};
+                state.push([current,current.x,current.y,current.scale&&current.scale.x,current.scale&&current.scale.y,current.rotation,
+                    current.anchor&&current.anchor.x,current.anchor&&current.anchor.y,crop.x,crop.y,crop.width,crop.height]);
+                if(current===scene)return {scene:scene,owner:owner,state:state};
+                current=ownerParents.get(current);
+            }
+        }catch(_){}
+        return null;
+    }
+    function sameSurface(bitmap,stamp){
+        if(!stamp)return false;
+        var now=surfaceStamp(bitmap);
+        return !!now&&stamp.scene===now.scene&&stamp.owner===now.owner&&stamp.state.length===now.state.length&&stamp.state.every(function(a,i){
+            return a.every(function(v,j){return now.state[i][j]===v;});
+        });
+    }
+    function refreshBlocks(guard){
+        if(guard)ownerFrame=-1;
+        flushPaints();
+        var visited=new Set();
+        activeBlocks.forEach(function(block){
+            if(guard){
+                var simple=block.rows.length===1&&block.rows[0].calls.length===1;
+                if(simple&&!sameSurface(block.bitmap,block.surfaceStamp)||!simple&&guard!=="live")return;
+            }
+            visited.add(block.bitmap);
+            var wanted=enabled?blockValue(block,false):undefined;
+            if(!sameDisplay(wanted,block.shown))drawBlock(block,wanted,true);
+        });
+        if(enabled)visited.forEach(reconcilePaintedRows);
+    }
+
     function protectedWindow(w){return !!((g.Window_NameInput&&w instanceof g.Window_NameInput)||(g.Window_NameEdit&&w instanceof g.Window_NameEdit));}
     // Whole dialogue is translated before the engine reveals it. Never translate
     // its individual glyphs again, nor character keyboards or editable names.
@@ -296,7 +1475,16 @@ function createFusionRpgTranslation(g) {
     var plainWindowDraw=null;
     function draw(original){return function(value){
         if(protectedWindow(this)||(g.Window_Message&&this instanceof g.Window_Message)||this._fusionDrawing)return passthrough(original).apply(this,arguments);
-        var a=Array.prototype.slice.call(arguments);a[0]=text(value,this,true);this._fusionDrawing=true;
+        var a=Array.prototype.slice.call(arguments);
+        if(enabled && !localizedPlainOwner && typeof value==="string" && safePlain(value.replace(/[\r\n]/g," ")) && canCollect(this.contents) &&
+            !(g.Window_Selectable && this instanceof g.Window_Selectable) && !(g.Window_Command && this instanceof g.Window_Command) && (a[4]==null||a[4]==="left")){
+            if(Number(a[2])>=this.contents.height||Number(a[2])<0)return passthrough(original).apply(this,a);
+            var prior=windowLine;
+            windowLine={bitmap:this.contents,source:value,width:Number(a[3])||this.contents.width-Number(a[1])};
+            this._fusionDrawing=true;displayDepth++;
+            try{return original.apply(this,a);}finally{displayDepth--;this._fusionDrawing=false;windowLine=prior;}
+        }
+        a[0]=g.Window_Command&&this instanceof g.Window_Command?commandLabel(value,this,true):text(value,this,true);this._fusionDrawing=true;
         var previous=plainWindowDraw;plainWindowDraw={owner:this,raw:value,shown:a[0]};
         displayDepth++;try{return original.apply(this,a);}finally{displayDepth--;plainWindowDraw=previous;this._fusionDrawing=false;}
     };}
@@ -338,8 +1526,8 @@ function createFusionRpgTranslation(g) {
         }
     }
     function paintArea(name,args){
-        if(name==="clear"||name==="destroy"||name==="resize")return null;
-        var b=name==="blt",x=Number(args[b?5:0]),y=Number(args[b?6:1]);
+        if(name==="clear"||name==="destroy"||name==="resize"||name==="drawCircle"||name==="fillAll")return null;
+        var b=name==="blt"||name==="bltImage",x=Number(args[b?5:0]),y=Number(args[b?6:1]);
         var w=Number(b?(args[7]==null?args[3]:args[7]):args[2]),h=Number(b?(args[8]==null?args[4]:args[8]):args[3]);
         if(!isFinite(x+y+w+h))return null;
         return {x:Math.min(x,x+w),y:Math.min(y,y+h),w:Math.abs(w),h:Math.abs(h)};
@@ -350,7 +1538,7 @@ function createFusionRpgTranslation(g) {
         if(!(width>0))width=bitmap.width-x;
         var pad=Math.ceil((Number(bitmap.outlineWidth)||0)/2);
         var left=Math.max(0,Math.floor(x-pad)),top=Math.max(0,Math.floor(y-pad));
-        var w=Math.min(bitmap.width,Math.ceil(x+width+pad))-left,h=Math.min(bitmap.height,Math.ceil(y+height+Math.max(pad,8)))-top;
+        var w=Math.min(bitmap.width,Math.ceil(x+width+pad))-left,h=Math.min(bitmap.height,Math.ceil(y+height+pad+Math.max(0,(Number(bitmap.fontSize)||0)-height)))-top;
         return w>0&&w<=2048&&h>0&&h<=256?{x:left,y:top,w:w,h:h}:null;
     }
     function captureLine(bitmap,original,args,source){
@@ -367,7 +1555,7 @@ function createFusionRpgTranslation(g) {
         var bytes=area.w*area.h*4;
         while(drawings.length&&(drawingBytes+bytes>16*1024*1024||drawings.length>=256))drawingBytes-=drawings.shift().bytes;
         try{
-            var d={bitmap:bitmap,original:original,args:args.slice(),source:source,shown:source,passive:!enabled,
+            var d={bitmap:bitmap,surfaceStamp:surfaceStamp(bitmap),original:original,args:args.slice(),source:source,shown:source,frame:g.Graphics&&typeof g.Graphics.frameCount==="number"?g.Graphics.frameCount:paintTick,passive:!enabled,
                 x:area.x,y:area.y,w:area.w,h:area.h,bytes:bytes,image:ctx.getImageData(area.x,area.y,area.w,area.h),styles:{}};
             styleKeys.forEach(function(k){d.styles[k]=bitmap[k];});
             drawings.push(d);drawingBytes+=bytes;return d;
@@ -665,9 +1853,9 @@ function createFusionRpgTranslation(g) {
             if(!family)return original.apply(this,arguments);
             try{this.fontFace=family;return original.apply(this,arguments);}finally{this.fontFace=old;}
         };});
-        ["clear","clearRect","blt","fillRect","gradientFillRect","destroy","resize"].forEach(function(name){
+        ["clear","clearRect","blt","bltImage","fillRect","fillAll","strokeRect","drawCircle","gradientFillRect","destroy","resize"].forEach(function(name){
             wrap(g.Bitmap.prototype,name,function(original){return function(){
-                if(!replaying)forget(this,paintArea(name,arguments));
+                if(!replaying){var area=paintArea(name,arguments);customMutation(this,area);forget(this,area);if(name==="destroy"||name==="resize")rowHistory.delete(this);}
                 if(!messageReplaying&&messagePage&&messagePage.bitmap===this){
                     if(name==="clear")resetMessagePage(messagePage.owner);
                     else if(name==="destroy")blockMessagePage(messagePage);
@@ -676,12 +1864,19 @@ function createFusionRpgTranslation(g) {
             };});
         });
         wrap(g.Bitmap.prototype,"drawText",function(original){return function(value){
+            if(replaying||messagePage&&messagePage.bitmap===this||enabled&&revealingFragment(value,"rpg.Bitmap.drawText"))return captureMessageDraw(this,original,arguments);
+            if(enabled&&typeof value==="string"&&value.length>1&&exactStartup[value]!==undefined&&
+                !reportedDisplays.has(value)&&!displayObservations.has(value)&&surfaceStamp(this))recordDisplay(value);
             if(localizedPlainOwner&&enabled&&!replaying&&!localizationWrapper(value)){
                 var finalArgs=Array.prototype.slice.call(arguments);finalArgs[0]=text(value,localizedPlainOwner,true);
                 return captureMessageDraw(this,original,finalArgs);
             }
-            if(replaying||messagePage&&messagePage.bitmap===this)return captureMessageDraw(this,original,arguments);
             var args=Array.prototype.slice.call(arguments);
+            if(((windowLine&&windowLine.bitmap===this)||!displayDepth&&(!drawingState||
+                drawingState.owner.contents===this&&safePlain(String(drawingState.state.text).replace(/[\r\n]/g," ")))) && collectPaint(this,original,args))return;
+            if(Number(args[2])>=this.height||Number(args[2])+Number(args[4])<=0)return original.apply(this,args);
+            if(paintBatches.has(this))flushPaints(this);
+            if(activeBlocks.length)trimBlocks(this,drawArea(this,args));
             if(drawingState&&drawingState.owner.contents===this){
                 captureStatePart(this,original,args);return captureMessageDraw(this,original,args);
             }
@@ -697,7 +1892,7 @@ function createFusionRpgTranslation(g) {
                 singleDraw(this,original,args);
                 return captureMessageDraw(this,original,args);
             }
-            var wanted=text(value,null,true),record=captureLine(this,original,args,value);
+            var wanted=text(value,null,true,"rpg.Bitmap.drawText"),record=captureLine(this,original,args,value);
             args[0]=wanted;var result=captureMessageDraw(this,original,args);
             if(record)record.shown=wanted;
             return result;
@@ -761,10 +1956,11 @@ function createFusionRpgTranslation(g) {
         }
         return original.apply(this,arguments);
     };}
-    function redraw(){
+    function redraw(guard){
+        if(guard)ownerFrame=-1;
         replaying=true;
         try{var visible=null;drawings.forEach(function(d){
-            if(d.pendingGlyph||d.parts!==undefined&&d.parts!==d.source)return;
+            if(d.pendingGlyph||d.parts!==undefined&&d.parts!==d.source||guard&&!sameSurface(d.bitmap,d.surfaceStamp))return;
             if(d.passive){
                 if(!enabled)return;
                 if(!visible)visible=visibleBitmaps();
@@ -786,6 +1982,7 @@ function createFusionRpgTranslation(g) {
         });}finally{replaying=false;}
     }
     function install() {
+        if(g.SceneManager)wrap(g.SceneManager,"renderScene",function(original){return function(){flushPaints();return original.apply(this,arguments);};});
         // Constructors exist after plugin loading; boot-scene messages also need hooks.
         bitmapHooks();
         if(!g.Window_Base||!g.Window_Message)return false;
@@ -822,7 +2019,7 @@ function createFusionRpgTranslation(g) {
         wrap(g.Window_Base.prototype,"drawTextEx",draw);
         if(g.Window_Command)wrap(g.Window_Command.prototype,"commandName",function(original){return function(){
             var name=original.apply(this,arguments);
-            return typeof name==="string"?text(name,this,false):name;
+            return commandLabel(name,this);
         };});
         // Vanilla MV inherits this method; plugins may replace it on Message.
         // Cover both slots without hiding subsequent base-method replacements.
@@ -833,47 +2030,90 @@ function createFusionRpgTranslation(g) {
         [g.Window_NameInput,g.Window_NameEdit].forEach(function(type){if(type)["refresh","drawChar","drawItem"].forEach(function(name){wrap(type.prototype,name,passthrough);});});
         if(hasEventMessages()){
             wrap(g.Game_Interpreter.prototype,"command101",beginEventMessage);
-            wrap(g.Window_Message.prototype,"updateLoading",pendingMessageStart);
             wrap(g.Game_Message.prototype,"clear",function(original){return function(){
                 if(openingMessage&&openingMessage.owner===this)openingMessage=null;
+                var message=activeMessage();
+                if(this===g.$gameMessage&&message)message._fusionLocalizedPage=null;
                 return original.apply(this,arguments);
             };});
         }
-        wrap(g.Window_Message.prototype,"updateMessage",function(original){var call=passthrough(original);return function(){var value=call.apply(this,arguments);if(!this._textState&&this._fusionTextRedrawPending&&g.$gameMessage&&rawAllText&&g.$gameMessage.isBusy())repaintMessageText(this,messageText(rawAllText.call(g.$gameMessage)));return value;};});
+        wrap(g.Window_Message.prototype,"updateMessage",function(original){
+            var call=passthrough(original);
+            return function(){
+                var page=this._fusionPresentation;
+                if(page&&this._textState&&page.skip&&page.cachedSkip)this._showFast=true;
+                var value=call.apply(this,arguments);
+                finishDialogue(this);
+                return value;
+            };
+        });
         // Plugins also paint individual characters to temporary bitmaps while
         // measuring layout outside updateMessage(). The complete page is already queued.
-        wrap(g.Window_Message.prototype,"processNormalCharacter",function(original){return passthrough(wrapMessageCharacter(original));});
+        wrap(g.Window_Message.prototype,"processNormalCharacter",function(original){
+            var native=passthrough(wrapMessageCharacter(original));
+            return function(state){
+                var instant=this._fusionPresentation&&this._fusionPresentation.cachedSkip;
+                var result=native.apply(this,arguments);
+                // Some plugins insert a delay after each glyph, even in native fast mode.
+                // Authored pause and timing escape codes run outside processNormalCharacter.
+                if(instant)this._waitCount=0;
+                return result;
+            };
+        });
         if(g.Window_ChoiceList)["drawText","drawTextEx"].forEach(function(name){if(Object.prototype.hasOwnProperty.call(g.Window_ChoiceList.prototype,name))wrap(g.Window_ChoiceList.prototype,name,draw);});
         if(g.Game_Message&&g.Game_Message.prototype.allText&&g.Game_Message.prototype.allText._fusionHookOwner!==hookOwner)rawAllText=g.Game_Message.prototype.allText;
-        wrap(g.Game_Message&&g.Game_Message.prototype,"allText",function(original){return function(){return messageText(original.apply(this,arguments));};});
+        wrap(g.Game_Message&&g.Game_Message.prototype,"allText",function(original){return function(){var raw=original.apply(this,arguments);return startingMessage&&startingMessage._fusionPresentation&&!startingMessage._fusionPresentation.skip?raw:messageText(raw);};});
         wrap(g.Window_Message.prototype,"startMessage",function(original){return function(){
-            if(g.$gameMessage&&rawAllText){this._fusionOriginal=rawAllText.call(g.$gameMessage);this._fusionShownText=messageText(this._fusionOriginal);}
+            var page=this._fusionPresentation=enabled?{evidenceStart:Date.now(),skip:skipping(this),swapped:false,finished:null}:null;
+            if(g.$gameMessage&&rawAllText){
+                var raw=this._fusionOriginal=rawAllText.call(g.$gameMessage);
+                if(enabled){
+                    recordDisplay(raw);lastStandard=page;
+                    if(page)evidence("seen",page,raw,{ticket:selectedTicket,speaker:typeof g.$gameMessage.speakerName==="function"?String(g.$gameMessage.speakerName()||""):""});
+                }
+                var wanted=messageText(raw);
+                this._fusionShownText=page&&!page.skip?raw:wanted;
+            }
             this._fusionTextRedrawPending=false;this._fusionLocalizedPage=null;
             resetMessagePage(this);
-            return original.apply(this,arguments);
+            var previous=startingMessage;startingMessage=this;
+            try {
+                var result=original.apply(this,arguments);
+                if(page&&page.skip){
+                    var source=this._fusionLocalizedPage?this._fusionLocalizedPage.source:this._fusionOriginal;
+                    page.cachedSkip=this._fusionShownText!==source;
+                    if(page.cachedSkip){page.swapped=true;this._showFast=true;finishedPage(page,source,true);paintedPage(page,source);}
+                    noteSwap(page.cachedSkip?"skipTranslated":"skipOriginal",0);
+                }
+                return result;
+            } finally {startingMessage=previous;}
+        };});
+        wrap(g.Window_Message.prototype,"terminateMessage",function(original){return function(){
+            if(lastStandard)evidence("end",lastStandard,this._fusionOriginal);
+            lastStandard=null;return original.apply(this,arguments);
         };});
         wrap(g.Window_Message.prototype,"newPage",function(original){return function(){var value=original.apply(this,arguments);resetMessagePage(this);return value;};});
         return true;
     }
-    function refresh(all,changed,fontOnly){
+    function refresh(all,changed,fontOnly,guard){
+        refreshBlocks(guard);
         var list=windows;windows=[];
         if(g.SceneManager&&g.SceneManager._scene&&g.SceneManager._scene._windowLayer)list=list.concat(g.SceneManager._scene._windowLayer.children||[]);
         list.filter(function(w,i){return list.indexOf(w)===i;}).forEach(function(w){try{if(w.visible&&typeof w.refresh==="function"&&w.refresh.length===0&&!(w instanceof g.Window_Message)&&(all||Object.keys(w._fusionTexts||{}).some(function(key){return changed&&changed[key];}))){w._fusionTexts=Object.create(null);w.refresh();}}catch(_){}});
-        var message=g.SceneManager&&g.SceneManager._scene&&g.SceneManager._scene._messageWindow;
-        if(!fontOnly&&message&&(message._textState||message.pause||(typeof message.isAnySubWindowActive==="function"&&message.isAnySubWindowActive()))&&g.$gameMessage&&rawAllText&&g.$gameMessage.isBusy()){
-            var source=rawAllText.call(g.$gameMessage),wanted=messageText(source);
-            var localized=message._fusionLocalizedPage;
-            if(localized&&localized.raw===source){
-                var plain=displayBoundary(localized.source),value=enabled?translated(plain):undefined;
-                wanted=value===undefined?(enabled?message._fusionShownText:localized.source):value;
-            }
+        if(!fontOnly)refreshMessageText();
+        redraw(guard);repaintMessageFont();
+    }
+    function refreshMessageText(){
+        var message=activeMessage();
+        if(message&&(message._textState||message.pause||(typeof message.isAnySubWindowActive==="function"&&message.isAnySubWindowActive()))&&g.$gameMessage&&rawAllText&&g.$gameMessage.isBusy()){
+            if(enabled&&message._fusionPresentation){finishDialogue(message);return;}
+            var wanted=displayedPageText(message,rawAllText.call(g.$gameMessage));
             if(message._fusionShownText!==wanted){
                 repaintMessageText(message,wanted);
             }
         }
-        redraw();repaintMessageFont();
     }
-    function disable(){enabled=false;singleLabels.clear();messageAhead=[];openingMessage=null;if(characters)characters.reset(false);characterFacts=Object.create(null);epoch++;queue=[];pending=Object.create(null);refresh(true);drawings.forEach(function(d){d.passive=true;});return {enabled:false,epoch:epoch};}
+    function disable(){paintPages.forEach(closeRowPage);paintPages.clear();paintCurrent="";paintQueries=[];flushPaints();enabled=false;refreshBlocks();activeBlocks=[];blockBytes=0;glyphRuns=new WeakMap();rowHistory=new WeakMap();singleLabels.clear();messageAhead=[];openingMessage=null;if(characters)characters.reset(false);characterFacts=Object.create(null);epoch++;queue=[];pending=Object.create(null);refresh(true);drawings.forEach(function(d){d.passive=true;});return {enabled:false,epoch:epoch};}
     var indexedLanguageOptions=null,localeForced=-1,localeVariable=0;
     function scriptLocale(value){
         if(typeof value!=="string")return "";
@@ -938,11 +2178,34 @@ function createFusionRpgTranslation(g) {
             if(!customFont||!customFont.configure)throw new Error("Font switching unavailable");
             return customFont.configure(q).then(function(receipt){var active=enabled||fontIndependent();return Object.assign(receipt,{enabled:enabled,writebackPending:active,restorePending:active&&q.mode==='default',messageRedrawPending:active&&messageFontResult.messageRedrawPending,messageRedrawn:active&&messageFontResult.messageRedrawn});});
         }
-        if(q.op==="translationPrepare") {enabled=false;singleLabels.clear();messageAhead=[];openingMessage=null;characterFacts=Object.create(null);epoch++;cache=Object.create(null);templates=Object.create(null);templateBuckets=Object.create(null);localizedIds=Object.create(null);localizedShells=Object.create(null);localizedManual=Object.create(null);outputs=Object.create(null);pending=Object.create(null);retry=Object.create(null);queue=[];return {enabled:false,epoch:epoch,localizedShells:true,liveScriptLookahead:hasEventMessages(),characterRuntimeContract:characters?characters.prepare(q):null};}
+        if(q.op==="translationResetShells"&&q.epoch===epoch){
+            keepOriginal=Object.create(null);localizedIds=Object.create(null);localizedManual=Object.create(null);localizedShells=Object.create(null);
+            return {epoch:epoch};
+        }
+        if(q.op==="translationForgetExact"&&q.epoch===epoch){
+            if(q.all===true){exactStartup=Object.create(null);rawExact=Object.create(null);exactVariants=Object.create(null);lookupIndex=null;return {epoch:epoch};}
+            var removed=Array.isArray(q.sources)?q.sources:[];
+            removed.forEach(forgetExact);
+            lookupIndex=null;return {epoch:epoch,accepted:removed.length};
+        }
+        if(q.op==="translationPrepare"){pageEvents=[];aheadTickets=new WeakMap();selectedTicket=0;lastStandard=null;rowTerminal=Object.create(null);watchedRows.clear();resetPaintCatalog();paintPages.clear();paintOwners=new WeakMap();paintTotals=newPaintTotals();growthEvidence=[];pendingSlots=Object.create(null);}
+        if(q.op==="translationPrepare"&&q.preserveStartup&&typeof q.snapshotId==="string"&&q.snapshotId){
+            var retained=startupId===q.snapshotId;
+            if(!retained){exactStartup=Object.create(null);rawExact=Object.create(null);exactVariants=Object.create(null);}
+            startupId=q.snapshotId;reconciling=true;allowLive=false;epoch++;
+            cache=Object.create(null);outputs=Object.create(null);lookupIndex=null;
+            templates=Object.create(null);templateBuckets=Object.create(null);
+            if(!retained){keepOriginal=Object.create(null);localizedIds=Object.create(null);localizedManual=Object.create(null);localizedShells=Object.create(null);}
+            splitMessages=Object.create(null);pending=Object.create(null);retry=Object.create(null);queue=[];
+            return {epoch:epoch,exactStartupPrime:true,retained:retained,deltaPrime:true,localizedShells:true,lineExclusions:true,
+                liveScriptLookahead:hasEventMessages(),characterRuntimeContract:characters?characters.prepare(q):null};
+        }
+        if(q.op==="translationPrepare") {openingHealthy=false;healthUntil=0;seenSamples=Object.create(null);sourcePaths=Object.create(null);if(enabled)disable();startupId="";reconciling=false;allowLive=true;exactStartup=Object.create(null);lookupIndex=null;splitMessages=Object.create(null);keepOriginal=Object.create(null);enabled=false;singleLabels.clear();messageAhead=[];openingMessage=null;characterFacts=Object.create(null);epoch++;cache=Object.create(null);templates=Object.create(null);templateBuckets=Object.create(null);localizedIds=Object.create(null);localizedShells=Object.create(null);localizedManual=Object.create(null);outputs=Object.create(null);pending=Object.create(null);retry=Object.create(null);queue=[];return {enabled:false,epoch:epoch,exactStartupPrime:true,localizedShells:true,lineExclusions:true,liveScriptLookahead:hasEventMessages(),characterRuntimeContract:characters?characters.prepare(q):null};}
         if(q.op==="translationLocalizedShells"){
-            if(q.epoch!==epoch||enabled)return {accepted:0,epoch:epoch};
+            if(q.epoch!==epoch||enabled&&!reconciling&&!startupId)return {accepted:0,epoch:epoch};
             var accepted=0;
             (Array.isArray(q.entries)?q.entries:[]).slice(0,128).forEach(function(entry){
+                if(entry&&entry.keepOriginal===true&&valid(entry.source)){keepOriginal[key(entry.source)]=true;accepted++;return;}
                 if(!entry||!valid(entry.source)||!compatible(entry.source,entry.text))return;
                 if(entry.manual&&!localizationWrapper(entry.source)){localizedManual[entry.source]=entry.text;accepted++;return;}
                 if(!localizationWrapper(entry.source))return;
@@ -950,19 +2213,75 @@ function createFusionRpgTranslation(g) {
             });
             return {accepted:accepted,epoch:epoch};
         }
-        if(q.op==="translationEnable") {if(!q.prepared){epoch++;cache=Object.create(null);templates=Object.create(null);templateBuckets=Object.create(null);localizedIds=Object.create(null);localizedShells=Object.create(null);localizedManual=Object.create(null);outputs=Object.create(null);pending=Object.create(null);retry=Object.create(null);queue=[];}enabled=true;if(install())refresh(true);return {enabled:true,epoch:epoch};}
-        if(q.op==="translationDisable")return disable();
-        if(q.op==="translationPoll"){if(enabled){submitSingleLabels();if(checkDrawings||Date.now()>=nextPassiveScan&&drawings.some(function(d){return d.passive;})){checkDrawings=false;nextPassiveScan=Date.now()+300;redraw();}var revision=hookRevision;if(install()&&hookRevision!==revision)refresh(true);if(g.$gameMessage&&rawAllText&&g.$gameMessage.isBusy())messageText(rawAllText.call(g.$gameMessage));else if(characters)characters.release('message');}var role=characters?characters.poll(q,compatible):{};return Object.assign({enabled:enabled,epoch:epoch,activeTextLanguage:activeTextLanguage(),texts:enabled?queue.splice(0,8):[],ahead:enabled?messageAhead:[]},role);}
+        if(q.op==="translationEnable") {paintCatalogueExpected=q.paintCatalogExpected===true;if(q.prepared&&q.epoch!=null&&q.epoch!==epoch)return {enabled:enabled,epoch:epoch,stale:true};if(!q.prepared){exactStartup=Object.create(null);lookupIndex=null;splitMessages=Object.create(null);keepOriginal=Object.create(null);epoch++;cache=Object.create(null);templates=Object.create(null);templateBuckets=Object.create(null);localizedIds=Object.create(null);localizedShells=Object.create(null);localizedManual=Object.create(null);outputs=Object.create(null);pending=Object.create(null);retry=Object.create(null);queue=[];}enabled=true;reconciling=false;allowLive=q.liveFill!==false;openingPolicy(q);if(install())refresh(true,null,false,!!startupId);return {enabled:true,epoch:epoch};}
+        if(q.op==="translationDisable"){var restored=disable();restored.revealReport=takeRevealReport();return restored;}
+        if(q.op==="translationPoll"){acceptPaintCatalog(q.paintCatalog);
+            if(Array.isArray(q.paintFallbackAnswers))q.paintFallbackAnswers.forEach(function(e){
+                if(e&&typeof e.source==="string"&&typeof e.text==="string"&&e.text){if(paintFallbacks.size>=256)paintFallbacks.delete(paintFallbacks.keys().next().value);paintFallbacks.set(e.source,e.text);}
+            });rowTerminal=Object.create(null);
+            (Array.isArray(q.terminalRows)?q.terminalRows:[]).forEach(function(e){if(e&&typeof e.source==="string")rowTerminal[e.source]=e.reason;});
+            watchedRows.clear();openingPolicy(q);if(enabled){flushPaints();observePaintPages(Array.isArray(q.paintMatches)?q.paintMatches:[]);observeStableBlocks(q.liveFill!==false);submitSingleLabels();if(checkDrawings||Date.now()>=nextPassiveScan&&drawings.some(function(d){return d.passive;})){checkDrawings=false;nextPassiveScan=Date.now()+300;redraw(!!startupId);}var revision=hookRevision;if(install()&&hookRevision!==revision)refresh(true);if(g.$gameMessage&&rawAllText&&g.$gameMessage.isBusy())messageText(rawAllText.call(g.$gameMessage));else if(characters)characters.release('message');}var role=characters?characters.poll(q,compatible):{};var msg=g.$gameMessage,options=msg&&msg._choices,group=null;
+            var current="";
+            if(enabled&&msg&&rawAllText&&msg.isBusy()){
+                var raw=rawAllText.call(msg),message=activeMessage(),localized=message&&message._fusionLocalizedPage;
+                // The localization plugin chooses the displayed language during conversion.
+                // Its undecoded wrapper is never an authored foreground translation source.
+                if(localizationWrapper(raw)){
+                    if(localized&&localized.raw===raw)current=displayBoundary(localized.source);
+                }else current=expand(key(raw));
+            }
+            var currentSlot="";if(!current&&enabled){current=paintCurrent;currentSlot=paintCurrentSlot;}
+            if(current){var index=queue.indexOf(current);if(index>0){queue.splice(index,1);queue.unshift(current);}}
+            if(enabled&&Array.isArray(options)&&options.length>=2&&options.length<=64&&options.every(function(s){return typeof s==="string"&&s.length<=600;}))
+                {
+                    var question=Array.isArray(msg._texts)?msg._texts.slice(-4).join("\n").slice(-1200):"";
+                    group={question:question,options:options.slice(),linearPrevious:question&&question.length<=600?[question]:[]};
+                }
+            var outgoing=enabled?queue.splice(0,8):[],origins=Object.create(null),slots=Object.create(null);outgoing.forEach(function(s){if(pendingSlots[s])slots[s]=pendingSlots[s];delete pendingSlots[s];origins[s]=sourcePaths[s]||"rpg.text";delete sourcePaths[s];});
+            return Object.assign({watchedRows:Array.from(watchedRows),paintCatalogVersion:1,paintResync:paintResync,paintConfirmed:paintConfirmed,paintFallback:paintFallbackRequests,currentPaintSlot:currentSlot,sourceSlots:slots,paintPrefixes:paintQueries,growthEvidence:growthEvidence.splice(0),revealReport:takeRevealReport(),sourcePaths:origins,enabled:enabled,epoch:epoch,currentMessage:current,choiceGroup:group,observedDisplay:enabled?takeDisplayObservations():[],activeTextLanguage:activeTextLanguage(),texts:outgoing,displayCandidates:enabled?catalogCandidates():[],ahead:enabled?messageAhead:[]},role);}
         if(q.op==="translationRetry") {if(enabled&&q.epoch===epoch&&typeof q.source==="string"){delete pending[q.source];retry[q.source]=Date.now()+30000;}return {accepted:0};}
         if(q.op==="translationApply") {
             if((!enabled&&!q.prime)||q.epoch!==epoch)return {accepted:0,epoch:epoch,stale:true};var count=0,changed=Object.create(null),acceptedPairs=[];
-            (Array.isArray(q.entries)?q.entries:[]).slice(0,256).forEach(function(entry){if(entry&&valid(entry.source)&&compatible(entry.source,entry.text)){var normalized=key(entry.source);cache[entry.source]=entry.text;cache[normalized]=key(entry.text);rememberLocalized(entry.source,entry.text);if(/\\[VNP]\[\d+\]|\\G\b/i.test(normalized))registerTemplate(normalized,key(entry.text));changed[entry.source]=changed[normalized]=true;outputs[entry.text]=true;delete pending[entry.source];delete pending[normalized];delete retry[entry.source];acceptedPairs.push({source:entry.source,text:entry.text});count++;}});
+            if(q.prime&&q.exactOnly){
+                if(q.replaceExact)exactStartup=Object.create(null);
+                (Array.isArray(q.entries)?q.entries:[]).slice(0,256).forEach(function(e){
+                    if(!e||typeof e.source!=="string"||typeof e.text!=="string"||!e.text.trim())return;
+                    rememberExact(e.source,e.text);acceptedPairs.push({source:e.source,text:e.text});
+                });
+                lookupIndex=null;
+                if(enabled&&!reconciling){refreshBlocks(!!startupId);refreshMessageText();redraw(!!startupId);}
+                var primeReceipt={accepted:acceptedPairs.length,epoch:epoch},hash=storedPairsHash(acceptedPairs);
+                if(hash!==null)primeReceipt.sourcePairsHash=hash;return primeReceipt;
+            }
+            (Array.isArray(q.entries)?q.entries:[]).slice(0,256).forEach(function(entry){
+                if(!entry||!valid(entry.source)||typeof entry.text!=="string")return;
+                var normalized=key(entry.source);
+                if(!q.prime&&!q.qualityChecked&&normalized.indexOf("\n")>=0&&paragraphs(normalized).filter(function(s){return s.trim();}).length>key(entry.text).split("\n").filter(function(s){return s.trim();}).length){
+                    delete pending[normalized];
+                    if(Object.keys(splitMessages).length<256)splitMessages[normalized]=true;
+                    paragraphs(normalized).forEach(function(line){if(lineNeedsLookup(line)&&translated(line)===undefined)text(line,null,true);});
+                    return;
+                }
+                if((q.qualityChecked===true && entry.text.trim() && entry.text.length<=12000 && entry.text.indexOf("\x00")<0)||compatible(entry.source,entry.text)){delete splitMessages[normalized];cache[entry.source]=entry.text;cache[normalized]=key(entry.text);rememberLocalized(entry.source,entry.text);if(/\\[VNP]\[\d+\]|\\G\b/i.test(normalized))registerTemplate(normalized,key(entry.text));changed[entry.source]=changed[normalized]=true;outputs[entry.text]=true;delete pending[entry.source];delete pending[normalized];delete retry[entry.source];acceptedPairs.push({source:entry.source,text:entry.text});count++;}});
+            if(count)lookupIndex=null;
             acceptedPairs=acceptedPairs.map(function(pair){return {source:pair.source,text:cache[pair.source]};});
-            queue=queue.filter(function(s){return !Object.prototype.hasOwnProperty.call(cache,s);});if(count&&enabled)refresh(false,changed);var receipt={accepted:count,epoch:epoch},proof=storedPairsHash(acceptedPairs);if(proof!==null)receipt.sourcePairsHash=proof;return receipt;
+            queue=queue.filter(function(s){return !Object.prototype.hasOwnProperty.call(cache,s);});if(count&&enabled)refresh(false,changed,false,startupId?"live":false);var receipt={accepted:count,epoch:epoch},proof=storedPairsHash(acceptedPairs);if(proof!==null)receipt.sourcePairsHash=proof;return receipt;
         }
         throw new Error("未知翻译操作。");
     }
+    function startup(document){
+        if(!document||typeof document.snapshotId!=="string"||!Array.isArray(document.entries)||!Array.isArray(document.shells))return false;
+        startupId=document.snapshotId;
+        for(var i=0;i<document.shells.length;i+=128)
+            command({op:"translationLocalizedShells",epoch:epoch,entries:document.shells.slice(i,i+128)});
+        document.entries.forEach(function(e){
+            if(e&&typeof e.source==="string"&&typeof e.text==="string"){
+                rememberExact(e.source,e.text);
+            }
+        });
+        lookupIndex=null;enabled=true;allowLive=false;install();return true;
+    }
     install();
-    return {command:command,disable:disable,ensureInstalled:install,lookup:function(value){return translated(value)||"";},capture:text};
+    return {command:command,startup:startup,disable:disable,ensureInstalled:install,lookup:function(value){return translated(value)||"";},capture:text};
 }
 if(typeof window==="undefined"&&typeof module!=="undefined")module.exports=createFusionRpgTranslation;

@@ -11,7 +11,7 @@ internal sealed class DesktopUiTimer : IDisposable
     private bool disposed;
     internal DesktopUiTimer(bool? nativeHost = null)
     {
-        if (nativeHost ?? WpfWorkspace.Enabled)
+        if (nativeHost ?? true)
         {
             native = new(DispatcherPriority.Background, Dispatcher.CurrentDispatcher);
             native.Tick += OnTick;

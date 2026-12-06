@@ -7,8 +7,14 @@ using System.Text.Json.Nodes;
 
 namespace ScreenshotTranslationUiTester;
 
-internal sealed class RgssTranslationConnection : IEmbeddedTranslationConnection
+internal sealed class RgssTranslationConnection : IResumableTranslationMailbox
 {
+    public TranslationMailbox Mailbox { get; }
+    public void Remember(GameInfo game)
+    {
+        if(Connected&&peer!=null)Mailbox.Arm(game,peer,folder,secret,id);
+    }
+
     private readonly string exe,folder,secret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly SemaphoreSlim gate=new(1,1);private readonly CancellationTokenSource lifetime=new();
     private Process? peer;private int id;private bool ready,disposed;
@@ -16,19 +22,41 @@ internal sealed class RgssTranslationConnection : IEmbeddedTranslationConnection
     private readonly TimeSpan responseBudget;
     private sealed record PendingRequest(int Id,string Operation,string Published,string Response);
     private PendingRequest? pending;
-    internal RgssTranslationConnection(string exe,Func<int,bool>? foreground=null,TimeSpan? responseBudget=null,Func<int,bool>? activateForSpeed=null)
+    internal RgssTranslationConnection(string exe,Func<int,bool>? foreground=null,TimeSpan? responseBudget=null,Func<int,bool>? activateForSpeed=null):this(exe,null,foreground,responseBudget,activateForSpeed){}
+    internal RgssTranslationConnection(string exe,TranslationMailbox? resume,Func<int,bool>? foreground=null,TimeSpan? responseBudget=null,Func<int,bool>? activateForSpeed=null)
     {
+        Mailbox=resume??new TranslationMailbox();
+        if(resume!=null)
+        {
+            secret=resume.ResumeRecord.Secret;
+            id=resume.FirstId;
+        }
+
         this.exe=Path.GetFullPath(exe);native=RgssGameAdapter.Detect(exe)?.Mkxp==false;this.foreground=foreground??Foreground;this.activateForSpeed=activateForSpeed??ActivateOwnedWindow;
         this.responseBudget=responseBudget??TimeSpan.FromSeconds(15);
         if(this.responseBudget<=TimeSpan.Zero)throw new ArgumentOutOfRangeException(nameof(responseBudget));
-        folder=NativeGameSessionFiles.Create(exe,"rgss",compact:true);if(folder.Length>225)throw new EmbeddedCompatibilityException("数据目录路径过长，旧版 RPG 无法读取通信文件。请使用较短的数据目录。");
+        folder=resume?.ResumeRecord.Directory??NativeGameSessionFiles.Create(exe,"rgss",compact:true);if(folder.Length>225)throw new EmbeddedCompatibilityException("数据目录路径过长，旧版 RPG 无法读取通信文件。请使用较短的数据目录。");
     }
     public bool Connected=>ready&&!disposed&&peer is not null&&!peer.HasExited;
     public void PrimeStartup(IReadOnlyDictionary<string,string> entries)
     {
-        var accepted=new Dictionary<string,string>(StringComparer.Ordinal);long bytes=1024;
-        foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0')||!RpgTranslationText.ValidCachedPair(p.Key,p.Value,EmbeddedTextSyntax.Rpg))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>900L*1024||accepted.Count>=2000)break;accepted[p.Key]=p.Value;bytes+=cost;}
-        File.WriteAllText(Path.Combine(folder,"startup.json"),JsonSerializer.Serialize(new{secret,entries=accepted}),new UTF8Encoding(false));
+        const int maxBytes=6*1024*1024,maxRows=32768;
+        using var file=new FileStream(Path.Combine(folder,"startup.bin"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        using var writer=new BinaryWriter(file,Encoding.UTF8,true);
+        writer.Write(Encoding.ASCII.GetBytes("FRG2"+secret));
+        writer.Write(0);
+        int count=0;var overflow=new List<string>();
+        foreach(var pair in entries)
+        {
+            if(pair.Key.Length is <1 or >6000||pair.Value.Length is <1 or >12000||!RpgTranslationText.ValidCachedPair(pair.Key,pair.Value,EmbeddedTextSyntax.Rpg))continue;
+            byte[] source=Encoding.UTF8.GetBytes(pair.Key),target=Encoding.UTF8.GetBytes(pair.Value);
+            if(source.Length>24000||target.Length>24000||source.Contains((byte)0)||target.Contains((byte)0))continue;
+            if(count>=maxRows||file.Position+8+source.Length+target.Length>maxBytes){overflow.Add(pair.Key);continue;}
+            writer.Write(source.Length);writer.Write(target.Length);writer.Write(source);writer.Write(target);count++;
+        }
+        file.Position=68;writer.Write(count);writer.Flush();
+        EmbeddedStartupTail.For(this).Set(count,overflow);
+        AppLog.Write("rgss-session",$"startup preloaded={count} pending={entries.Count-count} bytes={file.Length}");
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true)
     {
@@ -110,7 +138,7 @@ internal sealed class RgssTranslationConnection : IEmbeddedTranslationConnection
             // Native RGSS suspends the Ruby interpreter when inactive. A request
             // deferred here has not been published and can be retried safely.
             if(native&&!foreground(peer!.Id)&&!TranslationFrameCommands.WaitForFrame(request))throw new UnityMainThreadPausedException();
-            int current=++id;var q=(JsonObject)request.DeepClone();q.Remove("deferIfPaused");q.Remove("activateForSpeed");q["id"]=current;q["secret"]=secret;
+            int current=Mailbox.Advance(ref id);var q=(JsonObject)request.DeepClone();q.Remove("deferIfPaused");q.Remove("activateForSpeed");q["id"]=current;q["secret"]=secret;
             string text=q.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
             var sent=new PendingRequest(current,request["op"]?.GetValue<string>()??"",Path.Combine(folder,"request-"+current+".json"),Path.Combine(folder,"response-"+current+".json"));
             pending=sent;
@@ -163,7 +191,8 @@ internal sealed class RgssTranslationConnection : IEmbeddedTranslationConnection
     public void Dispose()
     {
         if(disposed)return;disposed=true;
-        try{File.WriteAllText(Path.Combine(folder,"stop.json"),JsonSerializer.Serialize(new{secret}),new UTF8Encoding(false));}catch(IOException){}catch(UnauthorizedAccessException){}
-        lifetime.Cancel();peer?.Dispose();
+        if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(folder,"stop.json"),JsonSerializer.Serialize(new{secret}),new UTF8Encoding(false));}catch(IOException){}catch(UnauthorizedAccessException){}
+        try{File.Delete(Path.Combine(folder,"startup.bin"));}catch(IOException){}catch(UnauthorizedAccessException){}
+        Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();
     }
 }

@@ -211,7 +211,7 @@ internal sealed partial class WpfTranslationManager
     private static void SetNameButton(WC.Button button,string caption,bool restoreIcon)
     {
         WpfThemeResources.SetButton(button,caption,null);
-        var content=(WC.StackPanel)button.Content;
+        var content=(WC.Panel)button.Content;
         if(content.Children.OfType<System.Windows.Shapes.Path>().Any())return;
         var glyph=new System.Windows.Shapes.Path
         {
@@ -222,6 +222,7 @@ internal sealed partial class WpfTranslationManager
             Margin=new(0,0,8,0),VerticalAlignment=W.VerticalAlignment.Center
         };
         glyph.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,"Fusion.Accent");
+        WC.DockPanel.SetDock(glyph,WC.Dock.Left);
         content.Children.Insert(0,glyph);
         button.HorizontalContentAlignment=W.HorizontalAlignment.Center;
         button.VerticalContentAlignment=W.VerticalAlignment.Center;

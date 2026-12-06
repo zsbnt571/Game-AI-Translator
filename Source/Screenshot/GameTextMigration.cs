@@ -28,7 +28,7 @@ internal static partial class MixedGameTranslation
     {
         name=name.Trim();
         if(name.Length is 0 or >100||name.Any(char.IsControl))throw new IOException("请输入 1 到 100 个字符的文本名称。");
-        lock(locks.GetOrAdd(PathFor(exe),_=>new()))
+        lock(locks.GetOrAdd(LockKey(exe),_=>new()))
         {
             var state=Read(exe);
             var text=state.Editions.Single(e=>e.Id==id);
@@ -41,7 +41,7 @@ internal static partial class MixedGameTranslation
     {
         settings=ApiSettingsSnapshot.Copy(settings);
         settings.TranslationEditionId="";settings.TranslationStorageKey="";
-        lock(locks.GetOrAdd(PathFor(exe),_=>new()))
+        lock(locks.GetOrAdd(LockKey(exe),_=>new()))
         {
             var state=Migrate(exe,settings,profileId,profileName);
             var selected=Current(state,settings);
@@ -49,7 +49,9 @@ internal static partial class MixedGameTranslation
             bool newLanguage=selectLanguage&&state.Editions.Length>0&&!state.CurrentByLanguage.ContainsKey(lang);
             if(selected is null&&(create||newLanguage))
             {
-                selected=Store(exe,Guid.NewGuid().ToString("N"),DefaultName(settings),profileId,settings,"新建版本",new(),null);
+                var glossary=TranslationCacheReset.Read(exe)?.TextGeneration is null?new TranslationWorkspaceStore.Document():
+                    TranslationWorkspaceStore.GlossaryOnly(TranslationWorkspaceStore.For(exe,settings).Snapshot());
+                selected=Store(exe,Guid.NewGuid().ToString("N"),DefaultName(settings),profileId,settings,"新建版本",glossary,null);
                 Select(exe,new(selected.Id,selected.Id,true));
             }
             var result=selected?.Bind(settings)??ApiSettingsSnapshot.Copy(settings);
@@ -279,7 +281,7 @@ internal static partial class MixedGameTranslation
 
     internal static IDisposable Preparing(string exe,ApiSettings settings)
     {
-        string path=PathFor(exe);
+        string path=LockKey(exe);
         lock(locks.GetOrAdd(path,_=>new()))
         {
             if(settings.TextProfileName.Length>0&&Current(Read(exe),settings)?.Id!=settings.TranslationEditionId)
@@ -291,12 +293,12 @@ internal static partial class MixedGameTranslation
 
     private static void CheckWriters(string exe)
     {
-        if(writers.ContainsKey(PathFor(exe)))throw new IOException("请先暂停正在执行的预译，再切换或删除文本。");
+        if(writers.ContainsKey(LockKey(exe)))throw new IOException("请先暂停正在执行的预译，再切换或删除文本。");
     }
 
     internal static void Remove(string exe,string id)
     {
-        lock(locks.GetOrAdd(PathFor(exe),_=>new()))
+        lock(locks.GetOrAdd(LockKey(exe),_=>new()))
         {
             var state=Read(exe);
             CheckWriters(exe);

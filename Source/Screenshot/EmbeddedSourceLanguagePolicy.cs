@@ -179,7 +179,7 @@ internal sealed class EmbeddedSourceLanguagePolicy
             Tracker.HasDeclaredLocale?Tracker.Locale:scriptLocale.Length>0?scriptLocale:SelectedLanguage;
         return locale.Length>0 && (locale=="*" ? AllowsCatalog(text) : Matches(text,locale));
     }
-    private static bool Matches(string text,string locale)
+    internal static bool Matches(string text,string locale)
     {
         string wanted=GameSourceLanguageTracker.CanonicalLocale(locale).Split('-')[0];
         string detected=Identify(text);

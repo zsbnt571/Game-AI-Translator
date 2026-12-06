@@ -5,9 +5,7 @@ using System.Text.Json.Serialization;
 
 namespace ScreenshotTranslationUiTester;
 
-// Translation documents only. UI settings and game resources retain their own
-// writers. A successful commit means exact bytes were read back, not that an
-// engine loaded the document or rendered a translated glyph.
+// Writers keep their own file formats. A successful commit verifies the exact bytes on disk.
 internal static class TranslationStorage
 {
     internal sealed record Receipt(int Bytes,string Sha256);
@@ -39,10 +37,17 @@ internal static class TranslationStorage
         catch(Exception ex)when(ex is EncoderFallbackException or JsonException or NotSupportedException)
         {throw new IOException("译文文件包含不能无损保存的内容，原文件保留。",ex);}
         if(data.Length>maximumBytes)throw new IOException("译文文件超过保存上限，原文件保留。");
+        using (JsonDocument.Parse(data)) { }
+        return WriteBytes(path,data,path+".previous");
+    }
+
+    internal static Action<string,string>? SaveStageHook { get; set; }
+
+    internal static Receipt WriteBytes(string path,byte[] data,string? backup=null,bool overwrite=true,CancellationToken cancellation=default)
+    {
         string full=Path.GetFullPath(path),id=Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(full.ToUpperInvariant())));
         using var mutex=new Mutex(false,"Local\\FusionR1.TranslationStorage."+id);bool held=false;
         byte[] expected=SHA256.HashData(data);
-        using (JsonDocument.Parse(data)) { }
         try
         {
             try { held=mutex.WaitOne(1000); } catch (AbandonedMutexException) { held=true; }
@@ -51,7 +56,7 @@ internal static class TranslationStorage
             {
                 try
                 {
-                    Commit(full,data,expected);
+                    Commit(full,data,expected,backup,overwrite,cancellation);
                     return new(data.Length,Convert.ToHexString(expected).ToLowerInvariant());
                 }
                 catch (Exception ex) when (attempt<3 && ex is (IOException or UnauthorizedAccessException))
@@ -67,7 +72,7 @@ internal static class TranslationStorage
         path.EndsWith(".pending",StringComparison.OrdinalIgnoreCase) &&
         Guid.TryParseExact(Path.GetExtension(Path.GetFileNameWithoutExtension(path)).TrimStart('.'),"N",out _);
 
-    private static void Commit(string full,byte[] data,byte[] expected)
+    private static void Commit(string full,byte[] data,byte[] expected,string? backup,bool overwrite,CancellationToken cancellation)
     {
         AtomicDataRead.VerifyWritable(full);
         string temp=full+"."+Guid.NewGuid().ToString("N")+".pending";
@@ -79,8 +84,12 @@ internal static class TranslationStorage
                 output.Write(data);
                 output.Flush(true);
             }
+            SaveStageHook?.Invoke(full,"AfterTemp");
             Verify(temp,data.Length,expected);
-            if (File.Exists(full)) File.Replace(temp,full,full+".previous");
+            cancellation.ThrowIfCancellationRequested();
+            AtomicDataRead.VerifyWritable(full);
+            SaveStageHook?.Invoke(full,"BeforeReplace");
+            if (overwrite && File.Exists(full)) File.Replace(temp,full,backup);
             else File.Move(temp,full);
             Verify(full,data.Length,expected);
         }

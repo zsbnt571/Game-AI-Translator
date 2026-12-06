@@ -8,7 +8,7 @@ namespace ScreenshotTranslationUiTester;
 internal sealed class NativeGameMediaSettingsDialog : NativeDialogWindow
 {
     internal NativeGameMediaSettingsDialog(GameMediaPreferences current, Func<GameMediaPreferences,string?> save,
-        Action<bool>? capture = null) : base("快捷键设置", 560, 270)
+        Action<bool>? capture = null) : base("快捷键设置", 560, 310)
     {
         var editor = new WpfMediaShortcutEditor(current, save, capture, saved =>
             Finish(saved ? System.Windows.Forms.DialogResult.OK : System.Windows.Forms.DialogResult.Cancel));
@@ -18,7 +18,7 @@ internal sealed class NativeGameMediaSettingsDialog : NativeDialogWindow
 
 internal sealed class WpfMediaShortcutEditor : C.StackPanel
 {
-    private readonly C.Button screenshot, recording;
+    private readonly C.Button screenshot, recording, report;
     private readonly C.TextBlock message = NativeDialogControls.Text("");
     private readonly Action<bool>? capture;
     private GameMediaPreferences draft;
@@ -29,8 +29,9 @@ internal sealed class WpfMediaShortcutEditor : C.StackPanel
     {
         this.capture = capture;
         draft = current;
-        screenshot = AddRow("截图", "MediaScreenshot", false);
-        recording = AddRow("开始／停止录像", "MediaRecording", true);
+        screenshot = AddRow("截图", "MediaScreenshot", MediaShortcut.Screenshot);
+        recording = AddRow("开始／停止录像", "MediaRecording", MediaShortcut.Recording);
+        report = AddRow("保存翻译报告", "MediaReport", MediaShortcut.Report);
         var defaults = NativeDialogControls.Button("恢复默认", () => { StopListening(); draft = GameMediaPreferences.Default; Refresh(); });
         var cancel = NativeDialogControls.Button("取消", () => { StopListening(); finish(false); });
         var apply = WpfThemeResources.Button("保存", "check", () =>
@@ -55,11 +56,11 @@ internal sealed class WpfMediaShortcutEditor : C.StackPanel
         Refresh();
     }
 
-    private C.Button AddRow(string title, string id, bool video)
+    private C.Button AddRow(string title, string id, MediaShortcut action)
     {
         var label = NativeDialogControls.Text(title);
         label.Width = 112;
-        var key = NativeDialogControls.Button("", () => Begin(video));
+        var key = NativeDialogControls.Button("", () => Begin(action));
         key.MinWidth = 170;
         key.ToolTip = UiLanguage.Text("修改快捷键");
         A.SetAutomationId(key, id + "Key");
@@ -74,9 +75,9 @@ internal sealed class WpfMediaShortcutEditor : C.StackPanel
             if (e.IsRepeat || MainForm.IsModifierTrigger(vk)) return;
             var value = GameMediaPreferences.FromKey(vk, I.Keyboard.Modifiers);
             if (!GameMediaPreferences.ValidBinding(value)) { Status(GameMediaPreferences.KeyHint); return; }
-            Assign(video, value);
+            Assign(action, value);
         };
-        var clear = NativeDialogControls.Button("清除", () => Assign(video, new()));
+        var clear = NativeDialogControls.Button("清除", () => Assign(action, new()));
         A.SetAutomationId(clear, id + "Clear");
         var row = WpfActionLayout.Row(label, key, clear);
         row.Margin = new(0, 0, 0, 5);
@@ -84,9 +85,9 @@ internal sealed class WpfMediaShortcutEditor : C.StackPanel
         return key;
     }
 
-    private void Begin(bool video)
+    private void Begin(MediaShortcut action)
     {
-        var key = video ? recording : screenshot;
+        var key = action switch { MediaShortcut.Screenshot=>screenshot, MediaShortcut.Recording=>recording, _=>report };
         if (listening == key) return;
         StopListening();
         key.Focus();
@@ -95,10 +96,10 @@ internal sealed class WpfMediaShortcutEditor : C.StackPanel
         Refresh();
     }
 
-    private void Assign(bool video, InputBinding value)
+    private void Assign(MediaShortcut action, InputBinding value)
     {
         StopListening();
-        draft = video ? draft with { Recording = value } : draft with { Screenshot = value };
+        draft = draft.With(action,value);
         Refresh();
     }
 
@@ -119,6 +120,7 @@ internal sealed class WpfMediaShortcutEditor : C.StackPanel
         }
         Show(screenshot, draft.Screenshot);
         Show(recording, draft.Recording);
+        Show(report, draft.Report);
         Status("");
     }
 

@@ -11,20 +11,21 @@ namespace ScreenshotTranslationUiTester;
 // can replace its views without creating a second queue, settings store or API client.
 internal static class WpfWorkspace
 {
-    private static bool enabled;
-    internal static bool Enabled
-    {
-        get => enabled;
-        set { enabled = value; System.Windows.Forms.WindowsFormsSynchronizationContext.AutoInstall = !value; }
-    }
+    internal static System.Windows.Interop.RenderMode RenderingMode(IEnumerable<string> arguments) =>
+        arguments.Contains("--software-rendering", StringComparer.OrdinalIgnoreCase)
+            ? System.Windows.Interop.RenderMode.SoftwareOnly
+            : System.Windows.Interop.RenderMode.Default;
+
     internal static void Run(MainForm main)
     {
-        if (Environment.GetCommandLineArgs().Contains("--software-rendering", StringComparer.OrdinalIgnoreCase))
+        if (RenderingMode(Environment.GetCommandLineArgs()) == System.Windows.Interop.RenderMode.SoftwareOnly)
             WM.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
         var app = new W.Application { ShutdownMode = W.ShutdownMode.OnMainWindowClose };
         app.DispatcherUnhandledException += (_, e) =>
         {
-            AppLog.Write("wpf-ui", "Unhandled desktop exception", e.Exception);
+            if(!DesktopActionErrors.Recoverable(e.Exception))return;
+            e.Handled=true;
+            DesktopActionErrors.Report(e.Exception);
         };
         var window = new WpfWorkspaceWindow(main);
         app.Run(window);
@@ -84,6 +85,7 @@ internal sealed class WpfWorkspaceWindow : W.Window
     private readonly WpfScreenshotWorkspace screenshots;
     private WpfTestWorkspace? tests;
     private WpfAiToolsWorkspace? aiTools;
+    private WC.StackPanel? aiPreview;
     private WC.Grid workspace = null!;
     private readonly WC.Border border = new();
     private readonly WC.Grid caption = new() { Height = 40 };
@@ -101,7 +103,7 @@ internal sealed class WpfWorkspaceWindow : W.Window
     private readonly Dictionary<string, (WC.Button Button, WC.Border Line)> navigation = [];
     private readonly Dictionary<string, (string Text, Font Font, int Dpi)> navigationMetrics = [];
     private readonly Dictionary<string,double> navigationPreferredWidths = [];
-    private readonly WC.TextBlock product = new() { Text = "FUSION R1", FontFamily = new("Segoe UI"), FontSize = 12, VerticalAlignment = W.VerticalAlignment.Center };
+    private readonly WC.TextBlock product = new() { Text = BuildIdentity.ProductName, FontFamily = new("Segoe UI"), FontSize = 12, VerticalAlignment = W.VerticalAlignment.Center };
     private readonly WC.TextBlock version = new() { Text = BuildIdentity.VersionLabel, FontFamily = new("Segoe UI"), FontSize = 10.667, VerticalAlignment = W.VerticalAlignment.Center };
     private readonly WC.Image brand = new() { Width = 24, Height = 24, VerticalAlignment = W.VerticalAlignment.Center };
     private bool controllerClosed, requestingClose;
@@ -113,7 +115,7 @@ internal sealed class WpfWorkspaceWindow : W.Window
         this.main = main;
         workspaceRefresh = new(Dispatcher, RefreshWorkspaceNow);
         Resources.MergedDictionaries.Add(WpfThemeResources.Create());
-        Title = main.Text.Replace(BuildIdentity.BuildVersion, BuildIdentity.VersionLabel, StringComparison.Ordinal);
+        Title = main.Text;
         var workArea = W.SystemParameters.WorkArea;
         Width = Math.Min(1440, workArea.Width); Height = Math.Min(880, workArea.Height);
         MinWidth = Math.Min(900, Width); MinHeight = Math.Min(640, Height);
@@ -180,7 +182,7 @@ internal sealed class WpfWorkspaceWindow : W.Window
         PreviewMouseWheel += (_, e) => { if(main.NativeBindingMouse(null,e.Delta,WI.Keyboard.Modifiers,PointToScreen(e.GetPosition(this))))e.Handled=true; };
         PreviewMouseUp += (_, e) => { if (main.NativeBindingMouseReleased(e.ChangedButton) || main.HandleNativePageMouse(e.ChangedButton, released: true)) e.Handled = true; };
         main.FormClosed += (_, _) => { controllerClosed = true; if (!requestingClose) Close(); };
-        main.TextChanged += (_, _) => Title = main.Text.Replace(BuildIdentity.BuildVersion, BuildIdentity.VersionLabel, StringComparison.Ordinal);
+        main.TextChanged += (_, _) => Title = main.Text;
         Loaded += (_, _) => { main.StartWpfServices(); RefreshChrome(); };
         Activated += (_, _) => { if (!main.IsDisposed) main.WpfWindowActivated(); };
         Deactivated += (_, _) => { if (!main.IsDisposed) main.WpfWindowDeactivated(); };
@@ -251,7 +253,7 @@ internal sealed class WpfWorkspaceWindow : W.Window
     internal void RefreshChrome()
     {
         if (main.IsDisposed) return;
-        Title=main.Text.Replace(BuildIdentity.BuildVersion, BuildIdentity.VersionLabel, StringComparison.Ordinal);
+        Title=main.Text;
         var p = UiTheme.Current;
         WpfThemeResources.Apply(Resources);
         Background = border.Background = WpfDrawing.Brush(p.Main);
@@ -267,6 +269,7 @@ internal sealed class WpfWorkspaceWindow : W.Window
             var navigationText = pair.Key=="AI工具"?AiToolsText.Text("AiTools"):original.Text;
             var button = pair.Value.Button;
             button.Content = navigationText;
+            if(pair.Key=="AI工具")button.Opacity=AiToolsAvailability.Enabled?1:.55;
             var metrics = (navigationText, original.Font, main.DeviceDpi);
             if (!navigationMetrics.TryGetValue(pair.Key, out var previous) || previous != metrics)
             {
@@ -339,7 +342,9 @@ internal sealed class WpfWorkspaceWindow : W.Window
         if(testing && tests is null){tests=new(main.NativeTrialConfiguration,main.NativeGameTextLibrary,main.NativeGameTextProfile,main.NativeGameTextSelection,main.ConfirmMissingTranslation,()=>_ = main.OpenCatalogJobs182(showRecords:true),main.ShowGameRuntimeTranslation);workspace.Children.Add(tests);}
         if(tests is not null){tests.Visibility=testing?W.Visibility.Visible:W.Visibility.Collapsed;tests.SetActive(testing);}
         bool assisting=main.WpfPage=="AI工具";
-        if(assisting && aiTools is null){aiTools=new(main);workspace.Children.Add(aiTools);}
+        if(assisting && !AiToolsAvailability.Enabled && aiPreview==null){aiPreview=AiToolsAvailability.Preview(false);workspace.Children.Add(aiPreview);}
+        if(aiPreview!=null)aiPreview.Visibility=assisting?W.Visibility.Visible:W.Visibility.Collapsed;
+        if(assisting && AiToolsAvailability.Enabled && aiTools is null){aiTools=new(main);workspace.Children.Add(aiTools);}
         if(aiTools is not null){aiTools.Visibility=assisting?W.Visibility.Visible:W.Visibility.Collapsed;if(assisting)aiTools.Refresh();}
         if(game)library.Refresh();
         if (WpfFluencyRecorder.Enabled) lastDiagnosticsLayout = DiagnosticsPage;
@@ -365,7 +370,6 @@ public sealed partial class MainForm
     private bool _nativeServicesStarted;
     internal void StartWpfServices() { if (_nativeServicesStarted) return; _nativeServicesStarted=true; NativeHostCreated(); OnLoad(EventArgs.Empty); OnShown(EventArgs.Empty); }
     internal bool DesktopVisible => _wpfWindow is { } window ? window.IsVisible && window.WindowState!=W.WindowState.Minimized : Visible;
-    internal bool DesktopContainsFocus => _wpfWindow?.IsActive ?? ContainsFocus;
     internal DesktopNavigationItem WpfNavigationButton(string page) => _nativeNavigation[page];
     internal void WpfNavigate(string page) => NavigateWorkspace(page);
     private void NavigateWorkspace(string page)
@@ -393,10 +397,7 @@ public sealed partial class MainForm
     internal void AttachWpfWorkspace(WpfWorkspaceWindow window)
     {
         _wpfWindow = window;
-        TopLevel = false; FormBorderStyle = FormBorderStyle.None;
-        MinimumSize = Size.Empty; Padding = Padding.Empty; Dock = DockStyle.Fill;
-        if (_workspaceCaption?.Parent is TableLayoutPanel frame)
-        { _workspaceCaption.Visible = false; frame.RowStyles[0].Height = 0; }
+
     }
     public new void Hide() { base.Hide(); _wpfWindow?.Hide(); }
     public new void Show() { if (_wpfWindow is { } window) { if (!window.IsVisible) window.Show(); } else base.Show(); }

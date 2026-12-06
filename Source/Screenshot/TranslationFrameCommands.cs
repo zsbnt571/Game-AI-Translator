@@ -20,13 +20,13 @@ internal static class TranslationFrameCommands
         request["op"]?.GetValue<string>() is "translationPrepare" or "translationEnable" or "translationDisable"
             or "translationApply" or "translationPoll" or "translationCatalog" or "translationLocalizedShells" or "fontPreferences" or "fontState";
 
-    internal static void AcceptDisable(IGameDataConnection connection)
+    internal static void AcceptDisable(IGameDataConnection connection,Action<System.Text.Json.JsonElement>? accepted=null)
     {
         var state = restores.GetOrCreateValue(connection);
         lock (state)
         {
             if (!state.Receipt.IsCompleted) return;
-            var delivery = DeliverDisableAsync(connection);
+            var delivery = DeliverDisableAsync(connection,accepted);
             state.Receipt = delivery;
             if (delivery.IsCompleted) delivery.GetAwaiter().GetResult();
             else _ = ObserveAsync(delivery);
@@ -47,13 +47,14 @@ internal static class TranslationFrameCommands
         }
     }
 
-    private static async Task DeliverDisableAsync(IGameDataConnection connection)
+    private static async Task DeliverDisableAsync(IGameDataConnection connection,Action<System.Text.Json.JsonElement>? accepted=null)
     {
         while (connection.Connected)
         {
             try
             {
-                await connection.RequestAsync(new() { ["op"] = "translationDisable" }).ConfigureAwait(false);
+                var receipt=await connection.RequestAsync(new() { ["op"] = "translationDisable" }).ConfigureAwait(false);
+                accepted?.Invoke(receipt);
                 return;
             }
             catch (UnrealCulturePendingException)

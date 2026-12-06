@@ -33,6 +33,9 @@ internal sealed class TranslationContentEditorState : INotifyPropertyChanged
     public bool PreserveNumbers { get => preserveNumbers; set => SetDraft(ref preserveNumbers, value); }
     public bool PreserveVariables { get => preserveVariables; set => SetDraft(ref preserveVariables, value); }
     public bool CharacterGenderEnhancementEnabled { get => characterGenderEnhancementEnabled; set => SetDraft(ref characterGenderEnhancementEnabled, value); }
+    private bool choiceContext, translateBundled;
+    public bool ChoiceContextEnabled { get => choiceContext; set => SetDraft(ref choiceContext,value); }
+    public bool TranslateBundledByDefault { get => translateBundled; set => SetDraft(ref translateBundled,value); }
     public string Status { get => status; set => Set(ref status, value); }
 
     internal void SetSourceLanguages(IEnumerable<string>? values)
@@ -50,6 +53,7 @@ internal sealed class TranslationContentEditorState : INotifyPropertyChanged
             TargetLanguage = content.TargetLanguage; SourceMode = content.SourceLanguage;
             SetSourceLanguages(content.SourceLanguages); Style = content.TranslationStyle; Prompt = content.CustomTranslationPrompt;
             PreserveIdentifiers = content.PreserveIdentifiers; PreserveNumbers = content.PreserveNumbers; PreserveVariables = content.PreserveVariables;
+            ChoiceContextEnabled=content.ChoiceContextEnabled;TranslateBundledByDefault=content.TranslateBundledByDefault;
             CharacterGenderEnhancementEnabled = content.CharacterGenderEnhancementEnabled;
         }
         finally { loading = false; }
@@ -61,6 +65,7 @@ internal sealed class TranslationContentEditorState : INotifyPropertyChanged
         PromptPresetId=PresetId,PromptPresetText=PresetText,GlossaryPackIds=PackIds,
         TranslationStyle = Style, CustomTranslationPrompt = Prompt,
         PreserveIdentifiers = PreserveIdentifiers, PreserveNumbers = PreserveNumbers, PreserveVariables = PreserveVariables,
+        ChoiceContextEnabled=ChoiceContextEnabled,TranslateBundledByDefault=TranslateBundledByDefault,
         CharacterGenderEnhancementEnabled = CharacterGenderEnhancementEnabled
     };
     private bool Set<T>(ref T field, T value, [CallerMemberName] string? property = null)

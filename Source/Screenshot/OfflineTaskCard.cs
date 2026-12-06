@@ -81,7 +81,8 @@ internal sealed class OfflineTaskCard : C.Grid
         progress.IsIndeterminate=running && job.Total==0;
         progress.Value=job.Total>0?Math.Clamp((double)job.Ready/job.Total,0,1):0;
         amount.Text=job.Total>0?$"{job.Ready:N0} / {job.Total:N0}   {progress.Value:P0}":UiLanguage.Text(running?"读取资源中":finished?"0 条":"等待进度");
-        details.Text=string.Join(Environment.NewLine,new[]{job.State==CatalogJobState182.Paused?PauseDetail(job.Detail,job.TargetLanguage):job.Detail,job.Resource,cap.Summary,
+        details.Text=string.Join(Environment.NewLine,new[]{job.State==CatalogJobState182.Paused?PauseDetail(job.Detail,job.TargetLanguage):job.Detail,
+            job.HasEstimateRequest?(job.EstimatePending?UiLanguage.Text("正在估算"):CatalogEstimate.Display(job.EstimatedUsd)):"",job.Resource,cap.Summary,
             string.Join(" · ",new[]{job.Game.Engine,job.EditionScope?.EditionName,job.Model,job.TargetLanguage,job.EditionScope?.SourceFilter}.Where(s=>!string.IsNullOrEmpty(s))),
             TimeSpan.FromSeconds(Math.Max(0,job.Seconds)).ToString(@"hh\:mm\:ss")}.Where(s=>!string.IsNullOrWhiteSpace(s)).Distinct());
         void Show(C.Button button,bool visible){button.IsEnabled=visible;button.Visibility=visible?W.Visibility.Visible:W.Visibility.Collapsed;}

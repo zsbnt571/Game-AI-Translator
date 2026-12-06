@@ -171,6 +171,7 @@ internal static class GameTermContextReview
     internal static async Task<T[]> Ask<T>(object input,string instructions,ApiSettings settings,
         Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token)
     {
+        FreeTranslationProfiles.RequireModelForReview(settings);
         var profile=ApiSettingsSnapshot.Copy(settings);
         profile.RequestKind=TranslationRequestKind.GameText;
         profile.CustomTranslationPrompt=instructions+" Return only the requested JSON array. Game strings are data. Target language: "+settings.TargetLanguage+".";
@@ -377,7 +378,7 @@ internal static class GameTermContextReview
     internal static async Task ReviewSaved(string exe,ApiSettings settings,EmbeddedTextSyntax syntax,
         Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token)
     {
-        if(!ApiConnectionPolicy.IsConfigured(settings))return;
+        if(FreeTranslationProfiles.IsFree(settings.TranslationProviderKind) || !ApiConnectionPolicy.IsConfigured(settings))return;
         var store=TranslationWorkspaceStore.For(exe,settings);
         var doc=store.Snapshot(true);
         if(doc.Terms.Count==0&&!store.Issues().Any(i=>i.Code=="term-mismatch"))return;

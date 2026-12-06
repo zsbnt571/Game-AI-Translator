@@ -72,7 +72,9 @@ internal sealed partial class FusionAdapterInstaller
     {
         var result=InspectDesktopCore(game,settings,key,force,selectionStamp);
         if(File.Exists(game.ExePath)&&GameCapabilities.EmbeddedTranslation(result.Game)&&GameComponentSafety.Inspect(result.Game).State.Evidence.Length>0)
-            return result with{Action=GameComponentSafety.RetryLabel,ActionHint=GameComponentSafety.BlockedHint};
+            result=result with{Action=GameComponentSafety.RetryLabel,ActionHint=GameComponentSafety.BlockedHint};
+        if(LibraryComponentInventory.HasCrashHint(game))
+            return result with {ActionHint=LibraryComponentInventory.CrashHint};
         return result;
     }
     private DesktopGameState InspectDesktopCore(GameInfo game,ApiSettings settings,string key,bool force,string? selectionStamp)
@@ -89,7 +91,8 @@ internal sealed partial class FusionAdapterInstaller
             string embeddedStamp="embedded|"+EmbeddedGameAdapters.InspectionStamp(game);
             if(!force&&desktopStamp==embeddedStamp&&desktopState is not null)return desktopState with{Process=process};
             bool embeddedInstalled=IsInstalled(game);desktopStamp=embeddedStamp;
-            return desktopState=new(game,HasRecord(game),embeddedInstalled,embeddedInstalled?game.Engine+" 翻译组件":"未安装翻译组件",embeddedInstalled?"更新翻译组件":"安装翻译组件",null,game.Details,process,"从软件启动后可随时开关翻译；已有译文优先显示，未译文本继续后台处理。");
+            bool oldComponent=EmbeddedGameAdapters.HasTransferred(game);
+            return desktopState=new(game,HasRecord(game),embeddedInstalled,embeddedInstalled?game.Engine+" 翻译组件":oldComponent?"旧版翻译组件":"未安装翻译组件",embeddedInstalled||oldComponent?"更新翻译组件":"安装翻译组件",null,game.Details,process,"从软件启动后可随时开关翻译；已有译文优先显示，未译文本继续后台处理。");
         }
         if(game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz")
         {
@@ -106,15 +109,17 @@ internal sealed partial class FusionAdapterInstaller
                 catch(Exception ex) when(ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
                 { /* Keep ordinary launch available if the adapter journal cannot be verified. */ }
             }
+            bool transferred=!recorded&&RpgMakerDataAdapter.HasTransferred(game.ExePath);
             desktopStamp=stamp;
-            return desktopState=new(game,recorded,installed,installed?"RPG 连接组件":recorded?"安装需核对":"未安装翻译组件",
-                installed?"更新翻译组件":"安装翻译组件",null,game.Details,process,"翻译和修改可分别开启。");
+            return desktopState=new(game,recorded,installed,installed?"RPG 连接组件":recorded?"安装需核对":transferred?"旧版翻译组件":"未安装翻译组件",
+                installed||transferred?"更新翻译组件":"安装翻译组件",null,game.Details,process,"翻译和修改可分别开启。");
         }
         if(game.AdapterId=="renpy")
         {
             bool installed=IsInstalled(game);
-            return new(game,HasRecord(game),installed,installed?"Ren’Py 翻译组件":"未安装翻译组件",
-                installed?"更新翻译组件":"安装翻译组件",null,game.Details,process,"普通启动保持翻译关闭；游戏连接后，可在游玩时开启翻译。");
+            bool transferred=!installed&&RenpyGameAdapter.HasTransferred(game.ExePath);
+            return new(game,HasRecord(game),installed,installed?"Ren’Py 翻译组件":transferred?"旧版翻译组件":"未安装翻译组件",
+                installed||transferred?"更新翻译组件":"安装翻译组件",null,game.Details,process,"普通启动保持翻译关闭；游戏连接后，可在游玩时开启翻译。");
         }
         return new(game,HasRecord(game),false,"此游戏尚无配套适配","安装翻译组件",null,game.Details,process,"未登记此构建的内嵌适配，可单独启动游戏。");
     }
@@ -125,16 +130,9 @@ public sealed partial class MainForm
     private bool _gameQueryRunning,_gameQueryPending,_gameForceQuery,_gameDetecting;
     private int _gameQueryEpoch,_gameSelectionEpoch;
     private DesktopGameState? _desktopGameState;
-    private readonly Label _gameTitle=WpfWorkspace.Enabled ? null! : new(){AutoSize=true};
-    private readonly Label _gameConfiguration=WpfWorkspace.Enabled ? null! : new(){AutoSize=true};
-    private readonly Label _gameActionHint=WpfWorkspace.Enabled ? null! : new(){AutoSize=true};
-    private readonly Label _gameQueryDetails=WpfWorkspace.Enabled ? null! : new(){AutoSize=true};
-    private readonly Label _gameSelectionHint=WpfWorkspace.Enabled ? null! : new(){AutoSize=true,Text="选择游戏主程序，也可拖入 EXE。"};
-    private Button? _chooseGameButton;
     private string? _gamePlanIdentity;
     private string _gameQueryError="";
     private DateTime _launchFeedbackUntil;
-    private readonly Label _gameFeedback=WpfWorkspace.Enabled ? null! : new(){AutoSize=true};
 
     private void InvalidateGameState()
     {
@@ -160,7 +158,7 @@ public sealed partial class MainForm
         try{path=RecentGameStore.Normalize(path);}catch(Exception ex){ShowFusionError(ex);return;}
         if(_gameDetecting&&StringComparer.OrdinalIgnoreCase.Equals(path,_pendingGamePath))return;
         _pendingGamePath=path;
-        CancelSelectedMedia(preserveArtwork:WpfWorkspace.Enabled);
+        CancelSelectedMedia(preserveArtwork:true);
         var token=_mediaSelectionCancellation!.Token;
         var selection=++_gameSelectionEpoch;_gameQueryEpoch++;_gameDetecting=true;RenderGameState();
         try
@@ -174,7 +172,7 @@ public sealed partial class MainForm
             token.ThrowIfCancellationRequested();
             var game=detected.Game;
             game=game with{Name=displayRecord is not null&&(LibraryGameAvailability.Missing(game)||displayRecord.NameSource is "window" or "manual")?displayRecord.Name:GameWindowNames.Fallback(game.ExePath,game.DataDirectory)};
-            var artwork=WpfWorkspace.Enabled&&displayRecord is not null?await LoadLibraryArtworkAsync(store,displayRecord):null;
+            var artwork=(displayRecord is not null)?await LoadLibraryArtworkAsync(store,displayRecord):null;
             if(IsDisposed||Disposing||selection!=_gameSelectionEpoch||token.IsCancellationRequested)return;
             // Resolve this game's settings without changing the visible game.
             // Detection, artwork and process/plugin state publish together.
@@ -191,8 +189,7 @@ public sealed partial class MainForm
             _gameForceQuery=false;_gamePlanIdentity=FusionConfiguration.EditIdentity(settings)+"|"+key;GamePathText=game.ExePath;
             // Commit identity and decoded artwork in the same dispatcher turn.
             // Keep the previous coherent page visible while detection/decode run.
-            if(WpfWorkspace.Enabled){if(displayRecord is not null)ApplyLibraryDetail(displayRecord,artwork,null);else{_libraryArtworkSource=null;_libraryArtworkRecord=null;GameChineseNameText="";GameNoteText="";}}
-            else if(displayRecord is not null)await RefreshLibraryDetailAsync(store,displayRecord);
+            {if(displayRecord is not null)ApplyLibraryDetail(displayRecord,artwork,null);else{_libraryArtworkSource=null;_libraryArtworkRecord=null;GameChineseNameText="";GameNoteText="";}}
             if(IsDisposed||selection!=_gameSelectionEpoch||token.IsCancellationRequested)return;
             _gameSessions.Get(game);PopulateProfiles();RefreshFusionChrome();
             GameTitleText=game.Name;SetGameBadgeText(TranslationPresentation(game).Badge);
@@ -247,54 +244,12 @@ public sealed partial class MainForm
     }
     private void SetGameBadgeText(string text)
     {
-        if(WpfWorkspace.Enabled) GameDetail.Badge.Text=text;
-        else SetLabelText(_gameBadge,text);
+        GameDetail.Badge.Text=text;
     }
     private void RenderGameState()
     {
-        if(WpfWorkspace.Enabled&&_gameDetecting){GameDetail.SelectionPending=true;NotifyNativeGameDetailChanged();return;}
-        if(WpfWorkspace.Enabled){RenderNativeGameState();return;}
-        if(_installGameButton is null)return;
-        var game=_selectedGame;var s=_desktopGameState;
-        var supported=game?.Engine=="Unity Mono"&&game.Support is SupportLevel.Supported or SupportLevel.Candidate;
-        var stopped=s?.Process==FusionGameProcessState.Stopped;
-        var busy=_gameActionRunning||_gameDetecting;
-        _chooseGameButton!.Enabled=true;_chooseGameButton.Text=game is null?"选择游戏":"更换游戏";
-        _gameSelectionHint.Visible=game is null;
-        _folderButton.Enabled=game is not null&&!busy;_coverButton.Enabled=game is not null&&!busy;_saveGameButton.Enabled=game is not null&&!busy;
-        _recentButton.Enabled=!_gameActionRunning&&!_recentOpening;
-        _gamePath.Visible=_gameBadge.Visible=_folderButton.Visible=_coverButton.Visible=_saveGameButton.Visible=game is not null;
-        _installGameButton.Visible=game is not null;
-        if(_gameSessionPage is null)_launchGameButton!.Visible=game is not null;
-        _restoreGameButton!.Visible=s?.HasRecord==true;
-        _gameConfiguration.Visible=game is not null;
-        if(_gameSessionPage is null)_installGameButton.Enabled=supported&&stopped&&!busy;
-        _installGameButton.Text=s?.Action??"安装翻译组件";
-        _installGameButton.FlatAppearance.BorderSize=1;
-        if(_gameSessionPage is null)_launchGameButton!.Enabled=supported&&stopped&&!busy;
-        if(_gameSessionPage is null&&_plainLaunchButton is not null){_plainLaunchButton.Enabled=game is not null&&stopped&&!busy;_plainLaunchButton.Visible=true;}
-        if(_gameSessionPage is null)_restoreGameButton!.Enabled=s?.HasRecord==true&&stopped&&!busy;
-        var status=game is null?"尚未选择游戏":s is null?"正在核对插件与配置…":(s.Installed?"已安装":s.HasRecord?"安装需核对":"未安装")+" · "+(s.Process switch{
-            FusionGameProcessState.Stopped=>"未检测到运行",FusionGameProcessState.Running=>"游戏运行中",_=>"同名进程路径无法确认，暂不能安装、启动或恢复"});
-        if(_gameDetecting)status="正在识别游戏…";else if(_gameActionRunning)status="正在处理，请稍候…";
-        if(_launchFeedbackUntil!=default&&(DateTime.UtcNow>=_launchFeedbackUntil||s?.Process==FusionGameProcessState.Running)){_gameOperationResult=game is null?"":_gameSessions.Get(game).Feedback;_launchFeedbackUntil=default;}
-        SetGameFeedbackText(_gameOperationResult);_gameFeedback.Visible=_gameOperationResult.Length>0;
-        if(_gameQueryError.Length>0)status+="\n"+_gameQueryError;
-        SetGameFileStatusText(status);
-        SetGameConfigurationText(s?.ConfigurationMatches switch{
-            true=>"方案已写入 · 运行时加载尚未确认。",
-            false=>"有更改待应用 · 写入后在游戏下次启动时生效。",
-            _=>game is null?"方案保存在软件中，选择游戏后可应用。":"方案保存在软件中；游戏配置尚未确认。"});
-        SetGameQueryText(s is not null?"实际插件："+s.Plugin+"\n"+s.Detail:"尚无完整核对结果。");
-        var hint=s?.ActionHint??"";
-        var missing=_desktopReady?FusionConfiguration.Missing(EmbeddedSettings):new List<string>();
-        if(missing.Count>0)
-        {
-            hint+=(hint.Length>0?"\n":"")+"方案尚缺："+string.Join("、",missing)+"。请在“编辑”中补全后应用。";
-            if(_gameSessionPage is null){_installGameButton.Enabled=false;_launchGameButton!.Enabled=false;}
-        }
-        SetGameHintText(hint);_gameActionHint.Visible=hint.Length>0;
-        RenderGameSessionState();
+        if(_gameDetecting){GameDetail.SelectionPending=true;NotifyNativeGameDetailChanged();return;}
+        {RenderNativeGameState();return;}
     }
 }
 

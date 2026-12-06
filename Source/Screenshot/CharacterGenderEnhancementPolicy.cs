@@ -13,8 +13,26 @@ internal static class CharacterGenderEnhancementPolicy
     private static readonly object gate = new();
     private static Epoch current = new(0);
     internal static Epoch Current { get { lock (gate) return current; } }
-    internal static bool SupportsLanguage(ApiSettings settings)
-        => TranslationLanguagePolicy.Canonical(settings.TargetLanguage) is "en" or "es" or "fr" or "de" or "ru";
+    private static readonly Dictionary<string,(bool Enabled,Epoch Epoch)> games=new(StringComparer.OrdinalIgnoreCase);
+    internal static Epoch ForGame(string exe,bool enabled)
+    {
+        string key=FusionConfiguration.GameProfileKey(exe);
+        Epoch? previous=null;Epoch epoch;
+        lock(gate)
+        {
+            if(games.TryGetValue(key,out var old))
+            {
+                if(old.Enabled==enabled)return old.Epoch;
+                previous=old.Epoch;
+            }
+            epoch=new((previous?.Number??0)+1);
+            games[key]=(enabled,epoch);
+        }
+        try{previous?.Cancellation.Cancel();}
+        catch(AggregateException error){AppLog.Write("character-enhancement","Request cancellation callbacks failed",error);}
+        return epoch;
+    }
+    internal static bool SupportsLanguage(ApiSettings settings)=>true;
     internal static bool Selected(ApiSettings settings) => settings.CharacterGenderEnhancementEnabled && SupportsLanguage(settings);
     internal static bool Revoked(ApiSettings settings) => Selected(settings) && settings.CharacterGenderEnhancementEpoch.Cancellation.IsCancellationRequested;
     internal static bool Applies(ApiSettings settings) => Selected(settings) && !Revoked(settings);
