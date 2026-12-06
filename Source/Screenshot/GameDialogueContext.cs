@@ -8,21 +8,21 @@ namespace ScreenshotTranslationUiTester;
 // Only explicit, unique, linear AST neighbours qualify. Poll/render order is
 // never dialogue order. Contextual results have their own profile-scoped file
 // and are never published as context-free startup/shared translations.
-internal sealed record GameDialogueContext(string[] Previous,GameDialogueRoles? Roles=null,GameCharacterAgreement? Character=null)
+internal sealed record GameDialogueContext(string[] Previous,GameDialogueRoles? Roles=null,GameCharacterAgreement? Character=null,string? ChoiceScope=null)
 {
     internal const string Contract="renpy-static-unique-1";
     // The legacy identity stays byte-for-byte stable when roles are absent.
     internal string Identity {get;}=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Contract+JsonSerializer.Serialize(Previous)+
         (Roles is null?"":GameDialogueRoles.Contract+GameDialogueRoles.PromptContract+JsonSerializer.Serialize(Roles))+
-        (Character is null?"":GameCharacterAgreement.Contract+JsonSerializer.Serialize(Character)))));
+        (Character is null?"":GameCharacterAgreement.Contract+JsonSerializer.Serialize(Character))+(ChoiceScope is null?"":"choice-v1:"+ChoiceScope))));
     internal bool HasAgreement=>Roles is not null||Character is not null;
     internal string TermsStamp(IReadOnlyDictionary<string,string> terms,string source)
         =>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(TranslationGlossary.Applicable(terms,Previous.Append(source))))));
-    internal static GameDialogueContext? Create(IEnumerable<string> previous,GameDialogueRoles? roles=null,GameCharacterAgreement? character=null)
+    internal static GameDialogueContext? Create(IEnumerable<string> previous,GameDialogueRoles? roles=null,GameCharacterAgreement? character=null,string? choiceScope=null)
     {
         var items=previous.Take(4).ToArray();
         return (items.Length is >=1 and <=3||items.Length==0&&character is not null)&&items.All(s=>!string.IsNullOrWhiteSpace(s)&&s.Length<=600&&!s.Contains('\0'))&&items.Sum(s=>s.Length)<=1200
-            &&(roles is null||roles.HasExplicitEvidence(items))&&(character is null||character.Valid)?new(items,roles,character):null;
+            &&(roles is null||roles.HasExplicitEvidence(items))&&(character is null||character.Valid)&&(choiceScope is null||choiceScope.Length==64&&choiceScope.All(Uri.IsHexDigit))?new(items,roles,character,choiceScope):null;
     }
 }
 
@@ -111,7 +111,12 @@ internal sealed class GameDialogueContexts
 
 internal sealed class GameDialogueContextCache
 {
-    internal sealed record Entry(string Text,string Context,string Terms,string[]? Previous=null);
+    internal sealed record Entry(string Text,string Context,string Terms,string[]? Previous=null)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? ChoiceScope {get;init;}
+    }
+    private static string Key(string source,GameDialogueContext context)=>context.ChoiceScope==null?source:context.Identity+":"+source;
     private readonly ConcurrentDictionary<string,Entry> entries=new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Source,EmbeddedTextSyntax Syntax),Entry> validated=new();
     internal static GameDialogueContextCache Load(string path)
@@ -123,8 +128,8 @@ internal sealed class GameDialogueContextCache
             var stored=JsonSerializer.Deserialize<Dictionary<string,Entry>>(File.ReadAllText(path));
             if(stored is null||stored.Count>50000)return result;
             foreach(var pair in stored)
-                if(pair.Key.Length is >0 and <=6000&&pair.Value is {} value&&value.Text is {Length:>0 and <=24000}&&value.Context is {Length:64}&&value.Terms is {Length:64}
-                    &&value.Previous is not null&&GameDialogueContext.Create(value.Previous) is {} context&&context.Identity==value.Context)result.entries[pair.Key]=value;
+                if(pair.Key.Length is >0 and <=6065&&pair.Value is {} value&&value.Text is {Length:>0 and <=24000}&&value.Context is {Length:64}&&value.Terms is {Length:64}
+                    &&value.Previous is not null&&GameDialogueContext.Create(value.Previous,choiceScope:value.ChoiceScope) is {} context&&context.Identity==value.Context&&(value.ChoiceScope==null||pair.Key.StartsWith(context.Identity+":",StringComparison.Ordinal)))result.entries[pair.Key]=value;
         }
         catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException){}
         return result;
@@ -132,20 +137,23 @@ internal sealed class GameDialogueContextCache
     internal bool TryGet(string source,GameDialogueContext context,ApiSettings settings,IReadOnlyDictionary<string,string> terms,out string text,EmbeddedTextSyntax syntax=EmbeddedTextSyntax.Renpy)
     {
         text="";
-        if(!entries.TryGetValue(source,out var entry)||entry.Context!=context.Identity||entry.Terms!=context.TermsStamp(terms,source))return false;
-        var validationKey=(source,syntax);
+        if(!entries.TryGetValue(Key(source,context),out var entry)||entry.Context!=context.Identity||entry.Terms!=context.TermsStamp(terms,source))return false;
+        var validationKey=(Key(source,context),syntax);
         if(!validated.TryGetValue(validationKey,out var checkedEntry)||!ReferenceEquals(checkedEntry,entry))
         {if(!AutomaticTranslationQuality.Displayable(source,entry.Text,settings,terms,syntax))return false;validated[validationKey]=entry;}
         text=entry.Text;return true;
     }
     internal void Accept(string source,string text,GameDialogueContext context,IReadOnlyDictionary<string,string> terms)
-    {if(entries.Count<50000||entries.ContainsKey(source))entries[source]=new(text,context.Identity,context.TermsStamp(terms,source),context.Previous.ToArray());}
+    {
+        string key=Key(source,context);
+        if(entries.Count<50000||entries.ContainsKey(key))entries[key]=new(text,context.Identity,context.TermsStamp(terms,source),context.Previous.ToArray()){ChoiceScope=context.ChoiceScope};
+    }
     // Editor-only rows never enter context-free runtime/startup caches.
     internal Dictionary<string,string> ForEditor(ApiSettings settings,IReadOnlyDictionary<string,string> terms,EmbeddedTextSyntax syntax=EmbeddedTextSyntax.Renpy)
     {
         var result=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var pair in entries)
-            if(pair.Value.Previous is {} previous&&GameDialogueContext.Create(previous) is {} context&&TryGet(pair.Key,context,settings,terms,out var text,syntax))result[pair.Key]=text;
+            if(pair.Value.ChoiceScope is null&&pair.Value.Previous is {} previous&&GameDialogueContext.Create(previous) is {} context&&TryGet(pair.Key,context,settings,terms,out var text,syntax))result[pair.Key]=text;
         return result;
     }
     internal Dictionary<string,Entry> Snapshot()=>new(entries,StringComparer.Ordinal);

@@ -107,7 +107,7 @@ internal sealed partial class NativeGameLibraryGrid:ILibraryGridSession
     private void OnMouseUp(MouseEventArgs e)
     {
         bool activate=activateOnRelease;activateOnRelease=false;
-        if(selecting&&e.Button==MouseButtons.Left){UpdateBoxSelection(e.Location);selecting=false;Capture=false;Invalidate();return;}
+        if(selecting&&e.Button==MouseButtons.Left){UpdateBoxSelection(e.Location);EndBoxSelection();return;}
         if(EndScroll())return;int i=Hit(e.Location);
         if(!BatchSelection&&e.Button==MouseButtons.Left&&i>=0)
         {
@@ -120,6 +120,7 @@ internal sealed partial class NativeGameLibraryGrid:ILibraryGridSession
 
     private void OnKeyDown(KeyEventArgs e)
     {
+        if(selecting && e.KeyCode==Keys.Escape){EndBoxSelection();ClearSelection();e.Handled=e.SuppressKeyPress=true;return;}
         if(tiles.Length==0){if(pageScrollEnabled&&e.KeyCode is Keys.Home or Keys.End){SetScrollValue(e.KeyCode==Keys.Home?0:scrollMaximum);e.Handled=e.SuppressKeyPress=true;}return;}if(e.Control&&e.KeyCode==Keys.A){SelectAllVisible();e.Handled=e.SuppressKeyPress=true;return;}if(e.KeyCode==Keys.Escape){ClearSelection();e.Handled=true;return;}
         int i=Array.FindIndex(tiles,x=>StringComparer.OrdinalIgnoreCase.Equals(x.Game.ExePath,selected));
         if(BatchSelection&&i>=0&&e.KeyCode is Keys.Enter or Keys.Space){SelectIndex(i,Keys.Control);e.Handled=e.SuppressKeyPress=true;return;}

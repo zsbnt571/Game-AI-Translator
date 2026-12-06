@@ -110,7 +110,7 @@ internal sealed class ScreenshotWorkspaceController : IDisposable
     internal void RefreshPresentation()
     {
         if (IsDisposed) return;
-        if (palette != ScreenshotRebuildStyle.Palette) { palette = ScreenshotRebuildStyle.Palette; ThemeApplies++; }
+        if (palette != ScreenshotWorkspaceStyle.Palette) { palette = ScreenshotWorkspaceStyle.Palette; ThemeApplies++; }
         NotifyChanged();
     }
     internal void SetHistoryVisible(bool visible)

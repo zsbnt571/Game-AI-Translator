@@ -32,7 +32,7 @@ internal static class TranslationAttemptStatus
     }
     // A malformed batch should not be resubmitted in the same shape forever.
     // Transport/auth failures retain ordinary batching and the same backoff.
-    internal static bool ContentRejected(string code)=>code is "message-width" or "placeholder-mismatch" or "quality-rejected" or "numeric-mismatch" or "term-mismatch" or "protected-term-mismatch" or "menu-name-mismatch" or "language-boundary" or "untranslated-prose" or "untranslated-content" or "target-script-mismatch" or "nontranslation-output" or "format-artifact";
+    internal static bool ContentRejected(string code)=>code is "incomplete-message" or "message-width" or "placeholder-mismatch" or "quality-rejected" or "numeric-mismatch" or "term-mismatch" or "protected-term-mismatch" or "menu-name-mismatch" or "language-boundary" or "untranslated-prose" or "untranslated-content" or "target-script-mismatch" or "nontranslation-output" or "format-artifact";
     internal static bool RetryIndividually(string code)=>ContentRejected(code)||code is "missing-entry" or "invalid-response" or "empty-result" or "empty-entry" or "empty-batch";
     internal static string Reason(string code)=>code switch
     {
@@ -53,7 +53,7 @@ internal static class TranslationAttemptStatus
         "protected-term-mismatch"=>"译文改动了明确要求保留原文的标识",
         "menu-name-mismatch"=>"译文改动了菜单中应保留的名称",
         "language-boundary"=>"译文改动了不应翻译的语言片段",
-        "untranslated-content"=>"需要翻译的内容仍保留原文",
+        "incomplete-message" or "untranslated-content"=>"需要翻译的内容仍保留原文",
         "target-script-mismatch"=>"译文出现与目标语言不符的文字",
         "nontranslation-output"=>"接口返回了解释或拒答，未得到正文译文",
         "format-artifact"=>"译文存在格式残留",

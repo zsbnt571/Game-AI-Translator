@@ -44,7 +44,7 @@ internal static class RgssGameAdapter
         // Games may add fullscreen, volume or window settings after launch.
         // Restore our one owned value in the CURRENT document, never the whole backup.
         if(SameIniPath(now,before))return current;
-        if(!SameIniPath(now,installed))throw new IOException("Game.ini 的翻译接入项已有其他修改，未覆盖。原配置保留在翻译目录中。");
+        if(!SameIniPath(now,installed))throw new IOException(LibraryComponentInventory.Refusal("Game.ini 的翻译接入项已有其他修改，未覆盖。原配置保留在翻译目录中。"));
         return SetSetting(current,key,before);
     }
     private static bool OwnedIniInstalled(string exe,Ledger r)
@@ -62,12 +62,13 @@ internal static class RgssGameAdapter
         byte[] body=encoding.GetBytes(text[..value.Index]+replacement+text[(value.Index+value.Length)..]);
         return preamble==0?body:original.AsSpan(0,preamble).ToArray().Concat(body).ToArray();
     }
-    internal static Engine? Detect(string exe)
+    internal static Engine? Detect(string exe)=>Detect(exe,null);
+    private static Engine? Detect(string exe,byte[]? fromBackup)
     {
         try
         {
             if(!File.Exists(At(exe,"Game.ini")))return null;
-            byte[] ini=HasRecord(exe)?File.ReadAllBytes(At(exe,Folder+"/Original.ini")):File.ReadAllBytes(At(exe,"Game.ini"));
+            byte[] ini=fromBackup??File.ReadAllBytes(At(exe,HasRecord(exe)?Folder+"/Original.ini":"Game.ini"));
             string text=IniText(ini).Text,scripts=Setting(text,"Scripts").Groups["value"].Value.Replace('\\','/');
             string library=Setting(text,"Library").Groups["value"].Value;int version=Path.GetExtension(scripts).ToLowerInvariant() switch{".rxdata"=>1,".rvdata"=>2,".rvdata2"=>3,_=>0};
             if(version==0||scripts.Any(c=>c>127)||!scripts.StartsWith("Data/",StringComparison.OrdinalIgnoreCase))return null;
@@ -126,13 +127,51 @@ internal static class RgssGameAdapter
         try{var r=ReadLedger(exe);var engine=Detect(exe);return engine!=null&&(r.Mkxp||Hash(At(exe,r.RuntimePath!))==r.RuntimeHash&&Hash(At(exe,Folder+"/FusionRgss.dll"))==Hash(Path.Combine(AppContext.BaseDirectory,"adapters/rgss/FusionRgss.dll")))&&Hash(exe)==r.ExeHash&&OwnedIniInstalled(exe,r)&&Hash(At(exe,FontPath))==r.FontHash&&Digest(ScriptBytes(exe,engine))==r.OriginalScriptsHash&&r.Files.All(p=>Hash(At(exe,Folder+"/"+p.Key))==p.Value)&&File.ReadAllText(At(exe,Folder+"/bridge.rb"))==Bridge;}
         catch(Exception e)when(e is IOException or InvalidDataException or ArgumentException or UnauthorizedAccessException or JsonException){return false;}
     }
+    private static Ledger? Prior(string exe)
+    {
+        if(HasRecord(exe)||!Directory.Exists(At(exe,Folder)))return null;
+        var original=File.ReadAllBytes(At(exe,Folder+"/Original.ini"));
+        var engine=Detect(exe,original);if(engine==null)return null;
+        string script=At(exe,Folder+"/bridge.rb");
+        string text=File.ReadAllText(script);
+        if(text!=Bridge&&!ArchivedTranslationComponents.Rgss.Contains(Hash(script)))return null;
+        string name=engine.Mkxp?"Scripts"+Path.GetExtension(engine.Scripts):"FusionRgss.dll";
+        var files=new[]{"bridge.rb","Original.ini",name}.ToDictionary(n=>n,n=>Hash(At(exe,Folder+"/"+n)));
+        if(Directory.EnumerateFileSystemEntries(At(exe,Folder)).Count()!=files.Count)return null;
+        byte[] scripts=ScriptBytes(exe,engine);
+        string expected=engine.Mkxp?Digest(RgssScriptBundle.Prepare(scripts,text)):Hash(Path.Combine(AppContext.BaseDirectory,"adapters/rgss/FusionRgss.dll"));
+        if(files[name]!=expected)return null;
+        var ini=File.ReadAllBytes(At(exe,"Game.ini"));
+        string field=engine.Mkxp?"Scripts":"Library";
+        if(!SameIniPath(IniValue(ini,field),Folder+"/"+name))return null;
+        var restored=RestoreOwnedIni(original,ini,engine.Mkxp);
+        if(!SameIniPath(IniValue(restored,field),IniValue(original,field)))return null;
+        string font=Hash(Path.Combine(AppContext.BaseDirectory,"adapters/gamemaker/bridge-font.otf"));
+        if(Hash(At(exe,FontPath))!=font)return null;
+        string? runtime=engine.Mkxp?null:IniValue(original,"Library");
+        return new(157,Hash(exe),Digest(original),Digest(ini),Digest(scripts),engine.Scripts,engine.Archive,
+            engine.Mkxp,files,font,false,runtime,runtime==null?null:Hash(At(exe,runtime)));
+    }
+    internal static bool HasTransferred(string exe)
+    {
+        try{return Prior(exe)!=null;}
+        catch(Exception e) when(e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException){return false;}
+    }
     internal static void Install(string exe)
     {
         Stopped(exe);if(IsInstalled(exe))return;
         GameFontCoverage.RequireChinesePayload(Path.Combine(AppContext.BaseDirectory,"adapters/gamemaker/bridge-font.otf"));
+        if(HasTransferred(exe)&&Prior(exe) is {} prior)
+        {
+            var keep=prior.Files.ToDictionary(p=>Folder+"/"+p.Key,p=>p.Value);
+            keep["Game.ini"]=prior.InstalledIniHash;keep[FontPath]=prior.FontHash;
+            OwnedGameFiles.BackupComponents(exe,keep);
+            using var output=new FileStream(At(exe,Folder+"/install.json"),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            JsonSerializer.Serialize(output,prior);output.Flush(true);
+        }
         if(HasRecord(exe))Restore(exe);
         var engine=Detect(exe)??throw new EmbeddedCompatibilityException("此 RGSS 运行时或脚本包尚未支持，未修改游戏。");
-        string folder=At(exe,Folder);if(Directory.Exists(folder)||File.Exists(folder))throw new IOException("游戏中已有同名组件目录，未覆盖。");
+        string folder=At(exe,Folder);if(Directory.Exists(folder)||File.Exists(folder))throw new IOException(LibraryComponentInventory.Refusal("游戏中已有同名组件目录，未覆盖。"));
         byte[] original=File.ReadAllBytes(At(exe,"Game.ini")),scripts=ScriptBytes(exe,engine);
         string patchedName=engine.Mkxp?"Scripts"+Path.GetExtension(engine.Scripts):"FusionRgss.dll";
         byte[] patched=engine.Mkxp?RgssScriptBundle.Prepare(scripts,Bridge):File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,"adapters/rgss/FusionRgss.dll"));
@@ -140,7 +179,7 @@ internal static class RgssGameAdapter
         string? runtimePath=engine.Mkxp?null:Setting(IniText(original).Text,"Library").Groups["value"].Value;
         string? runtimeHash=runtimePath is null?null:Hash(At(exe,runtimePath));
         string font=At(exe,FontPath),fontSource=Path.Combine(AppContext.BaseDirectory,"adapters/gamemaker/bridge-font.otf");
-        if(File.Exists(font))throw new IOException("游戏中已有同名翻译字体，未覆盖。");
+        if(File.Exists(font))throw new IOException(LibraryComponentInventory.Refusal("游戏中已有同名翻译字体，未覆盖。"));
         bool fontsCreated=!Directory.Exists(At(exe,"Fonts"));string fontHash=Hash(fontSource);
         string stage=At(exe,Folder+"-stage-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
         try

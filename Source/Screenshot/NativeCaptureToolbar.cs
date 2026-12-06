@@ -27,7 +27,6 @@ internal sealed class NativeCaptureToolbar(CaptureOverlay owner)
 
 public sealed partial class CaptureOverlay
 {
-    internal override bool UsesNativePresentation=>true;
     internal override W.FrameworkElement CreateNativeContent(WpfSettingsFields fields)
     {
         var layer=new WC.Canvas();layer.Children.Add(_toolbar.View);return layer;

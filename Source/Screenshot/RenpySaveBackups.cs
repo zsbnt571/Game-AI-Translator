@@ -40,8 +40,7 @@ public sealed partial class MainForm
             locations.Add(new{kind="game-local",source=local!,relativeDestination=folder,existed=true});
         }
         // Written last: its existence means every advertised directory copied.
-        using var output=new FileStream(Path.Combine(backup,locationsFile),FileMode.CreateNew,FileAccess.Write,FileShare.None);
-        JsonSerializer.Serialize(output,new{schema=1,createdUtc=DateTime.UtcNow,executable=Path.GetFullPath(exe),gameLocalSource=local,gameLocalStatus=localStatus,locations});
-        output.Flush(true);
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(new{schema=1,createdUtc=DateTime.UtcNow,executable=Path.GetFullPath(exe),gameLocalSource=local,gameLocalStatus=localStatus,locations});
+        TranslationStorage.WriteBytes(Path.Combine(backup,locationsFile),bytes,overwrite:false);
     }
 }

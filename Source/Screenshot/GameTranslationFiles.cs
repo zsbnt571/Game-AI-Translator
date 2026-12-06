@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace ScreenshotTranslationUiTester;
 
 // User-facing, importable copies. The game adapter still owns its live caches.
-internal static class GameTranslationFiles
+internal static partial class GameTranslationFiles
 {
     private sealed record SavedFile(string Name,string Digest);
     private sealed record Index(string Folder,Dictionary<string,SavedFile> Files);
@@ -43,7 +43,7 @@ internal static class GameTranslationFiles
     internal static List<(string Id,string Path)> LegacyFiles(string exe)
     {
         var result=new List<(string,string)>();
-        string record=Child(TranslationRoute.DataRoot(exe),"translation-files-index.json");
+        string record=Child(TranslationCacheReset.TextRoot(exe),"translation-files-index.json");
         if(!File.Exists(record))return result;
         var index=JsonSerializer.Deserialize<Index>(File.ReadAllBytes(record))??throw new IOException("译文文件索引无法读取。");
         var folder=Child(Root,index.Folder);
@@ -72,7 +72,7 @@ internal static class GameTranslationFiles
         try{mutex.WaitOne();}catch(AbandonedMutexException){}
         try
         {
-            string record=Child(TranslationRoute.DataRoot(exe),"translation-files-index.json");
+            string record=Child(TranslationCacheReset.TextRoot(exe),"translation-files-index.json");
             var index=JsonSerializer.Deserialize<Index>(File.ReadAllBytes(record))??throw new IOException("译文文件索引无法读取。");
             var saved=index.Files[edition];
             string file=Child(Child(root,index.Folder),saved.Name);
@@ -96,8 +96,7 @@ internal static class GameTranslationFiles
                 string after=Convert.ToHexString(SHA256.HashData(payload));
                 if(previous!=null&&previous.AfterHash!=after)throw new IOException("无法验证待恢复的导出文件。");
                 if(previous==null)TranslationStorage.WriteJson(journal,new ExportReview(actual,after,entry));
-                var tmp=Child(Path.GetDirectoryName(file)!,"."+Guid.NewGuid().ToString("N")+".tmp");
-                try{File.WriteAllBytes(tmp,payload);File.Move(tmp,file,true);}finally{if(File.Exists(tmp))File.Delete(tmp);}
+                TranslationStorage.WriteBytes(file,payload);
                 actual=after;
             }
             index.Files[edition]=saved with{Digest=actual};PortableDataStorage.WriteJson(record,index);
@@ -131,7 +130,7 @@ internal static class GameTranslationFiles
         try{mutex.WaitOne();}catch(AbandonedMutexException){}
         try
         {
-            string record=Child(TranslationRoute.DataRoot(exe),"translation-files-index.json");
+            string record=Child(TranslationCacheReset.TextRoot(exe),"translation-files-index.json");
             if(!File.Exists(record)){commit();return;}
             var index=JsonSerializer.Deserialize<Index>(File.ReadAllBytes(record))??throw new IOException("译文文件索引无法读取。");
             if(!index.Files.Remove(id,out var saved)){commit();return;}
@@ -193,7 +192,7 @@ internal static class GameTranslationFiles
             if(!hasText&&!openEmpty)return "";
             AppDataPaths.RejectReparsePoints(root);
             Directory.CreateDirectory(root);
-            string record=Child(TranslationRoute.DataRoot(exe),"translation-files-index.json");
+            string record=Child(TranslationCacheReset.TextRoot(exe),"translation-files-index.json");
             Index index;
             if(File.Exists(record))
                 index=JsonSerializer.Deserialize<Index>(File.ReadAllBytes(record))??throw new IOException("译文文件索引无法读取。");
@@ -233,6 +232,7 @@ internal static class GameTranslationFiles
                     }
                 }
                 File.Move(staged,target,true);
+                if(Digest(target)!=digest)throw new IOException("Export readback did not match the verified translation document.");
                 index.Files[key]=new(name,digest);
                 PortableDataStorage.WriteJson(record,index);
             }

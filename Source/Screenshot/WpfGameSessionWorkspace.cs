@@ -26,6 +26,7 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
     private WorkspaceProfileChoice[] profileChoices=[];
     private readonly WpfDetailToolHost inline;
     private bool refreshing;
+    private readonly WpfTranslationManagementCard managementCard;
     private int Section=>host.GameDetail.Modifying?2:host.GameDetail.Notes?0:host.GameDetail.Section;
     private (string Path,int Section)? displayedSection;
     private readonly Dictionary<(string Path,int Section),double> sectionScroll = new();
@@ -69,7 +70,7 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         var screenLaunch=Action(state.ScreenTranslation,"translate",GameDetailAction.Screen,"GamePrimaryScreen",true);
         var launches=Row(plain,
             Action(state.Return,"play",GameDetailAction.Return,"GameReturn",true),Action(state.Restart,"refresh",GameDetailAction.Restart,"GameRestart"),
-            Action(state.Exit,"close",GameDetailAction.Exit,"GameExit"),Action("游戏小窗","tool",GameDetailAction.CompactTools,"OpenCompactTools"),Action("角色性别","edit",GameDetailAction.CharacterGender,"OpenGameGender"),Menu("···",null,"more","GameMore"));
+            Action(state.Exit,"close",GameDetailAction.Exit,"GameExit"),Action("游戏小窗","tool",GameDetailAction.CompactTools,"OpenCompactTools"),Menu("···",null,"more","GameMore"));
         Add(BalancedRow(launches,Row(Label(state.Status),Label(state.Badge))));
         bindings.Add(()=>{
             bool translation=Section==1&&state.Launch.Visible;
@@ -79,8 +80,8 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         });
         var missingPath=Row(Label(state.MissingPath),Action(state.Relink,"folder",GameDetailAction.Relink,"GameRelink"));
         Add(missingPath);bindings.Add(()=>Visible(missingPath,state.MissingPath.Visible));
-        Add(Row(Tab(state.NotesTab,GameDetailAction.NotesTab,"edit","GameNotesTab"),Tab(state.TranslationTab,GameDetailAction.TranslationTab,"translate","GameTranslationTab"),
-            Tab(state.ModificationTab,GameDetailAction.ModificationTab,"tool","GameModificationTab"),
+        Add(Row(Tab(state.TranslationTab,GameDetailAction.TranslationTab,"translate","GameTranslationTab"),
+            Tab(state.ModificationTab,GameDetailAction.ModificationTab,"tool","GameModificationTab"),Tab(state.NotesTab,GameDetailAction.NotesTab,"edit","GameNotesTab"),
             SectionTab("截图与录像","image",3,GameDetailAction.MediaTab,"GameMedia"),SectionTab("游戏文件与存档","folder",4,GameDetailAction.FilesTab,"GameFiles")));
         notes=new(host);Add(notes);bindings.Add(()=>Visible(notes,state.Notes));
         var feedback=Label(state.ActionFeedback,hideEmpty:true);Add(feedback);
@@ -89,7 +90,7 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         var columns=Register("GameTranslationColumns",new TranslationColumns());columns.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});columns.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});columns.RowDefinitions.Add(new(){Height=W.GridLength.Auto});columns.RowDefinitions.Add(new(){Height=W.GridLength.Auto});
         var left=new WC.StackPanel();left.Children.Add(Heading("翻译设置"));
         var profileRow=new WC.Grid{Margin=new(0,8,0,8)};profileRow.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});profileRow.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star),MaxWidth=320});profileRow.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});
-        var profileCaption=Text("补译 API");profileCaption.Margin=new(0,0,12,0);profileRow.Children.Add(profileCaption);Register("GameProfile",profile);WC.Grid.SetColumn(profile,1);profileRow.Children.Add(profile);
+        var profileCaption=Text("翻译服务");profileCaption.Margin=new(0,0,12,0);profileRow.Children.Add(profileCaption);Register("GameProfile",profile);WC.Grid.SetColumn(profile,1);profileRow.Children.Add(profile);
         var edit=Action("编辑","edit",GameDetailAction.Profile,"GameProfileEdit");edit.Margin=new(12,0,0,0);WC.Grid.SetColumn(edit,2);profileRow.Children.Add(edit);left.Children.Add(profileRow);
         profile.SelectionChanged+=(_,_)=>{if(!refreshing&&!host.GameDetail.SelectionPending&&profile.SelectedItem is WorkspaceProfileChoice choice)host.NativeSelectWorkspaceProfile(true,choice.Id);};
         profile.PreviewMouseWheel+=(_,e)=>{if(profile.IsDropDownOpen)return;WpfScrollRouting.Scroll(this,e.Delta);e.Handled=true;};
@@ -97,42 +98,29 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         var recovery=Action(state.TranslateLaunch,"play",GameDetailAction.TranslateLaunch,"GameReconnect",true);
         var install=Action(state.Install,"refresh",GameDetailAction.Install,"GameInstall");
         install.ToolTip=UiLanguage.Text("安装或更新这款游戏用来读取原文、显示译文的组件。");
-        left.Children.Add(Row(translated,screenLaunch,Action(state.ToggleTranslation,"translate",GameDetailAction.Toggle,"GameTranslationToggle",true),recovery,install));
+        left.Children.Add(Row(translated,screenLaunch,Action(state.ToggleTranslation,"translate",GameDetailAction.Toggle,"GameTranslationToggle",true),recovery));
         bindings.Add(()=>Visible(recovery,!state.Launch.Visible&&state.TranslateLaunch.Visible));
         left.Children.Add(Label(state.TranslationStatus,true));
         left.Children.Add(Row(Action(state.PrepareRemaining,"translate",GameDetailAction.PrepareText,"GamePrepareRemaining")));
-        var manage=new WC.StackPanel();manage.Children.Add(Heading("译文管理"));
         var editions=Action("译文文本","translate",GameDetailAction.TranslationEditions,"GameMixedTranslation");
         bindings.Add(()=>Visible(editions,host.NativeEditionAvailable));
-        var management=new DetailActionGrid();
-        foreach(var action in new[]{
-            Action(state.PrepareText,"translate",GameDetailAction.PrepareText,"GamePrepare"),editions,
-            Action(state.MissingText,"translate",GameDetailAction.MissingText,"GameMissingText"),
-            Action("译文与术语","edit",GameDetailAction.Manage,"GameManage"),Action("翻译诊断","list",GameDetailAction.Diagnostics,"TranslationDiagnostics"),
-            Action(state.Retry,"refresh",GameDetailAction.Retry,"GameRetry")})
-        {
-            action.Margin=new(0,0,8,6);action.MinWidth=104;action.Height=double.NaN;management.Children.Add(action);
-        }
-        views["TranslationDiagnostics"].ToolTip=UiLanguage.Text("查看连接、取词进度和失败原因。");
-        manage.VerticalAlignment=W.VerticalAlignment.Top;manage.Children.Add(management);manage.Children.Add(Label(state.EntryCoverage,true));
-        var bundled=new WC.CheckBox{Margin=new(0,6,0,0)};
-        manage.Children.Add(bundled);
+        var retry=CreateAction("重试失败项","refresh",GameDetailAction.Retry,"GameRetry");
         bindings.Add(()=>
         {
-            string exe=host.GamePathText;
-            if(Section!=1||string.IsNullOrWhiteSpace(exe)){Visible(bundled,false);return;}
-            string target=host.NativeTranslationTarget;
-            bool show=Section==1 && !string.IsNullOrEmpty(exe) && GameNativeLocalization.FindForPage(exe,target).Length>0;
-            Visible(bundled,show);
-            if(!show)return;
-            bundled.Content=UiLanguage.FormatTemplate("游戏自带 {0} 时也照常翻译",TargetLanguageDisplay.DisplayFromCode(target));
-            bundled.IsChecked=GameNativeLocalization.FullTranslation(exe);
+            var action=state.Retry;
+            retry.IsEnabled=action.Visible&&action.Enabled;
+            WpfThemeResources.SetButton(retry,action.Visible?action.Text:"重试失败项","refresh",false);
         });
-        bundled.Click+=(_,_)=>{
-            if(host.GameDetail.SelectionPending||refreshing)return;
-            GameNativeLocalization.SetFullTranslation(host.GamePathText,bundled.IsChecked==true);
-            host.RefreshNativeTranslationPreference();
-        };
+        WC.Button[] buttons=[
+            Action(state.PrepareText,"translate",GameDetailAction.PrepareText,"GamePrepare"),editions,
+            Action(state.MissingText,"translate",GameDetailAction.MissingText,"GameMissingText"),
+            Action("译文与术语","edit",GameDetailAction.Manage,"GameManage"),
+            Action("角色性别","edit",GameDetailAction.CharacterGender,"OpenGameGender"),
+            Action("翻译诊断","list",GameDetailAction.Diagnostics,"TranslationDiagnostics"),
+            Action("问题报告","list",GameDetailAction.ProblemRecords,"ProblemRecords"),retry,install];
+        views["TranslationDiagnostics"].ToolTip=UiLanguage.Text("查看连接、取词进度和失败原因。");
+        var manage=new WpfTranslationManagementCard(host,Heading("译文管理"),buttons,Label(state.EntryCoverage,true),refreshQueue.Request);
+        managementCard=manage;bindings.Add(()=>manage.Refresh(Section==1));
         var manageCard=Card(manage);
         columns.Children.Add(Card(left));columns.Children.Add(manageCard);Add(columns);bindings.Add(()=>{ columns.StackCards=host.StackDetailTranslationCards;Visible(columns,Section==1); });
         Add(inline);
@@ -338,7 +326,7 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         }
         finally{refreshing=false;}
     }
-    public void Dispose(){disposed=true;sectionRevision++;host.GameDetailChanged -= refreshQueue.Request;refreshQueue.Dispose();inline.Dispose();heroSurface.SetArtwork(null);notes.Dispose();novel.Dispose();renpy.Dispose();}
+    public void Dispose(){disposed=true;managementCard.Dispose();sectionRevision++;host.GameDetailChanged -= refreshQueue.Request;refreshQueue.Dispose();inline.Dispose();heroSurface.SetArtwork(null);notes.Dispose();novel.Dispose();renpy.Dispose();}
     private sealed class HeroTitleRow : WC.Grid
     {
         protected override W.Size MeasureOverride(W.Size availableSize)
@@ -358,29 +346,6 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
             return base.MeasureOverride(availableSize);
         }
     }
-    private sealed class DetailActionGrid : System.Windows.Controls.Primitives.UniformGrid
-    {
-        internal DetailActionGrid()
-        {
-            HorizontalAlignment=W.HorizontalAlignment.Left;Margin=new(0,4,-8,-6);
-        }
-
-        protected override W.Size MeasureOverride(W.Size available)
-        {
-            double cellWidth=112;
-            foreach(W.FrameworkElement action in Children)
-            {
-                if(action.Visibility==W.Visibility.Collapsed)continue;
-                action.Measure(new(double.PositiveInfinity,double.PositiveInfinity));
-                cellWidth=Math.Max(cellWidth,action.DesiredSize.Width);
-            }
-            int visible=Children.OfType<W.FrameworkElement>().Count(child=>child.Visibility!=W.Visibility.Collapsed);
-            int count=Math.Max(1,Math.Min(visible,(int)(Math.Min(available.Width,cellWidth*visible)/cellWidth)));
-            if(Columns!=count)Columns=count;
-            return base.MeasureOverride(available);
-        }
-    }
-
     private sealed class TranslationColumns : WC.Grid
     {
         private bool? stacked;

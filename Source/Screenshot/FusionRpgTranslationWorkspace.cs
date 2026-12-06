@@ -5,12 +5,13 @@ public sealed partial class MainForm
     internal int NativeReconnectSeconds=>Math.Clamp(_fusion?.State.TranslationReconnectSeconds??10,1,120);
     internal void NativeSetReconnectSeconds(int seconds)=>_fusion!.Change(s=>s.TranslationReconnectSeconds=Math.Clamp(seconds,1,120));
     private Func<GameInfo,GameDataSession,ApiSettings,RpgTranslationSession>? _gameTranslationSessionFactory;
-    private RpgTranslationSession CreateCurrentGameTranslationSession(GameInfo game,GameDataSession data,GamePlaybackPlan? playback=null)
+    private RpgTranslationSession CreateCurrentGameTranslationSession(GameInfo game,GameDataSession data,GamePlaybackPlan? playback=null,[System.Runtime.CompilerServices.CallerMemberName]string origin="")
     {
         playback??=TranslationPlayback(game);
         var session=_gameTranslationSessionFactory?.Invoke(game,data,playback.Settings)
             ??new(data.Connection,game.ExePath,playback.Settings,
                 async(text,profile,token)=>(await _translationService.TranslatePlainAsync(text,profile,token)).Text,playback.Options(game,data));
+        session.TraceOrigin(origin);
         session.ReconnectInterval=()=>NativeReconnectSeconds;
         if(OfflineTranslationCapabilities.Inspect(game).CanPrepare)
         {
@@ -47,7 +48,18 @@ public sealed partial class MainForm
             }
             // Resolve after the asynchronous preparation, and on every new
             // enable: ordinary launch never freezes a stale profile snapshot.
+            bool turningOff=data.Translation is {Enabled:true} or {RestorePending:true};
+            if(turningOff)
+            {
+                if(data.Connection is IResumableTranslationMailbox closing)closing.Mailbox.Forget();
+                if(data.Connection is RpgGameDataConnection pipe)pipe.SetTranslationResume(false);
+            }
             session.Feedback=await TranslationToggleDispatcher.ToggleAsync(data,()=>CreateCurrentGameTranslationSession(game,data));
+            if(!turningOff&&data.Translation?.Enabled==true)
+            {
+                if(data.Connection is IResumableTranslationMailbox started)started.Remember(game);
+                if(data.Connection is RpgGameDataConnection pipe)pipe.SetTranslationResume(true);
+            }
             if(fontWork is not null)_=ShowFontResultAsync(fontWork,data.Translation);
 
             async Task ShowFontResultAsync(Task<string> receipt,RpgTranslationSession? started)

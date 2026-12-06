@@ -128,33 +128,3 @@ public sealed partial class RecognitionRegionEditorForm
     
     }
 }
-
-public sealed partial class OcrComparisonForm
-{
-    internal override System.Windows.FrameworkElement CreateNativeContent(WpfSettingsFields fields)
-    {
-        return _nativeCompareRoot!;
-    }
-    private void DrawNativeOverlay(WpfCanvasGraphics graphics)
-    {
-        if (_source is null || (_tabs.SelectedItem as System.Windows.Controls.TabItem)?.Tag is not OcrEngineKind kind ||
-            !_results.TryGetValue(kind, out var result) || result.ImageSessionId != _imageSessionId) return;
-        var scale = Math.Min((float)_image.ClientSize.Width / _source.Width,
-            (float)_image.ClientSize.Height / _source.Height);
-        var offsetX = (_image.ClientSize.Width - _source.Width * scale) / 2f;
-        var offsetY = (_image.ClientSize.Height - _source.Height * scale) / 2f;
-        using var normalPen = new Pen(result.ValidForQualityComparison ? Color.Cyan : Color.OrangeRed, 2);
-        using var lowPen = new Pen(Color.Yellow, 2);
-        using var correctedPen = new Pen(Color.LimeGreen, 2);
-        using var suspectPen = new Pen(Color.Orange, 2);
-        using var ambiguousPen = new Pen(Color.MediumPurple, 2);
-        foreach (var block in result.Blocks)
-        {
-            var pen = block.SuspectedFalsePositive ? suspectPen : block.UnresolvedAmbiguity ? ambiguousPen : block.Corrections.Count > 0 ? correctedPen : block.LowConfidence ? lowPen : normalPen;
-            graphics.DrawRectangle(pen, offsetX + block.BoundingBox.X * scale,
-                offsetY + block.BoundingBox.Y * scale, block.BoundingBox.Width * scale,
-                block.BoundingBox.Height * scale);
-        }
-    
-    }
-}

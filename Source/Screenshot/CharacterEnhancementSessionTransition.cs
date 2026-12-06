@@ -6,13 +6,12 @@ internal static class CharacterEnhancementSessionTransition
     {
         var previous=data.Translation;
         if(previous is null||!previous.NeedsCharacterEnhancementTransition(enabled))return false;
-        // Stop cancels provider waiters, confirms the bridge's original-text
-        // restoration and drains the old cache writer before a new reader starts.
-        // It does not restart the game, change fonts, or change modification state.
+        // Drain the previous writer before sharing retained text with the replacement.
         previous.BeginCharacterEnhancementTransition();
-        await previous.StopAsync();
+        await previous.StopForReplacementAsync("character-enhancement");
         if(!ReferenceEquals(data.Translation,previous))throw new InvalidOperationException("翻译会话已改变，请重试。");
         var next=previous.WithCharacterEnhancement(latestSelection?.Invoke()??enabled);
+        next.TraceOrigin("character-enhancement-replacement");
         next.BeginCharacterEnhancementTransition();
         previous.Dispose();data.Translation=next;
         await next.StartAsync();
@@ -38,8 +37,10 @@ public sealed partial class MainForm
             var failures=new List<string>();
             foreach(var target in targets)
             {
-                enabled=_fusion?.State.TranslationContent?.CharacterGenderEnhancementEnabled??false;
+                bool EffectiveGender()=>_fusion!.GameOverrides(target.Key).Gender??_fusion.State.TranslationContent!.CharacterGenderEnhancementEnabled;
+                enabled=EffectiveGender();
                 var data=target.Value;
+                data.Translation?.SetChoiceContext(_fusion!.GameOverrides(target.Key).Choices??_fusion.State.TranslationContent!.ChoiceContextEnabled);
                 if(data.Translation?.NeedsCharacterEnhancementTransition(enabled)!=true)continue;
                 var state=_gameSessions.Find(target.Key);
                 // Give an already-running connection operation a bounded chance
@@ -49,7 +50,7 @@ public sealed partial class MainForm
                 if(state is not null)state.Busy=true;
                 try
                 {
-                    await CharacterEnhancementSessionTransition.ApplyAsync(data,enabled,()=>_fusion?.State.TranslationContent?.CharacterGenderEnhancementEnabled??false);
+                    await CharacterEnhancementSessionTransition.ApplyAsync(data,enabled,EffectiveGender);
                     if(state is not null)state.Feedback=data.Translation?.CacheWarning??"";
                 }
                 catch(Exception error)
@@ -77,11 +78,15 @@ internal sealed partial class RpgTranslationSession
         =>CharacterGenderEnhancementPolicy.SupportsLanguage(cacheSettings)
             &&(characterEnhancementTransitionPending||cacheSettings.CharacterGenderEnhancementEnabled!=enabled||CharacterGenderEnhancementPolicy.Revoked(cacheSettings))
             &&(Enabled||runningWhenEnhancementRevoked||characterEnhancementTransitionPending);
+    internal void SetChoiceContext(bool enabled)
+    {
+        cacheSettings.ChoiceContextEnabled=singleSettings.ChoiceContextEnabled=batchSettings.ChoiceContextEnabled=enabled;
+    }
     internal RpgTranslationSession WithCharacterEnhancement(bool enabled)
     {
         var settings=ApiSettingsSnapshot.Copy(cacheSettings);
         settings.CharacterGenderEnhancementEnabled=enabled;
-        settings.CharacterGenderEnhancementEpoch=CharacterGenderEnhancementPolicy.Current;
+        settings.CharacterGenderEnhancementEpoch=CharacterGenderEnhancementPolicy.ForGame(exe,enabled);
         return new(connection,exe,settings,translate,options);
     }
 }

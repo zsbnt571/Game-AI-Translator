@@ -16,6 +16,12 @@ internal sealed partial class WpfDesktopSettingsPage
     private void AiStorageSettings147()
     {
         Section("");Identify(section,"AiStorageSection147");var heading=((C.WrapPanel)section.Children[0]).Children.OfType<C.TextBlock>().First();refresh.Add(()=>heading.Text=AiStorageText147.Text("Section"));
+        if(!AiToolsAvailability.Enabled)
+        {
+            section.Children.Add(NativeDialogControls.Text(UiLanguage.Text("未开放")));
+            section.Children.Add(new C.TextBox{Text=AiStoragePaths147.BrowseRoot(),IsEnabled=false});
+            return;
+        }
         AiStorageInfo147? info=null;string error="",notice="";bool choosing=false;
         var locations=new Dictionary<string,C.TextBox>();
         var opens=new Dictionary<string,C.Button>();

@@ -12,69 +12,14 @@ public sealed partial class MainForm
     private int _renpySortColumn,_renpyValueOrder;
     private bool _renpySortDescending;
     private int _renpyNamesQueue;
-
-    private void ConfigureRenpyEditing()
-    {
-        _renpyDataBoolean.CheckedChanged+=async(_,_)=>
-        {
-            if(!_renpyLoading&&!_renpyDataBusy)await WriteRenpyCapturedAsync(false,_renpyEditingRow,RenpyBoolean,"",_renpyEditingConnection);
-        };
-        _renpyDataValue.KeyDown+=async(_,e)=>
-        {
-            if(e.KeyCode==Keys.Escape){e.Handled=true;e.SuppressKeyPress=true;SelectRenpyData();}
-            else if(e.KeyCode==Keys.Enter){e.Handled=true;e.SuppressKeyPress=true;await CommitRenpyNumberAsync();}
-        };
-        _renpyDataValue.Leave+=async(_,_)=>await CommitRenpyNumberAsync();
-        _renpyDataGrid.KeyDown+=(_,e)=>{if(e.Control&&e.KeyCode==Keys.A){_renpyDataGrid.SelectAll();e.Handled=true;e.SuppressKeyPress=true;}};
-        _renpyDataGrid.ColumnHeaderMouseClick+=(_,e)=>
-        {
-            if(e.ColumnIndex==2){_renpyValueOrder=_renpySortColumn==2?(_renpyValueOrder+1)%3:0;_renpySortDescending=_renpyValueOrder==1;}
-            else _renpySortDescending=_renpySortColumn==e.ColumnIndex&&!_renpySortDescending;
-            _renpySortColumn=e.ColumnIndex;
-            UpdateRenpySortPresentation();
-            FilterRenpyData();
-        };
-        UpdateRenpySortPresentation();
-        var menu=new LocalizedContextMenuStrip();
-        menu.Items.Add("全选当前结果",null,(_,_)=>_renpyDataGrid.SelectAll());
-        menu.Items.Add("取消选择",null,(_,_)=>_renpyDataGrid.ClearSelection());
-        var enable=menu.Items.Add("开启所选项",null,async(_,_)=>await WriteRenpyBatchAsync(true));
-        var disable=menu.Items.Add("关闭所选项",null,async(_,_)=>await WriteRenpyBatchAsync(false));
-        menu.Items.Add("复制原文 / 变量路径",null,(_,_)=>
-        {
-            string text=string.Join(Environment.NewLine,SelectedRenpyRows().Select(r=>r.GetProperty("name").GetString()));
-            if(text.Length>0)Clipboard.SetText(text);
-        });
-        menu.Opening+=(_,_)=>enable.Enabled=disable.Enabled=!_renpyDataBusy&&SelectedRenpyRows().Any(r=>r.GetProperty("kind").GetString()=="bool");
-        _renpyDataGrid.CellMouseDown+=(_,e)=>
-        {
-            if(e.Button==MouseButtons.Right&&e.RowIndex>=0&&!_renpyDataGrid.Rows[e.RowIndex].Selected)
-            {_renpyDataGrid.ClearSelection();_renpyDataGrid.CurrentCell=_renpyDataGrid.Rows[e.RowIndex].Cells[0];_renpyDataGrid.Rows[e.RowIndex].Selected=true;}
-        };
-        _renpyDataGrid.ContextMenuStrip=menu;
-        _renpyDataGrid.Disposed+=(_,_)=>menu.Dispose();
-    }
     private void UpdateRenpySortPresentation()
     {
         
         string valueOrder=new[]{"开启优先","关闭优先","暂无记录优先"}[_renpyValueOrder];
         RenpySortStatus=_renpySortColumn==2?"当前值 · "+valueOrder:(_renpySortColumn==0?"译名":_renpySortColumn==1?"原文 / 路径":"生效范围")+(_renpySortDescending?" · 降序":" · 自然顺序");
-        if(WpfWorkspace.Enabled){NativeRenpyChanged?.Invoke();return;}
-        _renpyDataSortStatus.AccessibleName="当前排序："+RenpySortStatus;
-        var grid=(WorkspaceDataGrid)_renpyDataGrid;grid.ActiveSortColumn=_renpySortColumn;grid.SortDescending=_renpySortDescending;
-        foreach(DataGridViewColumn c in grid.Columns){c.HeaderCell.SortGlyphDirection=SortOrder.None;c.HeaderCell.ToolTipText=c.Index==2?"点击依次切换：开启优先、关闭优先、暂无记录优先；数值按升序、降序、升序排列。":"点击切换升序或降序；数字按自然顺序排列。";}
-        grid.Invalidate();
+        {NativeRenpyChanged?.Invoke();return;}
     }
-    private Control BuildRenpyBatchActions()=>WorkspaceRow(
-        IconButton("全选当前结果","check",(_,_)=>_renpyDataGrid.SelectAll(),false,125),
-        IconButton("开启所选","check",async(_,_)=>await WriteRenpyBatchAsync(true),false,108),
-        IconButton("关闭所选","close",async(_,_)=>await WriteRenpyBatchAsync(false),false,108),_renpyDataSortStatus);
-    private Task CommitRenpyNumberAsync()
-    {
-        if(_renpyLoading||_renpyDataBusy||_renpyEditingRow is not {} row||row.GetProperty("kind").GetString()=="bool")return Task.CompletedTask;
-        return WriteRenpyCapturedAsync(false,row,false,RenpyInput,_renpyEditingConnection);
-    }
-    private JsonElement[] SelectedRenpyRows()=>WpfWorkspace.Enabled?NativeRenpy.Selected.OrderBy(row=>Array.IndexOf(NativeRenpy.Rows,row)).Select(row=>row.Source).ToArray():_renpyDataGrid.SelectedRows.Cast<DataGridViewRow>().Where(r=>r.Tag is JsonElement).OrderBy(r=>r.Index).Select(r=>(JsonElement)r.Tag!).ToArray();
+    private JsonElement[] SelectedRenpyRows()=>NativeRenpy.Selected.OrderBy(row=>Array.IndexOf(NativeRenpy.Rows,row)).Select(row=>row.Source).ToArray();
 
     internal static int NaturalRenpyCompare(string left,string right)
     {

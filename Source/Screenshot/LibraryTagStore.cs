@@ -96,16 +96,8 @@ internal sealed class LibraryTagStore
             var latest = Read(); // Always merge against the latest file, never a dialog's stale copy.
             var next = change(latest) with { Revision = checked(latest.Revision + 1) };
             Validate(next);
-            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                { JsonSerializer.Serialize(stream, next, new JsonSerializerOptions { WriteIndented = true }); stream.Flush(true); }
-                AtomicDataRead.VerifyWritable(path);
-                if (File.Exists(path)) File.Replace(temporary, path, path + ".previous"); else File.Move(temporary, path);
-                Snapshot = next; Notice = "";
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            TranslationStorage.WriteBytes(path,JsonSerializer.SerializeToUtf8Bytes(next,new JsonSerializerOptions { WriteIndented=true }),path+".previous");
+            Snapshot=next;Notice="";
         }
     }
     internal string CreateGroup(string name, bool multiple)

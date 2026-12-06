@@ -74,14 +74,55 @@ internal static class RenpyGameAdapter
         string parser=string.Join("\n",tablesReader.ReadToEnd().ReplaceLineEndings("\n").TrimEnd().Split('\n').Select(line=>"        "+line));
         return pathsReader.ReadToEnd()+"\n"+dataReader.ReadToEnd()+"\n"+reader.ReadToEnd().Replace("        # FUSION_RENPY_DATA_CANDIDATES",parser,StringComparison.Ordinal);
     }
+    private static InstallRecord? TransferredRecord(string exe)
+    {
+        string path=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(exe))!,"game",ScriptName);
+        CheckPath(path);CheckPath(path+"c");
+        if(!File.Exists(path)||new FileInfo(path).Length>2*1024*1024)return null;
+        byte[] bytes=File.ReadAllBytes(path);
+        string hash=Convert.ToHexString(SHA256.HashData(bytes));
+        if(!ArchivedTranslationComponents.Renpy.Contains(hash) && ArchivedTranslationComponents.Release(ScriptName,hash)==null &&
+            hash!=Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Payload()))) && !PrivateComponentEvidence.Matches(ScriptName,bytes))return null;
+        if(File.Exists(path+"c"))
+        {
+            // Ren'Py stores the source MD5 as the last 16 bytes of an RPC2 container.
+            using var input=File.OpenRead(path+"c");
+            if(input.Length<62)return null;
+            Span<byte> header=stackalloc byte[10];input.ReadExactly(header);
+            if(!header.SequenceEqual("RENPY RPC2"u8))return null;
+            input.Seek(-16,SeekOrigin.End);Span<byte> digest=stackalloc byte[16];input.ReadExactly(digest);
+            if(!CompiledSourceMatches(bytes,digest))return null;
+        }
+        return new(Path.GetFullPath(exe),path,hash);
+    }
+    internal static bool CompiledSourceMatches(byte[] bytes,ReadOnlySpan<byte> digest)
+    {
+        // RPC2 versions hash the original bytes or Python text-mode LF bytes.
+        // Newer Ren'Py versions append RPYC_MAGIC before hashing.
+        var lf=System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(bytes).Replace("\r\n","\n"));
+        foreach(var source in new[]{bytes,lf})
+        {
+            if(digest.SequenceEqual(MD5.HashData(source)))return true;
+            using var salted=IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+            salted.AppendData(source);salted.AppendData("_2025-07-06"u8);
+            if(digest.SequenceEqual(salted.GetHashAndReset()))return true;
+        }
+        return false;
+    }
+    internal static bool HasTransferred(string exe)
+    {
+        try{return !HasRecord(exe)&&TransferredRecord(exe)!=null;}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){return false;}
+    }
     internal static void Install(string exe)
     {
         RequireStopped(exe);
         var install=Detect(exe)??throw new IOException("没有找到支持的 Ren'Py 桌面运行环境。");
         string path=Path.Combine(install.GameDirectory,ScriptName),payload=Payload();
         CheckPath(path);CheckPath(path+"c");
+        if(!HasRecord(exe)&&TransferredRecord(exe) is {} old)PortableDataStorage.WriteJson(RecordPath(exe),old);
         if(HasRecord(exe)){Restore(exe);}
-        if(File.Exists(path)||File.Exists(path+"c"))throw new IOException("游戏里已有同名组件，未覆盖。");
+        if(File.Exists(path)||File.Exists(path+"c"))throw new IOException(LibraryComponentInventory.IndividualUpdateHint(exe)??LibraryComponentInventory.Refusal("游戏里已有同名组件，未覆盖。"));
         for(string? p=install.GameDirectory;p is not null&&p.Length>=install.Root.Length;p=Path.GetDirectoryName(p))
             if((File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new IOException("游戏目录包含链接，未写入组件。");
         string hash=Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)));
@@ -100,7 +141,22 @@ internal static class RenpyGameAdapter
         if(!Path.GetFullPath(exe).Equals(record.Exe,StringComparison.OrdinalIgnoreCase)||!path.Equals(record.Script,StringComparison.OrdinalIgnoreCase))throw new IOException("翻译组件记录与所选游戏不一致。");
         if(File.Exists(path)&&Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))!=record.Hash)throw new IOException("翻译组件已被其他程序改变，未覆盖。");
         string archive=Path.Combine(Storage(exe),"restored-"+DateTime.UtcNow.ToString("yyyyMMddHHmmssfff")+"-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(archive);
-        foreach(var file in new[]{path,path+"c"})if(File.Exists(file))File.Move(file,Path.Combine(archive,Path.GetFileName(file)));
-        File.Move(RecordPath(exe),Path.Combine(archive,"install.json"));
+        var originals=new[]{path,path+"c",RecordPath(exe)}.Where(File.Exists)
+            .Select(file=>(Path:file,Copy:Path.Combine(archive,Path.GetFileName(file)),Hash:LibraryComponentInventory.Hash(file))).ToArray();
+        foreach(var item in originals)LibraryComponentChanges.VerifiedCopy(item.Path,item.Copy,item.Hash);
+        var removed=new List<(string Path,string Copy,string Hash)>();
+        try
+        {
+            foreach(var item in originals)
+            {
+                if(LibraryComponentInventory.Hash(item.Path)!=item.Hash)throw new IOException(UiLanguage.Text("组件在更新时已被改变。"));
+                File.Delete(item.Path);removed.Add(item);
+            }
+        }
+        catch
+        {
+            foreach(var item in removed.Where(item=>!File.Exists(item.Path)))LibraryComponentChanges.VerifiedCopy(item.Copy,item.Path,item.Hash);
+            throw;
+        }
     }
 }

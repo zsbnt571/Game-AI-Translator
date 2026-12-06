@@ -85,8 +85,10 @@ internal static class GameNativeLocalization
         evidence[identity]=(now,found);return found;
     }
     private static string Preference(string exe)=>Path.Combine(TranslationRoute.DataRoot(exe),"translate-bundled-language.json");
-    internal static bool FullTranslation(string exe)=>!string.IsNullOrWhiteSpace(exe)&&CatalogPersistence182.Read<bool>(Preference(exe));
-    internal static void SetFullTranslation(string exe,bool enabled)=>CatalogPersistence182.Write(Preference(exe),enabled);
+    internal static volatile bool DefaultFullTranslation;
+    internal static bool? FullOverride(string exe)=>string.IsNullOrWhiteSpace(exe)?null:CatalogPersistence182.Read<bool?>(Preference(exe));
+    internal static bool FullTranslation(string exe)=>FullOverride(exe)??DefaultFullTranslation;
+    internal static void SetFullTranslation(string exe,bool? enabled)=>CatalogPersistence182.Write(Preference(exe),enabled);
     // The inexpensive package test is also used during WPF layout. File-content
     // indexing only runs on a translation/scan worker, once per installation.
     private static readonly ConcurrentDictionary<string,Lazy<string>> content = new(StringComparer.OrdinalIgnoreCase);

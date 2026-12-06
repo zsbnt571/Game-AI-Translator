@@ -38,23 +38,6 @@ public sealed partial class MainForm : ILibraryTagWorkspaceHost
     {
         if (_libraryGrid is NativeGameLibraryGrid { BatchSelection: true } grid && grid.SelectedGames.Length > 0) EditLibraryClassificationTags(grid.SelectedGames);
     }
-    private System.Windows.Forms.Integration.ElementHost? _legacyTagHost;
-    private WpfLibraryTagPanel? _legacyTagPanel;
-    private Control CreateLegacyTagPanel()
-    {
-        _legacyTagPanel = new WpfLibraryTagPanel(this);
-        var scroll = new System.Windows.Controls.ScrollViewer { Content = _legacyTagPanel, VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Disabled, Padding = new(8) };
-        scroll.Resources.MergedDictionaries.Add(WpfThemeResources.Create()); WpfThemeResources.Apply(scroll.Resources);
-        return _legacyTagHost = new() { Child = scroll, Dock = DockStyle.Fill, Visible = false, Margin = Padding.Empty };
-    }
-    private void RefreshLegacyTagPanel()
-    {
-        if (_legacyTagHost is null || _legacyTagPanel is null) return;
-        _legacyTagPanel.Refresh(); bool visible = _libraryTagBrowser || _libraryTagSelections.Count > 0 || LibraryTags.Notice.Length > 0;
-        _legacyTagHost.Visible = visible;
-        if (_legacyTagHost.Parent is TableLayoutPanel parent)
-        { parent.RowStyles[parent.GetRow(_legacyTagHost)].Height = visible ? (_libraryTagBrowser ? 250 : 80) * DeviceDpi / 96 : 0; parent.PerformLayout(); }
-    }
     LibraryTagUiState ILibraryTagWorkspaceHost.TagUi => new(_libraryTagBrowser, LibraryTags.Snapshot, _libraryTagFacets, _libraryTagSelections.ToArray(), LibraryTags.Notice);
     void ILibraryTagWorkspaceHost.ToggleLibraryTag(LibraryTagSelection tag)
     {
@@ -95,8 +78,7 @@ public sealed partial class MainForm : ILibraryTagWorkspaceHost
         {
             SetLibraryTagBatch(false);
             _libraryNavigationEpoch++; ResetOldLibraryFilters(); _libraryTagSelections.Clear(); _libraryTagBrowser = true;
-            _libraryHomePending = WpfWorkspace.Enabled;
-            if (!WpfWorkspace.Enabled) ShowLibraryHome();
+            _libraryHomePending = true;
             RefreshLibraryImmediately(); RecordPageLocation(); return true;
         }
         var selection = target.Kind == "group-tag" ? LibraryTagSelection.Parse(target.Value) :
@@ -109,8 +91,7 @@ public sealed partial class MainForm : ILibraryTagWorkspaceHost
         bool selected = _libraryTagSelections.Contains(selection);
         _libraryTagSelections.RemoveAll(t => t.Group == selection.Group);
         if (!selected) _libraryTagSelections.Add(selection);
-        _libraryTagBrowser = false; ResetOldLibraryFilters(); _libraryHomePending = WpfWorkspace.Enabled;
-        if (!WpfWorkspace.Enabled) ShowLibraryHome();
+        _libraryTagBrowser = false; ResetOldLibraryFilters(); _libraryHomePending = true;
         RefreshLibraryImmediately(); RecordPageLocation(); return true;
     }
     private void ConfigureLibraryTags()

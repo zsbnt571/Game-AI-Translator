@@ -35,15 +35,17 @@ internal static class UnityEmbeddedCatalog
         var localizedTables=new UnityLocalizedTableSelection(sourceLanguage,preferredLanguage);
         var origins=new CatalogOrigins();var dialogue=new StaticDialogueContexts();string originFile="",originContainer="",originLocation="",originHash="",originContext="";
         UnityScanCheckpoint182? checkpoint=null;
-        void Origin(string family,string location,string text,string? locale)
+        void Origin(string family,string location,string text,string? locale)=>OriginWithChoice(family,location,text,locale,null);
+        void OriginWithChoice(string family,string location,string text,string? locale,NovelChoiceReference? choice)
         {
             if(originFile.Length>0)
             {
                 if(originHash.Length==0&&originAbsolute.Length>0){if(!sourceHashes.TryGetValue(originAbsolute,out originHash!))sourceHashes[originAbsolute]=originHash=FileHash(originAbsolute);}
-                origins.Add(new(text,originFile,originLocation+(location.Length>0?location:"/resource:"+family),originHash,"unity-resource","unicode",originContainer,locale??"",Context:originContext));
+                origins.Add(new(text,originFile,originLocation+(location.Length>0?location:"/resource:"+family),originHash,"unity-resource","unicode",originContainer,locale??"",Context:originContext){ChoicePrevious=choice?.Previous,ChoiceLocation=choice==null?null:originLocation+family+"/"+choice.Group+"/choices/"+choice.Index});
             }
         }
         selected.ObserveOrigin=Origin;
+        selected.ObserveChoiceOrigin=OriginWithChoice;
         void Character(string resource,UnityFrameworkText.CharacterSource source)
         {
             string database=GameCharacterBinding.Hash(string.Join("\0",originFile,originContainer,originLocation,resource));
@@ -60,7 +62,7 @@ internal static class UnityEmbeddedCatalog
         void Fail(string path,string reason,CatalogIssueKind kind=CatalogIssueKind.Failed){checkpoint?.Record(new("issue",[path,reason,kind.ToString()]));if(failures.Count<256){failures.Add(path+"："+reason);issues.Add(new(kind,path,reason));}}
         void Incomplete(string path,string reason,CatalogIssueKind kind=CatalogIssueKind.Limited){readCompleted=false;Fail(path,reason,kind);}
         void TraversalIncomplete()=>Incomplete("文本目录","文件遍历达到上限或遇到链接，尚不能确认目录无文本",CatalogIssueKind.Incomplete);
-        checkpoint=new(UnityScanCheckpoint182.Dependencies(game.DataRoot,types,cancellation),()=>
+        checkpoint=new(UnityScanCheckpoint182.Dependencies(game.DataRoot,types,cancellation)+"|nani-choices-1",()=>
         {
             if(originHash.Length==0&&originAbsolute.Length>0)
             {if(!sourceHashes.TryGetValue(originAbsolute,out originHash!))sourceHashes[originAbsolute]=originHash=FileHash(originAbsolute);}
@@ -71,7 +73,9 @@ internal static class UnityEmbeddedCatalog
             var a=e.Values;
             switch(e.Kind)
             {
-                case "value":selected.AddValue(a[0],a[1].Length>0?a[1]:null,a[2],e.Flag,a[3]);break;
+                case "value":
+                    var choice=a.Length is >=7 and <=9&&int.TryParse(a[5],out int index)?new NovelChoiceReference(a[4],index,a[6..]):null;
+                    selected.AddValue(a[0],a[1].Length>0?a[1]:null,a[2],e.Flag,a[3],choice);break;
                 case "metadata":selected.ResourceMetadata(a[0],a[1].Length>0?a[1]:null,a[2].Length>0?a[2]:null);break;
                 case "language":selected.SetOriginalLanguage(a[0],a[1]);break;
                 case "native-table-entry":localizedTables.AddEntry(a[0],a[1],a[2]);break;

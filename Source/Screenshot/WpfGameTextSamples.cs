@@ -404,7 +404,8 @@ internal sealed class WpfGameTextSamples : C.StackPanel, IDisposable
         filter.SelectedIndex=Math.Max(0,selected);
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync()=>DesktopActionErrors.Run(LoadCoreAsync);
+    private async Task LoadCoreAsync()
     {
         if (games.SelectedIndex < 0 || games.SelectedIndex >= paths.Length) return;
         refreshRevision++;Cancel(); using var request = new CancellationTokenSource(); operation = request;

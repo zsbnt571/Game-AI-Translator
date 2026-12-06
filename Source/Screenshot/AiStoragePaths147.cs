@@ -33,6 +33,13 @@ internal static class AiStoragePaths147
             applicationRoot = Path.GetFullPath(applicationDirectory ?? AppContext.BaseDirectory);
         }
     }
+    internal static string BrowseRoot()
+    {
+        if(IsIsolated)return Path.Combine(AppDataPaths.Root,"ai-tools");
+        var app=applicationRoot??AppContext.BaseDirectory;
+        var location=ReadLocation(app);
+        return ResolvePath(location?.CopyFrom??location?.Path??"AI chat",app);
+    }
     internal static string Root
     {
         get

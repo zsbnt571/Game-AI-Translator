@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,12 +9,26 @@ namespace ScreenshotTranslationUiTester;
 internal sealed class EmbeddedTransportBusyException : IOException
 {internal EmbeddedTransportBusyException(Exception inner):base("游戏连接暂时忙，正在等待恢复。",inner){}}
 
-internal sealed class WolfTranslationConnection : IEmbeddedTranslationConnection
+internal sealed class WolfTranslationConnection : IResumableTranslationMailbox
 {
+    public TranslationMailbox Mailbox { get; }
+    public void Remember(GameInfo game)
+    {
+        if(Connected&&peer!=null)Mailbox.Arm(game,peer,folder,secret,id);
+    }
+
     private readonly string exe,folder,secret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly SemaphoreSlim gate=new(1,1);private readonly CancellationTokenSource lifetime=new();
     private Process? peer,launcher;private int id;private bool ready,disposed;
-    internal WolfTranslationConnection(string exe){this.exe=Path.GetFullPath(exe);folder=NativeGameSessionFiles.Create(exe,"wolf");}
+    internal WolfTranslationConnection(string exe):this(exe,null){}
+    internal WolfTranslationConnection(string exe,TranslationMailbox? resume){
+        Mailbox=resume??new TranslationMailbox();
+        if(resume!=null)
+        {
+            secret=resume.ResumeRecord.Secret;
+            id=resume.FirstId;
+        }
+        this.exe=Path.GetFullPath(exe);folder=resume?.ResumeRecord.Directory??NativeGameSessionFiles.Create(exe,"wolf");}
     public bool Connected=>ready&&!disposed&&peer is not null&&!peer.HasExited;
     private IReadOnlySet<char> displaySeparators = new HashSet<char>();
     private TranslationWorkspaceStore? displayStore;
@@ -37,9 +51,11 @@ internal sealed class WolfTranslationConnection : IEmbeddedTranslationConnection
         WolfInterpreterRules.RenderHeaders(text,displaySeparators,displayStore.Snapshot().Terms,speakerCache);
     public void PrimeStartup(IReadOnlyDictionary<string,string> entries)
     {
+        var overflow=new List<string>();
         var accepted=new Dictionary<string,string>(StringComparer.Ordinal);long bytes=1024;
-        foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0')||!RpgTranslationText.ValidCachedPair(p.Key,p.Value,EmbeddedTextSyntax.Wolf))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>30L*1024*1024||accepted.Count>=100000)break;accepted[p.Key]=Render(WolfDisplayWrapping.Fit(p.Key,p.Value));bytes+=cost;}
+        foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0')||!RpgTranslationText.ValidCachedPair(p.Key,p.Value,EmbeddedTextSyntax.Wolf))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>30L*1024*1024||accepted.Count>=100000){overflow.Add(p.Key);continue;}accepted[p.Key]=Render(WolfDisplayWrapping.Fit(p.Key,p.Value));bytes+=cost;}
         File.WriteAllText(Path.Combine(folder,"startup.json"),JsonSerializer.Serialize(new{secret,entries=accepted}),new UTF8Encoding(false));
+        EmbeddedStartupTail.For(this).Set(accepted.Count,overflow);
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true)
     {
@@ -104,7 +120,7 @@ internal sealed class WolfTranslationConnection : IEmbeddedTranslationConnection
         try
         {
             await gate.WaitAsync(ct.Token);entered=true;
-            if(!Connected)throw new IOException("游戏连接已关闭。");int current=++id;var q=PrepareFontRequest(exe,request);
+            if(!Connected)throw new IOException("游戏连接已关闭。");int current=Mailbox.Advance(ref id);var q=PrepareFontRequest(exe,request);
             if(q["op"]?.GetValue<string>()=="translationApply" && q["entries"] is JsonArray rows && displayStore is not null){
                 q=(JsonObject)q.DeepClone();
                 foreach(var row in (JsonArray)q["entries"]!)if(row is JsonObject entry && entry["text"]?.GetValue<string>() is {} textValue)entry["text"]=Render(textValue);
@@ -173,7 +189,7 @@ internal sealed class WolfTranslationConnection : IEmbeddedTranslationConnection
     public void Dispose()
     {
         if(disposed)return;disposed=true;
-        try{File.WriteAllText(Path.Combine(folder,"stop.json"),JsonSerializer.Serialize(new{secret}),new UTF8Encoding(false));}catch(IOException){}catch(UnauthorizedAccessException){}
-        lifetime.Cancel();peer?.Dispose();launcher?.Dispose();
+        if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(folder,"stop.json"),JsonSerializer.Serialize(new{secret}),new UTF8Encoding(false));}catch(IOException){}catch(UnauthorizedAccessException){}
+        Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();launcher?.Dispose();
     }
 }

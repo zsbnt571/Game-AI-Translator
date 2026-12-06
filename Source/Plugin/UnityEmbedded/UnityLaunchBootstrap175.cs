@@ -12,7 +12,7 @@ namespace Fusion.UnityEmbedded
     // broker; ordinary launches do not wait for Fusion or enable translation.
     internal static class UnityLaunchBootstrap175
     {
-        static readonly string[] Keys = { "FUSION_UNITY_PIPE", "FUSION_UNITY_SECRET", "FUSION_UNITY_TRANSLATION_START", "FUSION_UNITY_STARTUP_FILE", "FUSION_GAME_FONT_PATH", "FUSION_GAME_FONT_FAMILY", "FUSION_GAME_FONT_INDEPENDENT" };
+        static readonly string[] Keys = { "FUSION_UNITY_PIPE", "FUSION_UNITY_SECRET", "FUSION_UNITY_RESUME", "FUSION_UNITY_TRANSLATION_START", "FUSION_UNITY_STARTUP_FILE", "FUSION_GAME_FONT_PATH", "FUSION_GAME_FONT_FAMILY", "FUSION_GAME_FONT_INDEPENDENT" };
         internal static string NameFor(string exe)
         {
             using (var hash = SHA256.Create()) return "fusion-unity-launch-" + BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(exe).ToUpperInvariant()))).Replace("-", "");

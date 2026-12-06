@@ -48,8 +48,7 @@ internal sealed class GameArtworkService
         var bytes=await download(new("https://store.steampowered.com/api/storesearch/?term="+Uri.EscapeDataString(name)+"&l=english&cc=US"),1_000_000,token);
         var json=System.Text.Encoding.UTF8.GetString(bytes);var result=ParseSearch(json);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try{await File.WriteAllTextAsync(temp,json,token);File.Move(temp,path,true);}finally{if(File.Exists(temp))File.Delete(temp);}
+        await Task.Run(()=>TranslationStorage.WriteBytes(path,System.Text.Encoding.UTF8.GetBytes(json),cancellation:token),token);
         return result;
     }
     internal async Task<ArtworkImage> GetSelectedImageAsync(ArtworkMatch match,SteamArtworkKind kind,CancellationToken token)

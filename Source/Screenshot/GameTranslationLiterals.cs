@@ -33,6 +33,8 @@ internal static class GameTranslationLiterals
         return result.Append(transform(text[position..])).ToString();
     }
     internal static (string Text,string[] Codes) Protect(string text,string[] codes,ApiSettings settings,IReadOnlyDictionary<string,string>? terms,bool displayTitle=false)
+        =>Protect(text,codes,settings,terms,displayTitle,null);
+    internal static (string Text,string[] Codes) Protect(string text,string[] codes,ApiSettings settings,IReadOnlyDictionary<string,string>? terms,bool displayTitle,RequestNameLocks? names)
     {
         var all=new List<string>(codes);
         string Add(string literal){string marker="⟦RPG"+all.Count+"⟧";all.Add(literal);return marker;}
@@ -49,9 +51,7 @@ internal static class GameTranslationLiterals
         text=OutsideTokens(text,part=>TranslationGlossary.ProgramField.Replace(part,m=>Add(m.Value)));
         text=OutsideTokens(text,part=>GameNameConsistency.Resources.Replace(part,m=>Add(m.Value)));
         if(!GameBrandNames.Whole(text)||GameBrandNames.Keep(text,settings))text=GameBrandNames.Protect(text,Add);
-        if(terms is {Count:>0})text=OutsideTokens(text,part=>GameNameConsistency.OutsideResources(part,chunk=>TranslationGlossary.ProtectIdentity(chunk,terms,Add)));
-        if(terms is {Count:>0})
-            text=OutsideTokens(text,part=>GameNameConsistency.OutsideResources(part,chunk=>TranslationGlossary.ProtectEstablishedNames(chunk,terms,Add,settings.RequestNames,displayTitle,settings.TargetLanguage)));
+        if(terms is {Count:>0})text=OutsideTokens(text,part=>GameNameConsistency.OutsideResources(part,chunk=>TranslationGlossary.ProtectIdentity(chunk,terms,Add,key=>names==null || !(settings.RequestNames?.Contains(key)==true || TranslationGlossary.Rules(terms).GetValueOrDefault(key)?.Scope=="entity"))));
         if(settings.PreserveNumbers)text=OutsideTokens(text,part=>
         {
             var result=new StringBuilder();int position=0;
@@ -65,6 +65,7 @@ internal static class GameTranslationLiterals
             }
             return result.Append(part[position..]).ToString();
         });
+        if(names!=null && terms!=null)text=OutsideTokens(text,part=>names.Protect(part,terms,settings.RequestNames));
         return(text,all.ToArray());
     }
     internal static (string Text,string[] Codes) ProtectForNames(string value,EmbeddedTextSyntax syntax)=>
@@ -72,7 +73,10 @@ internal static class GameTranslationLiterals
 
     internal static string Visible(string text,EmbeddedTextSyntax syntax)=>Token.Replace(Syntax(text,syntax).Text," ");
     internal static bool NumbersPreserved(string source,string translated,ApiSettings settings,EmbeddedTextSyntax syntax)
-        =>!settings.PreserveNumbers||NumericFidelityV2.Matches(RangeWords.Replace(Visible(source,syntax),"~"),RangeWords.Replace(Visible(translated,syntax),"~"));
+        =>NumbersPreservedForRequest(source,translated,settings,syntax)||NumericFidelityV2.Matches(
+            RangeWords.Replace(Visible(source,syntax),"~"),RangeWords.Replace(Visible(translated,syntax),"~"));
+    internal static bool NumbersPreservedForRequest(string source,string translated,ApiSettings settings,EmbeddedTextSyntax syntax)
+        =>!settings.PreserveNumbers||NumericFidelityV2.Matches(RangeWords.Replace(TranslationGlossary.FoldWidth(Visible(source,syntax)),"~"),RangeWords.Replace(TranslationGlossary.FoldWidth(Visible(translated,syntax)),"~"));
     internal static string[] IdentityPassages(string source,IReadOnlyDictionary<string,string>? terms,EmbeddedTextSyntax syntax)
     {
         if(terms is not {Count:>0})return [];
@@ -88,7 +92,7 @@ internal static class GameTranslationLiterals
     }
     internal static bool IdentityPreserved(string source,string translated,IReadOnlyDictionary<string,string>? terms,EmbeddedTextSyntax syntax)
     {
-        string visible=Visible(translated,syntax);
+        string visible=TranslationGlossary.FoldWidth(Visible(translated,syntax));
         var perGame=IdentityPassages(source,terms,syntax);
         var required=new List<string>();
         if(!GameBrandNames.Whole(source))GameBrandNames.Protect(Syntax(source,syntax).Text,token=>{required.Add(token);return token;});
@@ -96,7 +100,7 @@ internal static class GameTranslationLiterals
             .All(group=>
             {
                 static bool Word(char value)=>value<128&&(char.IsLetterOrDigit(value)||value=='_');
-                string pattern=(Word(group.Key[0])?@"(?<![A-Za-z0-9_])":"")+Regex.Escape(group.Key)+(Word(group.Key[^1])?@"(?![A-Za-z0-9_])":"");
+                string pattern=(Word(group.Key[0])?@"(?<![A-Za-z0-9_])":"")+Regex.Escape(TranslationGlossary.FoldWidth(group.Key))+(Word(group.Key[^1])?@"(?![A-Za-z0-9_])":"");
                 return Regex.Matches(visible,pattern,RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100)).Count>=group.Count();
             });
     }

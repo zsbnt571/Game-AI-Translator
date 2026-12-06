@@ -24,6 +24,7 @@ internal static class TranslationModelFallback
 
     internal static ApiSettings? Next(ApiSettings source)
     {
+        if (FreeTranslationProfiles.IsFree(source.TranslationProviderKind)) return null;
         var next = ApiSettingsSnapshot.Copy(source);
         if (!string.IsNullOrWhiteSpace(source.RefusalProfileId))
         {

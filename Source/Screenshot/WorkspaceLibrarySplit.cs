@@ -63,7 +63,6 @@ internal sealed class WorkspaceLibrarySplit:Panel
 }
 public sealed partial class MainForm
 {
-    private WorkspaceLibrarySplit? _librarySplit;
 }
 
 internal sealed class LibrarySidebar:TableLayoutPanel

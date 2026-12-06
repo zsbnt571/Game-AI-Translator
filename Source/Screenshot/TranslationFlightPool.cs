@@ -25,7 +25,14 @@ internal sealed class TranslationFlightPool
         var snapshot=ApiSettingsSnapshot.Copy(settings);
         // Include credentials and all request settings in a non-exported hash;
         // another account, glossary prompt or language never joins this request.
-        var key=new Key(provider,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(snapshot)+TranslationLibrary.RequestGuidance(snapshot,[prompt])+"\n"+snapshot.RequestKind+"\n"+prompt+(CharacterGenderEnhancementPolicy.Selected(snapshot)?"\nenhancement-epoch:"+snapshot.CharacterGenderEnhancementEpoch.Number:"")))));
+        string actorContext="";
+        if(snapshot.RequestActorNames is {Count:>0} actors&&snapshot.RequestControlCodes is {} controls){
+            var used=controls.Values.SelectMany(row=>row).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+                .Select(code=>(Code:code,Name:TranslationControlFragments.KnownActor(code,actors))).Where(x=>x.Name!=null)
+                .ToDictionary(x=>x.Code,x=>x.Name,StringComparer.Ordinal);
+            if(used.Count>0)actorContext="\nactor-names:"+JsonSerializer.Serialize(used);
+        }
+        var key=new Key(provider,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(snapshot)+TranslationLibrary.RequestGuidance(snapshot,[prompt])+"\n"+snapshot.RequestKind+"\n"+prompt+(snapshot.RequestControlCodes is {Count:>0} codes?"\ncontrol-codes:"+JsonSerializer.Serialize(codes):"")+actorContext+(CharacterGenderEnhancementPolicy.Selected(snapshot)?"\nenhancement-epoch:"+snapshot.CharacterGenderEnhancementEpoch.Number:"")))));
         Flight? flight;bool start=false;
         lock(gate)
         {

@@ -14,7 +14,9 @@ internal sealed record GameTranslationActivation(string Text,bool Enabled,string
         if(restarting)return new("取消重启",true,"正在等待游戏正常退出，退出后将开启翻译。可返回游戏处理退出确认，也可以取消重启。");
         if(connected)return new(TranslationToggleDispatcher.ButtonText(translation),!busy&&(ready||translation?.Enabled==true||translation?.RestorePending==true),"");
         if(connecting)return new(ConnectingTitle,false,ConnectingHint);
-        if(reconnect)return new("重新连接翻译",!busy&&ready,"翻译连接已断开，已有译文保留。点击“重新连接翻译”即可继续，无需退出游戏。");
+        if(reconnect)return new("正在自动重新连接",false,"翻译连接中断，正在自动重试。");
+        if(translation?.TransportLost==true)
+            return new(RestartTitle,!busy&&ready,"翻译通道已断开，未找到可自动接回的组件。请先保存进度，再点击“重启并开启翻译”。");
         return new(RestartTitle,!busy&&ready,RestartHint);
     }
 }

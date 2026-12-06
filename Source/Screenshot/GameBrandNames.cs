@@ -32,10 +32,8 @@ internal static class GameBrandNames
     {
         var previous=preferences;
         Apply(next);
-        string tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try{Directory.CreateDirectory(AppDataPaths.Root);File.WriteAllText(tmp,JsonSerializer.Serialize(next));File.Move(tmp,file,true);}
+        try{TranslationStorage.WriteBytes(file,JsonSerializer.SerializeToUtf8Bytes(next));}
         catch{Apply(previous);throw;}
-        finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
     internal static string List(){lock(Gate){Load();return string.Join(", ",preferences.Names);}}
     internal static void SetList(string value){lock(Gate){Load();Save(preferences with{Names=Words(value)});}}

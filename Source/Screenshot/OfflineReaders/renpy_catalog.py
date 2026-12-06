@@ -754,6 +754,67 @@ def screen_values(text):
         yield from bindings.get(symbol, ())
 
 
+def source_choices(text):
+    """Only literal choices in a named script label, preceded by adjacent say statements."""
+    links = {}
+    lines = text.splitlines()
+    labels = []
+    for i, raw in enumerate(lines):
+        statement = raw.strip()
+        if not statement or statement.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        while labels and labels[-1][0] >= indent:
+            labels.pop()
+        if re.fullmatch(r"label [A-Za-z_]\w*:", statement):
+            labels.append((indent, statement[6:-1] not in ("main_menu","before_main_menu","splashscreen","preferences","settings","_game_menu")))
+            continue
+        if statement != "menu:" or not labels or not labels[-1][1] or "\t" in raw:
+            continue
+        previous = []
+        for j in range(i-1, max(-1, i-25), -1):
+            row = lines[j]
+            if not row.strip() or row.lstrip().startswith("#"):
+                continue
+            if len(row)-len(row.lstrip(" ")) != indent:
+                break
+            literal_row = row.strip()
+            quote = QUOTED.search(literal_row)
+            if not quote or literal_row[quote.end():].strip() or not re.fullmatch(r"(?:[A-Za-z_]\w*)?", literal_row[:quote.start()].strip()):
+                break
+            value = literal(quote.group())
+            if not value or len(value)>600 or sum(map(len,previous))+len(value)>1200:
+                break
+            previous.append(value)
+            if len(previous)==3:
+                break
+        if not previous:
+            continue
+        choices, level = [], None
+        for j in range(i+1,min(len(lines),i+513)):
+            row = lines[j]
+            if not row.strip() or row.strip().startswith("#"):
+                continue
+            depth = len(row) - len(row.lstrip(" "))
+            if depth<=indent:
+                break
+            if level is None:
+                level=depth
+            if depth>level:
+                continue
+            item=row.strip()
+            quote=QUOTED.match(item)
+            if depth!=level or not quote or item[quote.end():].strip()!=":":
+                choices=[];break
+            choices.append((j+1,literal(quote.group())))
+            if len(choices)>64:
+                break
+        if 2<=len(choices)<=64:
+            for k,(line,value) in enumerate(choices):
+                links[line,value]=[list(reversed(previous)),"line:"+str(i+1)+"/choices/"+str(k)]
+    return links
+
+
 def source_rows(text, flags=None):
     yield from source_markers(text, flags)
     yield from screen_values(text)
@@ -902,6 +963,7 @@ def scan_tree(root, prefix):
                             native.append([language or locale or "source", key, value, origin])
                         elif len(native) == MAX_ROWS:
                             issue(origin, "localized table limit")
+                    choice_refs = {}
                     if compiled_script:
                         parsed = compiled_rows(compiled(body), functions if not locale else None, rebound, definitions if not locale else None, registry if not locale else None, remember, images, flags)
                     else:
@@ -925,6 +987,7 @@ def scan_tree(root, prefix):
                                     remember("source", "string/" + original, original)
                                     remember(locale, "string/" + original, literal(match[2]))
                                     original = ""
+                        choice_refs = source_choices(text)
                         parsed = itertools.chain(() if locale else character_rows, source_rows(text, flags))
                     inputs.append(origin)
                     emitted = set()
@@ -962,7 +1025,7 @@ def scan_tree(root, prefix):
                                 if len(shared_positions) < 128:
                                     shared_positions.append([origin, line])
                             key = hashlib.sha256((str(line) + "\0" + kind + "\0" + value).encode("utf-8")).hexdigest()
-                            rows.append([origin, line, kind, value, locale, digest, key])
+                            rows.append([origin, line, kind, value, locale, digest, key] + (choice_refs.get((line,value),[]) if kind=="choice" else []))
                             if len(rows) >= MAX_ROWS:
                                 issue(origin, "display record limit")
                                 break
@@ -985,7 +1048,7 @@ def scan_tree(root, prefix):
             candidates_limited = True
             break
         key = hashlib.sha256((str(line) + "\0" + kind + "\0" + value).encode("utf-8")).hexdigest()
-        rows.append([origin, line, kind, value, locale, digest, key])
+        rows.append([origin, line, kind, value, locale, digest, key] + (choice_refs.get((line,value),[]) if kind=="choice" else []))
         text_bytes += size
     if candidates_limited:
         issue(prefix, "data candidate record or byte limit")

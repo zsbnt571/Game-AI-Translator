@@ -1,5 +1,7 @@
 ﻿namespace ScreenshotTranslationUiTester;
 
+internal sealed record GameContentOverrides(bool? Gender=null,bool? Choices=null);
+
 internal enum GameLaunchMode { Unknown, Ordinary, Translation, Modification }
 
 // UI-thread owned. Viewing a different game never ends or resets a session.
@@ -89,25 +91,50 @@ internal sealed class GameWorkspaceSessions
 internal sealed partial class FusionConfiguration
 {
     internal static string GameProfileKey(string path) => RecentGameStore.Normalize(path).ToUpperInvariant()+(TranslationRoute.GenericTest(path)?"|GENERIC-TEST":"");
-    internal string GameProfileId(string path) => State.GameProfiles.GetValueOrDefault(GameProfileKey(path)) ?? State.GameProfiles.GetValueOrDefault(GameProfileKey(TranslationGameLocation.Origin(path))) ?? SelectedId(true);
+    private bool HasGameProfileSetup()=>State.Profiles.Any(pair=>ApiConnectionPolicy.IsConfigured(pair.Value) ||
+        // A saved connection remains the user's choice if its credential is temporarily unavailable.
+        State.ProfileInfo.GetValueOrDefault(pair.Key) is {Draft:false} &&
+        !string.IsNullOrWhiteSpace(pair.Value.Model) && Uri.TryCreate(pair.Value.ApiUrl,UriKind.Absolute,out _));
+    internal string GameProfileId(string path)
+    {
+        var selected=State.GameProfiles.GetValueOrDefault(GameProfileKey(path)) ?? State.GameProfiles.GetValueOrDefault(GameProfileKey(TranslationGameLocation.Origin(path))) ?? SelectedId(true);
+        return !FreeTranslationProfiles.IsBuiltIn(selected) && !HasGameProfileSetup() ? FreeTranslationProfiles.GoogleId : selected;
+    }
     internal void PinGameProfile(string path)
     {
         var key = GameProfileKey(path);
-        if (!State.GameProfiles.ContainsKey(key)) Change(next => next.GameProfiles[key] = GameProfileId(path));
+        if (!State.GameProfiles.ContainsKey(key))
+        {
+            string id=GameProfileId(path);
+            Change(next=>{FreeTranslationProfiles.Materialize(next,id);next.GameProfiles[key]=id;});
+        }
     }
     internal void SelectGameProfile(string path, string id)
     {
-        if (!State.Profiles.ContainsKey(id)) throw new InvalidOperationException("方案已不存在，请重新选择。");
-        Change(next => next.GameProfiles[GameProfileKey(path)] = id);
+        if (!FreeTranslationProfiles.IsBuiltIn(id) && !State.Profiles.ContainsKey(id)) throw new InvalidOperationException("方案已不存在，请重新选择。");
+        Change(next => { FreeTranslationProfiles.Materialize(next, id); next.GameProfiles[GameProfileKey(path)] = id; });
     }
     internal ApiSettings GameSettings(ApiSettings basis, string path)
     {
-        if (!State.Profiles.TryGetValue(GameProfileId(path), out var profile)) throw new InvalidOperationException("此游戏的翻译方案已不存在，请重新选择。");
+        var id=GameProfileId(path);
+        var profile=FreeTranslationProfiles.IsBuiltIn(id)?FreeTranslationProfiles.Create(id):State.Profiles.GetValueOrDefault(id);
+        if (profile is null) throw new InvalidOperationException("此游戏的翻译方案已不存在，请重新选择。");
         var result = ApiSettingsSnapshot.Copy(basis);
         ApplyConnection(result, profile);
         State.TranslationContent!.ApplyTo(result);
+        var content=GameOverrides(path);
+        result.CharacterGenderEnhancementEnabled=content.Gender??result.CharacterGenderEnhancementEnabled;
+        result.ChoiceContextEnabled=content.Choices??result.ChoiceContextEnabled;
+        result.CharacterGenderEnhancementEpoch=CharacterGenderEnhancementPolicy.ForGame(path,result.CharacterGenderEnhancementEnabled);
         return result;
     }
+    internal GameContentOverrides GameOverrides(string path)=>State.GameContent.GetValueOrDefault(GameProfileKey(path))??new();
+    internal void SaveGameOverrides(string path,GameContentOverrides overrides)
+    {
+        var key=GameProfileKey(path);
+        Change(next=>{if(overrides==new GameContentOverrides())next.GameContent.Remove(key);else next.GameContent[key]=overrides;});
+    }
+    internal void SetTranslationHelpExpanded(bool value)=>Change(next=>next.TranslationHelpExpanded=value);
     internal void RequireGameReady(string path)
     {
         var profile = GameSettings(new ApiSettings(),path);

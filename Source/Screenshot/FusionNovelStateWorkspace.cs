@@ -2,32 +2,7 @@
 
 public sealed partial class MainForm
 {
-    private TableLayoutPanel? _novelStatePanel;
     private static bool NovelSnapshots(GameInfo? game)=>game?.AdapterId is "web-tyrano" or "web-vnmaker";
-    private readonly ComboBox _novelSnapshots=WpfWorkspace.Enabled ? null! : new(){DropDownStyle=ComboBoxStyle.DropDownList,Width=330,AccessibleName="状态快照"};
-    private readonly Label _novelSnapshotFeedback=WpfWorkspace.Enabled ? null! : WorkspaceLabel("刷新列表后可查看此游戏的快照。"),_novelSnapshotNote=WpfWorkspace.Enabled ? null! : WorkspaceLabel("保存当前状态的独立副本；载入前会自动备份当前状态。此功能仍需实机验证，重要进度请同时使用游戏自己的存档。");
-    private Button? _novelSnapshotRefresh,_novelSnapshotCapture,_novelSnapshotLoad;
-    private void BuildNovelStateWorkspace(TableLayoutPanel parent)
-    {
-        var panel=_novelStatePanel=WorkspaceColumn();WorkspaceAdd(parent,panel);
-        WorkspaceAdd(panel,WorkspaceLabel("状态快照（测试）"));
-        _novelSnapshotRefresh=IconButton("刷新快照","refresh",async(_,_)=>await NovelSnapshotAsync("list"),false,116);
-        _novelSnapshotCapture=IconButton("保存快照","copy",async(_,_)=>await NovelSnapshotAsync("capture"),false,116);
-        _novelSnapshotLoad=IconButton("载入快照","back",async(_,_)=>await NovelSnapshotAsync("load"),false,116);
-        WorkspaceAdd(panel,WorkspaceRow(_novelSnapshots,_novelSnapshotRefresh,_novelSnapshotCapture,_novelSnapshotLoad));
-        WorkspaceAdd(panel,_novelSnapshotFeedback);WorkspaceAdd(panel,_novelSnapshotNote);
-        _novelSnapshots.SelectedIndexChanged+=(_,_)=>RenderNovelModificationState();
-    }
-    private void RenderNovelState(bool connected,bool changed)
-    {
-        if(_novelSnapshotRefresh is null)return;
-        _novelStatePanel!.Visible=NovelSnapshots(_selectedGame);
-        if(changed){_novelSnapshots.Items.Clear();NovelSnapshotFeedback="刷新列表后可查看此游戏的快照。";}
-        bool ready=NovelSnapshots(_selectedGame)&&!_novelBusy&&!_gameActionRunning;
-        _novelSnapshotRefresh.Enabled=ready;_novelSnapshots.Enabled=ready;
-        _novelSnapshotCapture!.Enabled=ready&&connected;
-        _novelSnapshotLoad!.Enabled=ready&&connected&&_novelSnapshots.SelectedItem is NovelStateRecord;
-    }
     private async Task NovelSnapshotAsync(string operation)
     {
         if(_novelBusy||_selectedGame is not {} game||!NovelSnapshots(game))return;

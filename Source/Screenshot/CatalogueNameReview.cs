@@ -85,6 +85,7 @@ internal static class CatalogueNameReview
         IReadOnlyDictionary<string,string> previous, IReadOnlyDictionary<string,string> established,
         ApiSettings settings, Func<string,ApiSettings,CancellationToken,Task<string>> translate, CancellationToken token, IReadOnlySet<string>? ignored=null, IReadOnlyDictionary<string,string>? finishing=null, ISet<string>? rejected=null, EmbeddedTextSyntax syntax=EmbeddedTextSyntax.Generic,string? gameTitle=null,ISet<string>? collisions=null,IReadOnlyDictionary<string,string>? types=null)
     {
+        if (FreeTranslationProfiles.IsFree(settings.TranslationProviderKind)) return [];
         var candidates = new Dictionary<string,Candidate>(StringComparer.Ordinal);
         Candidate Get(string key) => candidates.TryGetValue(key,out var c) ? c : candidates[key] = new(key);
         if(!string.IsNullOrWhiteSpace(gameTitle) && Good(gameTitle))Get(gameTitle).Kind="作品";
@@ -540,6 +541,7 @@ internal static class CatalogueNameReview
     internal static async Task ReviewRetired(string exe,ApiSettings settings,EmbeddedTextSyntax syntax,
         Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token)
     {
+        if (FreeTranslationProfiles.IsFree(settings.TranslationProviderKind)) return;
         var store=TranslationWorkspaceStore.For(exe,settings);var doc=store.Snapshot(true);
         if(doc.RetiredTerms.Count==0)return;
         var saved=CatalogTranslationPreparation.Read(exe,settings);

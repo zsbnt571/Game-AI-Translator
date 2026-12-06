@@ -187,7 +187,7 @@ internal static class TranslationGlossary
         return Inflections(term).Prepend(term).Any(form=>source.Contains(form,StringComparison.OrdinalIgnoreCase)&&
             Regex.IsMatch(source,PatternFor(form),RegexOptions.IgnoreCase|RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100)));
     }
-    internal static readonly Regex ProgramField=new(@"\\[A-Za-z_]+\[(?:[^\[\]]|\[[^\[\]]*\])*\]|\\[A-Za-z_]+<[^<>\r\n]*>|\[(?=[^\]\r\n]*[.(!:=])[^\]\r\n]*\]|\{[^{}\r\n]*\}|</?[A-Za-z][^<>\r\n]*>",RegexOptions.Compiled|RegexOptions.CultureInvariant);
+    internal static readonly Regex ProgramField=new(@"\\[A-Za-z_]+\[(?:[^\[\]]|\[[^\[\]]*\])*\]|\\[A-Za-z_]+<[^<>\r\n]*>|\[(?:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?:![a-z]+)?|[A-Za-z_]\w*\([^\]\r\n]*\)(?:![a-z]+)?|[A-Za-z_]\w*(?:![a-z]+|:[A-Za-z0-9_.-]+)|/?(?:r|l|p|br))\]|\{[^{}\r\n]*\}|</?[A-Za-z][^<>\r\n]*>",RegexOptions.Compiled|RegexOptions.CultureInvariant);
     private static readonly Regex DrawnOutName = new(@"(?<![\p{L}\p{N}_])\p{Lu}[a-zA-Z]{2,}(?<v>[aeiouAEIOU])\k<v>+(?![\p{L}\p{N}_])",RegexOptions.CultureInvariant);
     internal static string UnstretchedName(string value)
     {
@@ -234,9 +234,48 @@ internal static class TranslationGlossary
         }
         return found.OrderByDescending(k=>k.Length).ThenBy(k=>k,StringComparer.Ordinal).ToDictionary(k=>k,k=>terms[k],StringComparer.Ordinal);
     }
+    private static readonly string emptyStamp=Convert.ToHexString(SHA256.HashData("{}"u8));
+    private static readonly AsyncLocal<StampScope?> launchStamps=new();
+    internal sealed class StampScope : IDisposable
+    {
+        private readonly StampScope? parent=launchStamps.Value;
+        internal readonly System.Collections.Concurrent.ConcurrentDictionary<(IReadOnlyDictionary<string,string>,string),string> Values=new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<IReadOnlyDictionary<string,string>,IReadOnlyDictionary<string,string>> aliases=new(ReferenceEqualityComparer.Instance);
+        internal static void Share(IReadOnlyDictionary<string,string> equivalent,IReadOnlyDictionary<string,string> canonical)
+        {
+            if(launchStamps.Value is {} scope)scope.aliases[equivalent]=canonical;
+        }
+        internal static void Remember(IReadOnlyDictionary<string,string> terms,string source,string stamp)
+        {
+            if(launchStamps.Value is {} scope)scope.Values.TryAdd((scope.Canonical(terms),source),stamp);
+        }
+        internal IReadOnlyDictionary<string,string> Canonical(IReadOnlyDictionary<string,string> terms)=>aliases.TryGetValue(terms,out var canonical)?canonical:terms;
+        internal StampScope()=>launchStamps.Value=this;
+        public void Dispose()=>launchStamps.Value=parent;
+    }
     internal static string Stamp(IReadOnlyDictionary<string,string> terms,string source)
     {
+        if(terms.Count==0)return emptyStamp;
+        if(launchStamps.Value is {} scope)return scope.Values.GetOrAdd((scope.Canonical(terms),source),p=>ComputeStamp(p.Item1,p.Item2));
+        return ComputeStamp(terms,source);
+    }
+    // Before 1.1.254 punctuation inside visible brackets was masked as a program field.
+    // Require both the former receipt and evidence for every newly visible term.
+    private static readonly Regex HistoricalBracket = new(@"\[(?=[^\]\r\n]*[.(!:=])[^\]\r\n]*\]",RegexOptions.Compiled|RegexOptions.CultureInvariant);
+    internal static bool PreparedStampMatches(IReadOnlyDictionary<string,string> terms,string source,string translation,string locale,string receipt)
+    {
+        if (Stamp(terms,source)==receipt) return true;
+        if (!source.Contains('[')) return false;
+        string masked=HistoricalBracket.Replace(source," ");
+        if (masked==source || Stamp(terms,masked)!=receipt) return false;
+        var before=Applicable(terms,[masked]);
+        var added=Applicable(terms,[source]).Where(term=>!before.ContainsKey(term.Key)).ToArray();
+        return added.Length>0 && added.All(term=>TargetNameGrammar.CountInNewTranslation(translation,term.Value,locale)>0);
+    }
+    private static string ComputeStamp(IReadOnlyDictionary<string,string> terms,string source)
+    {
         var applicable=Applicable(terms,[source]);
+        if(applicable.Count==0)return emptyStamp;
         string value=JsonSerializer.Serialize(applicable);
         var metadata=applicable.Keys.Where(k=>Rules(terms).ContainsKey(k)).ToDictionary(k=>k,k=>Rule(terms,k),StringComparer.Ordinal);
         if(metadata.Count>0)value+="\n"+JsonSerializer.Serialize(metadata);
@@ -341,23 +380,25 @@ internal static class TranslationGlossary
         return result.Append(projected[position..]).ToString();
     }
 
-    internal static bool MissingTranslation(string source,string translated,IReadOnlyDictionary<string,string>? terms,ApiSettings settings,EmbeddedTextSyntax syntax)
+    internal static string FoldWidth(string value)
     {
-        if(terms is null||terms.Count==0||!TranslationLanguagePolicy.ShouldTranslate(source,settings))return false;
-        string visible=GameTranslationLiterals.Visible(source,syntax);
-        // Excluded-language and already-target portions cannot become an excuse
-        // to impose a name from a different language selection.
-        foreach(string keep in TranslationLanguageSpans.Required(source,settings))visible=visible.Replace(keep,"",StringComparison.Ordinal);
-        foreach(var term in Applicable(terms,[visible]))
-            if(!term.Key.Equals(term.Value,StringComparison.OrdinalIgnoreCase)&&
-                // Homonyms in any script need context. Enforce a full named
-                // item, multiword name or evidenced name + honorific, never a
-                // single ordinary word just because it shares a name's spelling.
-                (visible.Trim().Equals(term.Key,StringComparison.OrdinalIgnoreCase)||
-                 term.Key.Any(char.IsWhiteSpace)&&Contains(visible,term.Key)||
-                 Regex.IsMatch(visible,PatternFor(term.Key)+@"(?:さん|ちゃん|さま|様|君|くん|殿)",RegexOptions.CultureInvariant))&&
-                !TranslationPresent(terms,term.Key,translated) &&
-                (TargetNameGrammar.Language(settings.TargetLanguage)=="zh" || TargetNameGrammar.Count(translated,term.Value,settings.TargetLanguage)==0))return true;
-        return false;
+        static bool Full(char c)=>c is >= '０' and <= '９' or >= 'Ａ' and <= 'Ｚ' or >= 'ａ' and <= 'ｚ';
+        if(!value.Any(Full))return value;
+        return string.Create(value.Length,value,(output,input)=>{
+            for(int i=0;i<input.Length;i++)output[i]=Full(input[i])?(char)(input[i]-0xfee0):input[i];
+        });
     }
+    private static readonly ConditionalWeakTable<object,Dictionary<string,string[]>> exactKeys=new();
+    internal static string? Exact(string source,IReadOnlyDictionary<string,string>? terms)
+    {
+        if(terms is not {Count:>0})return null;
+        var keys=exactKeys.GetValue(terms,_=>terms.Keys.GroupBy(FoldWidth,StringComparer.Ordinal)
+            .ToDictionary(g=>g.Key,g=>g.ToArray(),StringComparer.Ordinal));
+        if(!keys.TryGetValue(FoldWidth(source),out var candidates))return null;
+        var key=candidates.Where(terms.ContainsKey).OrderByDescending(k=>Rule(terms,k).Origin=="manual")
+            .ThenByDescending(k=>k==source).FirstOrDefault();
+        return key==null?null:terms[key];
+    }
+    internal static bool MissingTranslation(string source,string translated,IReadOnlyDictionary<string,string>? terms,ApiSettings settings,EmbeddedTextSyntax syntax)
+        =>Exact(source,terms) is {} exact && FoldWidth(translated)!=FoldWidth(exact);
 }

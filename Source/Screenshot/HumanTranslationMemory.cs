@@ -36,7 +36,7 @@ internal static class HumanTranslationMemory
         try
         {
             var path=PathFor(exe,language);var found=path is null?null:Read(path);
-            return found is null?null:new(){Manual=new(found.Manual,StringComparer.Ordinal),Terms=new(found.Terms,StringComparer.Ordinal),TermRules=new(found.TermRules,StringComparer.Ordinal)};
+            return found is null?null:new(){Manual=TranslationCacheReset.Read(exe)?.TextGeneration is null?new(found.Manual,StringComparer.Ordinal):new(StringComparer.Ordinal),Terms=new(found.Terms,StringComparer.Ordinal),TermRules=new(found.TermRules,StringComparer.Ordinal)};
         }
         catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or ArgumentException or JsonException)
         {AppLog.Write("translation-memory","Human edit reuse unavailable; local workspace retained.",ex);return null;}

@@ -6,6 +6,18 @@ namespace ScreenshotTranslationUiTester;
 
 internal static class WpfThemeResources
 {
+    private sealed class LocalizedCaption(WC.Button owner, NativeLocalizedTextBlock label) : WC.Decorator
+    {
+        protected override W.Size MeasureOverride(W.Size available)
+        {
+            var size=base.MeasureOverride(available);
+            // Allow for the change from a detached caption's advance to its final device-pixel width.
+            if(double.IsPositiveInfinity(available.Width) && UiLanguage.Current!=ApplicationLanguage.SimplifiedChinese &&
+               W.Automation.AutomationProperties.GetAutomationId(owner).StartsWith("ScreenshotToolbar",StringComparison.Ordinal))
+                return new W.Size(size.Width+Math.Ceiling(label.FontSize*.65),size.Height);
+            return size;
+        }
+    }
     static WpfThemeResources()
     {
         WpfScrollRouting.Initialize();
@@ -264,12 +276,27 @@ internal static class WpfThemeResources
         var presentation=new ButtonPresentation(UiLanguage.Text(text),icon,primary,p,trailingIcon,compact,coverOverlay);
         if(ButtonPresentations.TryGetValue(button,out var previous)&&previous==presentation)return;
         ButtonPresentations.Remove(button);ButtonPresentations.Add(button,presentation);
-        var row=new WC.StackPanel{Orientation=WC.Orientation.Horizontal};
+        var row=new WC.DockPanel();
         double size=compact?14:18,gap=compact?5:8;
         WC.Image? glyph=icon is not null?new(){Source=WpfDrawing.Icon(icon,primary||coverOverlay?Color.White:p.Accent),Width=size,Height=size,Margin=trailingIcon?new W.Thickness(text.Length>0?gap:0,0,0,0):new W.Thickness(0,0,text.Length>0?gap:0,0)}:null;
-        if(glyph is not null&&!trailingIcon)row.Children.Add(glyph);
-        if(text.Length>0)row.Children.Add(new NativeLocalizedTextBlock{Text=text,VerticalAlignment=W.VerticalAlignment.Center});
-        if(glyph is not null&&trailingIcon)row.Children.Add(glyph);
+        if(glyph is not null)
+        {
+            WC.DockPanel.SetDock(glyph,trailingIcon?WC.Dock.Right:WC.Dock.Left);
+            row.Children.Add(glyph);
+        }
+        if(text.Length>0)
+        {
+            var label=new NativeLocalizedTextBlock{Text=text,VerticalAlignment=W.VerticalAlignment.Center,
+                TextWrapping=W.TextWrapping.NoWrap,TextTrimming=W.TextTrimming.CharacterEllipsis};
+            label.SetBinding(W.FrameworkElement.ToolTipProperty,TrimmedCaption.Tip());
+            if(text is "导入图片" or "导出" or "交换左右" or "重新翻译" or "编辑方案")
+                row.Children.Add(new LocalizedCaption(button,label){Child=label});
+            else if (UiLanguage.Current!=ApplicationLanguage.SimplifiedChinese &&
+                     text is ("全开画廊 / 回想" or "启动并全开画廊" or "原速" or "应用倍速"))
+                row.Children.Add(new WC.Viewbox { Child=label, Stretch=WM.Stretch.Uniform,
+                    StretchDirection=WC.StretchDirection.DownOnly, HorizontalAlignment=W.HorizontalAlignment.Left });
+            else row.Children.Add(label);
+        }
         button.Content=row;
         if(primary||coverOverlay)button.Foreground=WM.Brushes.White;
         else button.SetResourceReference(WC.Control.ForegroundProperty,"Fusion.Text");

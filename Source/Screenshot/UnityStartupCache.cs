@@ -8,6 +8,20 @@ internal static class UnityStartupCache
 
 internal static class EmbeddedStartupCache
 {
+    internal static Dictionary<string,string> InCatalogOrder(string exe,ApiSettings settings,Dictionary<string,string> pairs)
+    {
+        var origins=TranslationOriginIndex.ReadSaved(exe,settings);
+        if(origins is null||pairs.Count==0)return pairs;
+        var ordered=new Dictionary<string,string>(pairs.Count,StringComparer.Ordinal);
+        void Include(string source){if(pairs.TryGetValue(source,out var text))ordered.TryAdd(source,text);}
+        foreach(var row in origins.Entries)
+            if(System.Text.RegularExpressions.Regex.IsMatch(row.Kind+" "+row.File+" "+row.Location,
+                @"(?:^|[^a-z])(?:ui|menu|menus|choice|choices|button|buttons|title|system|commands|options|gui)(?:[^a-z]|$)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant))Include(row.Source);
+        foreach(var row in origins.Entries)Include(row.Source);
+        foreach(var pair in pairs)ordered.TryAdd(pair.Key,pair.Value);
+        return ordered;
+    }
     // Auto has no catalogue decision before the game starts. The Unity bridge
     // keeps these entries in a separate exact-only map: only an actual control's
     // complete original text can use one, never a fuzzy/substring match.

@@ -32,13 +32,13 @@ public sealed partial class MainForm
 
     private async Task SyncGameMapAsync()
     {
-        if(owner._workspaceResizing||owner._librarySplit?.Capture==true||!MapSyncVisible||_dataMapSyncing||_dataLoading||_dataWriting||_dataMap.Capture||_dataMapChoice.DroppedDown||owner._selectedGame is not { } game||SelectedDataSession() is not {Enabled:true,Ready:true} state||!state.Connection.Connected)return;
+        if(owner._workspaceResizing||!MapSyncVisible||_dataMapSyncing||_dataLoading||_dataWriting||_dataMap.Capture||_dataMapChoice.DroppedDown||owner._selectedGame is not { } game||SelectedDataSession() is not {Enabled:true,Ready:true} state||!state.Connection.Connected)return;
         int epoch=_dataEpoch,revision=_dataRevision,generation=state.Generation;
         _dataMapSyncing=true;
         try
         {
             var result=await state.Connection.RequestAsync(new(){["op"]="mapLive",["generation"]=generation,["mapId"]=_dataMapFollowCurrent?0:_dataSelectedMapId,["revision"]=_dataMapSyncRevision});
-            if(owner._workspaceResizing||owner._librarySplit?.Capture==true||!IsDataView(game.ExePath,epoch)||revision!=_dataRevision||generation!=state.Generation||_dataLoading||_dataWriting||!MapSyncVisible||_dataMap.Capture||_dataMapChoice.DroppedDown||result.GetProperty("pending").GetBoolean())return;
+            if(owner._workspaceResizing||!IsDataView(game.ExePath,epoch)||revision!=_dataRevision||generation!=state.Generation||_dataLoading||_dataWriting||!MapSyncVisible||_dataMap.Capture||_dataMapChoice.DroppedDown||result.GetProperty("pending").GetBoolean())return;
             int before=_dataMap.MapId;
             if(result.TryGetProperty("map",out var map))
             {

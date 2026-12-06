@@ -82,9 +82,3 @@ internal sealed class WpfScreenshotHistory : WC.ListBox, IDisposable
     }
     public void Dispose() { model.NativeRecordsChanged -= Refresh; model.SelectionChanged -= Selected; Items.Clear(); }
 }
-
-internal sealed partial class ScreenshotRebuildHistory
-{
-    internal event Action? NativeRecordsChanged;
-    internal (SessionHistoryItem Item, Bitmap Thumbnail)[] NativeCards => cards.Select(x => (x.Item, x.Thumbnail)).ToArray();
-}

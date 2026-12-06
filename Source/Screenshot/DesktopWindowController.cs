@@ -3,17 +3,14 @@ using WI = System.Windows.Input;
 
 namespace ScreenshotTranslationUiTester;
 
-// Window state and services are independent of Forms. A legacy window is
-// allocated only by the explicit legacy path; native windows own their HWND.
+// Native windows own their HWND and dispatch through this shared controller.
 public class DesktopForm : DesktopApplicationController
 {
     internal WpfFormWindow? NativeWindow { get; private set; }
     protected override W.Window? NativeView => NativeWindow;
-    protected override bool PreferNativeHost => UsesNativePresentation;
-    internal virtual bool UsesNativePresentation => WpfWorkspace.Enabled;
     internal bool MeasuringNativeLayout;
     private bool loaded, shown;
-    internal virtual W.FrameworkElement CreateNativeContent(WpfSettingsFields fields) => HasLegacyWindow ? fields.NativeLayout(LegacyWindow) : new System.Windows.Controls.Grid { IsHitTestVisible=false };
+    internal virtual W.FrameworkElement CreateNativeContent(WpfSettingsFields fields) => new System.Windows.Controls.Grid { IsHitTestVisible=false };
     internal W.FrameworkElement? NativeInputSurface { get; set; }
     internal bool NativeShowWithoutActivation => ShowWithoutActivation;
     public new bool Capture { get=>NativeInputSurface?.IsMouseCaptured??base.Capture;set { if(NativeInputSurface is { } surface){if(value)surface.CaptureMouse();else surface.ReleaseMouseCapture();}else base.Capture=value; } }
@@ -36,14 +33,13 @@ public class DesktopForm : DesktopApplicationController
         window.ContentRendered += (_, _) => { if (!shown) { shown = true; OnShown(EventArgs.Empty); } };
         return window;
     }
-    public override IntPtr Handle => !UsesNativeHost ? base.Handle : new System.Windows.Interop.WindowInteropHelper(Prepare(null)).EnsureHandle();
-    public new void Show() { if (!UsesNativeHost) base.Show(); else { var window = Prepare(null); PrepareNativeShow(); window.Show(); } }
-    public void Show(IWin32Window? owner) { if (!UsesNativeHost) LegacyWindow.Show(owner); else { var window = Prepare(owner); PrepareNativeShow(); window.Show(); } }
+    public override IntPtr Handle => new System.Windows.Interop.WindowInteropHelper(Prepare(null)).EnsureHandle();
+    public new void Show() { var window = Prepare(null); PrepareNativeShow(); window.Show(); }
+    public void Show(IWin32Window? owner) { var window = Prepare(owner); PrepareNativeShow(); window.Show(); }
     protected override void OnShown(EventArgs e) { shown = true; base.OnShown(e); }
     public DialogResult ShowDialog() => ShowDialog(null);
     public DialogResult ShowDialog(IWin32Window? owner)
     {
-        if (!UsesNativeHost) return owner is null ? LegacyWindow.ShowDialog() : LegacyWindow.ShowDialog(owner);
         base.DialogResult = DialogResult.None; var window = Prepare(owner); shown = false; window.ModalView = true;
         try { PrepareNativeShow(); window.ShowDialog(); }
         finally { window.ModalView = false; }
@@ -51,7 +47,7 @@ public class DesktopForm : DesktopApplicationController
     }
     public new void Close() { if (NativeWindow is { } window) window.Close(); else base.Close(); }
     public new bool Visible { get => base.Visible; set { if (value) Show(); else Hide(); } }
-    protected override void SetVisibleCore(bool value) { if (!UsesNativeHost) base.SetVisibleCore(value); else if(value)Show();else Hide(); }
+    protected override void SetVisibleCore(bool value) { if(value)Show();else Hide(); }
     public new DialogResult DialogResult { get => base.DialogResult; set { base.DialogResult=value; FlushNativeResult(); } }
     internal void FlushNativeResult()
     {
@@ -91,7 +87,6 @@ public class DesktopForm : DesktopApplicationController
     internal void NativeResizeFinished()=>OnResizeEnd(EventArgs.Empty);
     internal static void RunStandalone(DesktopForm controller)
     {
-        if(controller.HasLegacyWindow){Application.Run(controller.LegacyWindow);return;}
         var app=W.Application.Current??new W.Application();app.ShutdownMode=W.ShutdownMode.OnExplicitShutdown;
         var window=controller.Prepare(null);var frame=new System.Windows.Threading.DispatcherFrame();
         EventHandler close=(_,_)=>frame.Continue=false;window.Closed+=close;

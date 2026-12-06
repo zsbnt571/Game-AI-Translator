@@ -337,3 +337,45 @@ internal sealed class NativeGameArtworkDialog : NativeDialogWindow
         finally{if(!IsDisposed&&version==previewVersion){loading=false;save.IsEnabled=preview.HasImage&&canApply;}}
     }
 }
+
+public sealed partial class MainForm
+{
+    private readonly HashSet<string> _artworkAttempted=new(StringComparer.OrdinalIgnoreCase);
+    private async Task EditGameArtworkAsync(bool capture=false)
+    {
+        if(_selectedGame is not { } game)return;
+        try{await _rememberSelectedTask;var store=await RecentStore();if(IsDisposed||store.Find(game.ExePath)is not { } record)return;
+            {using var dialog=new NativeGameArtworkDialog(store,record,autoSearch:!capture,captureOnOpen:capture);dialog.ShowDialog(this);}
+            if(!IsDisposed){if(SameGame(game.ExePath,_selectedGame?.ExePath))ReplaceGameIcon(store.ReadImage(record,false));ScheduleLibraryRefresh();}}
+        catch(Exception ex){if(!IsDisposed)ShowFusionError(ex);}
+    }
+    private async Task FillDefaultArtworkAsync(IEnumerable<string> paths)
+    {
+        try
+        {
+            var store=await RecentStore();
+            foreach(var path in paths)
+            {
+                if(_desktopLifetime.IsCancellationRequested)return;
+                if(store.Find(path)is not { } game)continue;
+                bool cover=!game.CoverManual&&(game.CoverPreference??_libraryPreferences.CoverSource)==ArtworkSource.Online&&game.CoverOrigin!="online";
+                bool icon=!game.IconManual&&(game.IconPreference??_libraryPreferences.IconSource)==ArtworkSource.Online&&game.IconOrigin!="online";
+                if(!cover&&!icon||!_artworkAttempted.Add(game.Id+":"+game.Name))continue;
+                try
+                {
+                    var service=new GameArtworkService();var matches=await service.SearchAsync(game.Name,_desktopLifetime.Token);
+                    var exact=matches.Where(x=>GameArtworkService.MatchKey(x.Name)==GameArtworkService.MatchKey(game.Name)).ToArray();
+                    if(exact.Length!=1)continue;
+                    foreach(bool isCover in new[]{true,false})
+                    {
+                        if(isCover?!cover:!icon)continue;var current=store.Find(path);if(current is null)continue;
+                        try{using var image=await service.GetImageAsync(exact[0],isCover,isCover&&_libraryPreferences.Portrait,_desktopLifetime.Token);store.SaveImage(current,image,isCover,null,_desktopLifetime.Token,()=>((isCover?current.CoverPreference:current.IconPreference)??(isCover?_libraryPreferences.CoverSource:_libraryPreferences.IconSource))==ArtworkSource.Online,origin:"online",sourceUrl:exact[0].SourcePage.AbsoluteUri);}
+                        catch(HttpRequestException){} // Missing assets retain the previous local image.
+                    }
+                }
+                catch(OperationCanceledException){return;}catch(Exception ex){AppLog.Write("artwork",SafeDiagnosticOutput.ExceptionSummary(ex));}
+            }
+        }
+        catch(OperationCanceledException){}catch(Exception ex){if(!IsDisposed)AppLog.Write("artwork",SafeDiagnosticOutput.ExceptionSummary(ex));}
+    }
+}

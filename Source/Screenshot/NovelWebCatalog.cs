@@ -57,8 +57,11 @@ internal static class NovelWebCatalog
                 string hash=CatalogOrigins.Hash(image);var pending=new List<(string Text,string Location,string Kind)>();
                 void Stage(string? text,string at,string kind)
                 {Check();if(text is not null&&text.Length<=6000&&RpgTextCatalog.IsText(text)){if(pending.Count>=100000)throw new InvalidDataException("单个脚本文本数量达到上限。");pending.Add((text,at,kind));}}
+                var choiceRefs=tyrano||choice?NovelChoiceReference.Read(content,tyrano,Check,name):null;
                 void Commit()
-                {foreach(var field in pending){Add(field.Text);if(locale.Length==0)unlocalized.Add(field.Text);origins.Add(new(field.Text,name,field.Location,hash,field.Kind,"utf-8",game.Archive,locale));}}
+                {foreach(var field in pending){Add(field.Text);if(locale.Length==0)unlocalized.Add(field.Text);var reference=choiceRefs?.GetValueOrDefault(field.Location);
+                    origins.Add(new(field.Text,name,field.Location,hash,field.Kind,"utf-8",game.Archive,locale)
+                    {ChoicePrevious=reference?.Previous,ChoiceLocation=reference==null?null:reference.Group+"/choices/"+reference.Index});}}
                 if(vn)
                 {
                     var match=Regex.Match(content,@"^\s*(?:(?:var\s+)?[\w.$]+\s*=\s*)?([\[{][\s\S]*[\]}])\s*;?\s*$",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));

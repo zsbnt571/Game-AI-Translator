@@ -43,7 +43,7 @@ internal sealed class GameDetailPresentation
     internal DesktopActionState TranslateLaunch { get; } = new("翻译并启动") { Text = "翻译并启动" };
     internal DesktopActionState MissingText { get; } = new("还没翻的") { Text = "还没翻的" };
     internal DesktopActionState PrepareText { get; } = new("离线预译") { Text = "离线预译" };
-    internal DesktopActionState Restore { get; } = new("恢复游戏文件（保留译文）") { Text = "恢复游戏文件（保留译文）" };
+    internal DesktopActionState Restore { get; } = new(GameCleanup.Label(GameCleanupAction.Component)) { Text = GameCleanup.Label(GameCleanupAction.Component) };
     internal DesktopActionState Install { get; } = new("安装翻译组件") { Text = "安装翻译组件" };
     internal DesktopActionState Retry { get; } = new("重试失败项") { Text = "重试失败项" };
     internal DesktopActionState ScanKeyEdit { get; } = new("编辑") { Text = "编辑" };
@@ -94,7 +94,7 @@ public sealed partial class MainForm
         bool supported=GameCapabilities.EmbeddedTranslation(game);
         GameDetail.ScreenTranslationPrimary=game is not null&&!supported;
         var translationPresentation=TranslationPresentation(game);
-        SetLabelText(GameDetail.Badge,translationPresentation.Badge);
+        SetLabelText(GameDetail.Badge,stopped&&state?.Plugin=="旧版翻译组件"?"旧版翻译组件":translationPresentation.Badge);
         if(GameDetail.FontCapability is not null)SetLabelText(GameDetail.FontCapability,translationPresentation.Font);
         GameDetail.FontEdit.Enabled=game is not null&&GameFontSettings.Supports(game)&&!busy;
         GameDetail.FontPreference.Text=game is null?"":GameFontSettings.Supports(game)?GameFontSettings.Describe(game.ExePath):"此游戏暂不支持自定义内嵌字体。";
@@ -167,7 +167,7 @@ public sealed partial class MainForm
             var data=SelectedTranslationSession();bool connected=running&&data?.Connection.Connected==true;
             GameDetail.ToggleTranslation!.Visible=running||restarting;
             bool restorePending=data?.Translation?.RestorePending==true;
-            bool reconnect=renpy&&running&&!connected&&RenpyReconnect.Peer(game!.ExePath) is not null;
+            bool reconnect=game!=null&&running&&!connected&&availableReconnect.Contains(game.ExePath);
             var activation=GameTranslationActivation.Resolve(connected,reconnect,ready,busy,restarting,data?.Translation,session?.TranslationRuntimePending==true);
             GameDetail.ToggleTranslation.Enabled=activation.Enabled;
             GameDetail.ToggleTranslation.Text=activation.Text;
@@ -189,7 +189,8 @@ public sealed partial class MainForm
             GameDetail.Retry.Enabled=!busy&&data?.Translation?.RestorePending!=true;
             var runtime=data?.Translation;
             GameDetail.Retry.Text=runtime?.Reconnecting==true?"停止重连":runtime?.ReconnectStopped==true?"继续重连":"重试失败项";
-            if(runtime?.Reconnecting==true||runtime?.ReconnectStopped==true)GameDetail.TranslationStatus.Text+="\n"+runtime.ReconnectStatus;
+            if((runtime?.Reconnecting==true||runtime?.ReconnectStopped==true) && !GameDetail.TranslationStatus.Text.Contains(runtime.ReconnectStatus,StringComparison.Ordinal))
+                GameDetail.TranslationStatus.Text+="\n"+runtime.ReconnectStatus;
             GameDetail.Restore!.Enabled=stopped&&!busy&&(embedded?state?.HasRecord==true:!renpy||RenpyGameAdapter.HasRecord(game!.ExePath));
         }
         if(game is not null&&OfflineTranslationCapabilities.TracksMainResource(game.Engine)&&offlineCapability is not null)

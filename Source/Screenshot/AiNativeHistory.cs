@@ -122,9 +122,7 @@ internal sealed class AiExecutionStore(string root)
         }
         if (bytes.Length > MaxBytes) throw new AiToolsException("context_limit");
         string destination = PathFor(taskId); AppDataPaths.RejectReparsePoints(destination); Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { output.Write(bytes); output.Flush(true); }
-        File.Move(temporary, destination, true);
+        TranslationStorage.WriteBytes(destination,bytes);
     }
     internal static string Limit(string? value, int length) => value is null ? "" : value.Length <= length ? value : value[..length];
     internal static string ActivityText(string? value, int length)
@@ -202,15 +200,11 @@ internal sealed class AiAttachmentStore(string root)
         if (extension.Length > 16 || extension.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '.')) extension = ".bin";
         string id = Guid.NewGuid().ToString("N"), relative = Path.Combine(taskId, "attachments", id + extension), destination = Path.Combine(root, relative);
         AppDataPaths.RejectReparsePoints(destination); Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        try
-        {
-            await using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
-            { await input.CopyToAsync(output, token); await output.FlushAsync(token); }
-            using var copied = File.OpenRead(destination); string hash = Convert.ToHexString(await SHA256.HashDataAsync(copied, token));
-            if (copied.Length != input.Length) throw new AiToolsException("attachment_changed");
-            return new() { Id = id, Name = name, Kind = image ? "image" : "file", MimeType = mime, Size = copied.Length, Sha256 = hash, RelativePath = relative, StoredPath = destination };
-        }
-        catch { try { File.Delete(destination); } catch { } throw; }
+        byte[] bytes=new byte[checked((int)input.Length)];
+        await input.ReadExactlyAsync(bytes,token);
+        if(input.Length!=bytes.Length)throw new AiToolsException("attachment_changed");
+        var receipt=await Task.Run(()=>TranslationStorage.WriteBytes(destination,bytes,overwrite:false,cancellation:token),token);
+        return new() { Id=id,Name=name,Kind=image?"image":"file",MimeType=mime,Size=receipt.Bytes,Sha256=receipt.Sha256.ToUpperInvariant(),RelativePath=relative,StoredPath=destination };
     }
     internal async Task ValidateAsync(string taskId, AiAttachmentRecord item, CancellationToken token)
     {

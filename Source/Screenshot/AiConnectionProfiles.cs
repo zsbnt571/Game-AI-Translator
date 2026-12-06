@@ -162,7 +162,6 @@ internal sealed class AiConnectionProfiles
     }
     private void Persist(Document next)
     {
-        string? temporary = null;
         try
         {
             AppDataPaths.RejectReparsePoints(path);
@@ -174,9 +173,8 @@ internal sealed class AiConnectionProfiles
                 entry.Options.XaiManagementApiKey=UnavailableCredentials.ForSave(path, ManagementField(entry.Id), entry.Options.XaiManagementApiKey);
             var bytes=JsonSerializer.SerializeToUtf8Bytes(saved,new JsonSerializerOptions{WriteIndented=true});
             if(bytes.Length>1024*1024)throw new InvalidDataException();
-            temporary=Path.Combine(directory, ".connections-"+Guid.NewGuid().ToString("N")+".tmp");
-            using(var file=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){file.Write(bytes);file.Flush(true);}
-            AppDataPaths.RejectReparsePoints(path); File.Move(temporary,path,true); temporary=null;
+            AppDataPaths.RejectReparsePoints(path);
+            TranslationStorage.WriteBytes(path,bytes);
             foreach (var entry in next.Profiles)
             {
                 UnavailableCredentials.Saved(path, KeyField(entry.Id), entry.ApiKey);
@@ -186,7 +184,7 @@ internal sealed class AiConnectionProfiles
         }
         catch(Exception ex) when(ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or CryptographicException)
         { throw new AiToolsException("ai_connection_storage"); }
-        finally { if(temporary is not null)try{File.Delete(temporary);}catch{} }
+
     }
     private static string KeyField(string id) => "/Profiles/" + id + "/ApiKey";
     private static string ManagementField(string id) => "/Profiles/" + id + "/Options/XaiManagementApiKey";

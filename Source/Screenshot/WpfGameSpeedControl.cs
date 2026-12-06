@@ -212,15 +212,16 @@ internal sealed class WpfGameSpeedControl : C.StackPanel
         feedback.Visibility=feedback.Text.Length>0&&(!compact||expanded||busy||backendBusy||statusFeedback.Length>0)?W.Visibility.Visible:W.Visibility.Collapsed;
         syncing=true;try{slider.Value=preview;slider.IsEnabled=input.IsEnabled=apply.IsEnabled=available&&!busy;reset.IsEnabled=available&&!busy&&minimum<=1&&maximum>=1;UpdateStepButtons();caption.Text="游戏速度";if(!textEditing)input.Text=supported?preview.ToString("0.##",InputCulture):"—";W.Automation.AutomationProperties.SetName(slider,UiLanguage.Format($"游戏速度 {(supported?Format(preview):"—")}"));WpfUiLanguage.Property(slider,W.Automation.AutomationProperties.NameProperty);foreach(var (rate,button) in presets){button.IsEnabled=available&&!busy;WpfThemeResources.SetButton(button,Format(rate),null,Math.Abs(preview-rate)<.001);}}finally{syncing=false;}
     }
-    private async Task CommitPreview(double rate)
+    private Task CommitPreview(double rate)=>DesktopActionErrors.Run(()=>CommitPreviewCore(rate));
+    private async Task CommitPreviewCore(double rate)
     {
         if(busy)return;
         if(!available||Commit is null){Restore();return;}
         textEditing=false;ClearInputError();
         preview=Normalize(integerOnly?Math.Round(rate,MidpointRounding.AwayFromZero):rate);if(rateConfirmed&&statusFeedback.Length==0&&Math.Abs(preview-confirmed)<.001){Render();return;}
-        int ticket=generation;busy=true;Render();
-        try{await Commit(preview);}
-        catch(Exception ex){if(ticket==generation){reason.Text=ex.Message;reason.Visibility=W.Visibility.Visible;}}
+        int ticket=generation;busy=true;
+        try{Render();await Commit(preview);}
+        catch(Exception ex) when(DesktopActionErrors.Recoverable(ex)){DesktopActionErrors.Report(ex);if(ticket==generation){reason.Text=SafeDiagnosticOutput.ExceptionSummary(ex);reason.Visibility=W.Visibility.Visible;}}
         finally{if(ticket==generation){busy=false;Restore();}}
     }
 }

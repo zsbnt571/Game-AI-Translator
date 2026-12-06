@@ -38,6 +38,7 @@ if not F then
  function F.translation(s)
   F.capture(s);if F.ready and F.enabled then local t=F.cache[s];if t then if not F.displayed[s] then F.displayed[s]=true;F.displayCount=F.displayCount+1 end;return t end end;return s
  end
+ F.finishedPages={}
  local raw_sub=string.sub
  local function now() return socket.gettime() end
  local function chars(s) local c={};for ch in s:gmatch('[%z\1-\127\194-\244][\128-\191]*') do c[#c+1]=ch end;return c end
@@ -46,7 +47,7 @@ if not F then
  -- of translating each prefix. Ambiguous or old observations are not guessed.
  string.sub=function(s,a,b)
   local result=raw_sub(s,a,b)
-  if F.ready and F.enabled and type(s)=='string' and a==1 and b and b>0 and #s>=8 and #s<=6000 and #result>0 and #result<#s and s:find('%a') and s:find('%s') then
+  if F.ready and F.enabled and type(s)=='string' and a==1 and b and b>0 and #s>=8 and #s<=6000 and #result>0 and #result<#s and (s:find('%a') or s:find('[\128-\255]')) then
    local t=now();if t>F.sliceExpiry then F.slices={};F.sliceCount=0;F.sliceExpiry=t+0.25 end
    if F.sliceCount<128 then local old=F.slices[result];if old==nil then F.sliceCount=F.sliceCount+1;F.slices[result]=s elseif old~=s then F.slices[result]=false end end
   end
@@ -55,7 +56,7 @@ if not F then
  local function observe(r,s)
   if r.source~=s then
    local growing=r.source and #r.source>0 and #s>#r.source and raw_sub(s,1,#r.source)==r.source
-   if not growing then r.hold=nil;r.full=nil end
+   if not growing then r.hold=nil;r.full=nil;r.finished=nil;r.counted=nil end
    r.source=s;r.growing=growing;r.due=now()+0.2;r.dirty=true
   end
   local full=now()<=F.sliceExpiry and F.slices[s]
@@ -66,23 +67,27 @@ if not F then
   local s=r.source
   if not F.enabled then r.dirty=false;r.hold=nil;return s end
   if r.full then
-   local full=F.translation(r.full);r.dirty=false
-   if full~=r.full then
-    local sourceChars=chars(r.full);local shown=chars(s);local target=chars(full)
-    local n=math.min(#target,math.floor(#target*#shown/math.max(1,#sourceChars)))
-    local value=table.concat(target,'',1,n);r.hold=value;return value
+   F.capture(r.full);r.dirty=false
+   if s~=r.full then return s end
+   local at=now();local first=r.finished==nil
+   if first then r.finished=at end
+   local target=F.translation(r.full)
+   if first and #F.finishedPages<512 then F.finishedPages[#F.finishedPages+1]={result='observedFinish',text=r.full,ready=target~=s} end
+   if target~=s and not r.counted then
+    r.counted=true
+    if #F.finishedPages<512 then F.finishedPages[#F.finishedPages+1]={result=first and 'readyAtFinish' or 'late',ms=math.floor((at-r.finished)*1000),text=r.full} end
    end
-   return r.hold or s
+   return target
   end
   if s:match('^%s*[A-Za-z]%s*$') then return s end
   -- A complete cached menu/message must not acquire a new debounce delay.
   -- Growing unknown prefixes keep the last Chinese result until stable; the
   -- observed-full-source path above always takes precedence over prefix caches.
   if not r.growing and F.cache[s] then local t=F.translation(s);r.dirty=false;r.hold=t;return t end
-  if not initial and now()<(r.due or 0) then return r.hold or s end
+  if not initial and now()<(r.due or 0) then return s end
   r.dirty=false
   local t=F.translation(s);if t~=s then r.hold=t;return t end
-  return r.hold or s
+  return s
  end
  local function fit(n,s,r)
   if not F.enabled or s==r.source or not gui.get_size then return s end
@@ -100,10 +105,10 @@ if not F then
     measure=function(text) return gui.get_text_metrics(font,text,1000000,false,leading,tracking) end
    else F.layoutApi='unavailable';return s end
    F.layoutApi=api
-   local full=r.full and F.cache[r.full];local body=full or s
-   local function reveal(value) if not full then return value end;local c=chars(value);return table.concat(c,'',1,math.min(#c,math.floor(#c*#chars(r.source)/math.max(1,#chars(r.full))))) end
+   local body=s
+
    local stamp=body..'|'..tostring(font)..'|'..box.x..'|'..box.y..'|'..leading..'|'..tracking..'|'..api..'|'..(F.fontRevision or 0)
-   if r.layoutKey==stamp then return reveal(r.layout) end
+   if r.layoutKey==stamp then return r.layout end
    local out,line={},'';local count=0
    for _,ch in ipairs(chars(body)) do
     count=count+1;if count>6000 then return s end
@@ -114,7 +119,7 @@ if not F then
      line=line..ch
     end
    end
-   out[#out+1]=line;r.layoutKey=stamp;r.layout=table.concat(out,'\n');return reveal(r.layout)
+   out[#out+1]=line;r.layoutKey=stamp;r.layout=table.concat(out,'\n');return r.layout
   end)
   if not ok then F.layoutFailures=(F.layoutFailures or 0)+1;F.layoutError=tostring(value):sub(1,160) end
   return ok and value or s
@@ -274,6 +279,7 @@ if not F then
   elseif q.op=='translationPoll' then
    local texts={};for i=1,math.min(128,#F.pending) do texts[#texts+1]=table.remove(F.pending,1) end
    result={epoch=F.epoch,texts=array(texts),ahead=array({}),displaySources=F.displayCount,nativePreprocessorHits=F.displayCount}
+   result.revealReport={pages=array(F.finishedPages)};F.finishedPages={}
    result=F.rolePoll(q,result)
   elseif q.op=='translationState' then result={epoch=F.epoch,enabled=F.enabled,entries=F.count,displaySources=F.displayCount,ownerCount=F.ownerCount or 0,refreshError=F.refreshError,layoutApi=F.layoutApi,layoutFailures=F.layoutFailures or 0,layoutError=F.layoutError,revision=F.revision,pending=#F.pending}
   else ok=false end

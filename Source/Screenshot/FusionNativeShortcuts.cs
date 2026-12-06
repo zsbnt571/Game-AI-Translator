@@ -12,7 +12,6 @@ public sealed partial class MainForm
     private string? _nativeGameKeyHint;
     private WI.MouseButton? _nativeRecordedMouseButton;
     internal event Action? NativeShortcutsChanged;
-    internal string NativeEmbeddedShortcut => _nativeEmbeddedShortcut;
     internal string NativeGameShortcutText => _nativeGameKeyCapturing ? _nativeGameKeyHint ?? "按下快捷键，Esc 取消" : _nativeEmbeddedShortcut;
     internal InputBinding NativeBinding(InputActionId action) => BindingForAction(action);
     internal string NativeBindingText(InputActionId action) => _activeBindingAction == action && _bindingCaptureState != BindingCaptureState.Idle ? "按下快捷键，Esc 取消" : BindingForAction(action).DisplayName;
@@ -26,8 +25,8 @@ public sealed partial class MainForm
     {
         CancelBindingCapture("NativeShortcutEdit");
         if(!binding.IsEmpty && action is InputActionId.StartCapture or InputActionId.CancelCapture or InputActionId.ToggleResults
-            && (MediaController.Preferences.Screenshot==binding||MediaController.Preferences.Recording==binding))
-        { DesktopStatus="与游戏截图／录像快捷键重复，请换一个组合。";NativeShortcutsChanged?.Invoke();return; }
+            && MediaController.Preferences.Contains(binding))
+        { DesktopStatus="与游戏截图、录像或报告快捷键重复。";NativeShortcutsChanged?.Invoke();return; }
         switch (action)
         {
             case InputActionId.StartCapture: _translationOptions.StartCaptureBinding = binding; break;

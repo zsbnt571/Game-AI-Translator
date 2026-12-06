@@ -154,7 +154,7 @@ internal static class UnrealGameAdapter
     internal static bool Candidate(UnrealEngine engine)=>engine.Major==5&&engine.Minor is >=0 and <=7
         ||UnrealStructuralPreflight.Check(engine).Eligible;
     internal static string Storage(string exe)=>Path.Combine(AppDataPaths.Root,"unreal-adapters",Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(Detect(exe)?.Runtime??exe).ToUpperInvariant()))));
-    private sealed record Ledger(string Exe,string Runtime,Dictionary<string,string> Files);
+    private sealed record Ledger(string Exe,string Runtime,Dictionary<string,string> Files,bool BorrowedLoader=false);
     private static string Record(string exe)=>Path.Combine(Storage(exe),"install.json");
     internal static bool HasRecord(string exe)=>File.Exists(Record(exe));
     private static string Hash(string path){using var f=File.OpenRead(path);return Convert.ToHexString(SHA256.HashData(f));}
@@ -212,6 +212,65 @@ internal static class UnrealGameAdapter
         }
         UnrealBuildProfiles.Add(engine,result);return result;
     }
+    private static bool PrivateScript(string relative)=>relative.StartsWith(@"ue4ss\Mods\FusionTranslation\Scripts\",StringComparison.OrdinalIgnoreCase);
+    private static bool KnownScript(string file,string hash)=>ArchivedTranslationComponents.Release(Path.GetFileName(file),hash)!=null || ArchivedTranslationComponents.UnrealScripts.TryGetValue(Path.GetFileName(file),out var hashes)&&hashes.Contains(hash) ||
+        Path.GetFileName(file)=="main.lua" && new FileInfo(file).Length<=2*1024*1024 && PrivateComponentEvidence.Matches("main.lua",File.ReadAllBytes(file));
+    internal static bool KnownPrivateModule(string path,string hash,byte[] latest)
+    {
+        if(KnownScript(path,hash))return true;
+        if(Path.GetFileName(path)=="main.lua" || new FileInfo(path).Length>2*1024*1024)return false;
+        string header=Encoding.UTF8.GetString(latest).Split('\n',2)[0].TrimEnd('\r');
+        using var reader=File.OpenText(path);
+        return header.Length>=16 && header.StartsWith("--") && reader.ReadLine()==header;
+    }
+    internal static bool HasTransferred(string exe)
+    {
+        try
+        {
+            if(HasRecord(exe)||Detect(exe) is not {} engine)return false;
+            string main=SafePath(Path.GetDirectoryName(engine.Runtime)!,@"ue4ss\Mods\FusionTranslation\Scripts\main.lua");
+            return File.Exists(main)&&new FileInfo(main).Length<2*1024*1024&&KnownScript(main,Hash(main));
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException){return false;}
+    }
+    private static void UpdateBorrowedModule(string exe,UnrealEngine engine,Dictionary<string,byte[]> payload)
+    {
+        string root=Path.GetDirectoryName(engine.Runtime)!;
+        if(UnrealComponentCompatibility.FindConflict(root,ownedPayloadInstalled:true) is {} conflict)
+            throw new IOException("检测到其他虚幻组件，已保留现有安装："+conflict);
+        var hashes=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        var verified=new Dictionary<string,string?>(StringComparer.OrdinalIgnoreCase);
+        foreach(var (relative,bytes) in payload)
+        {
+            string path=SafePath(root,relative),expected=Convert.ToHexString(SHA256.HashData(bytes));
+            string? actual=File.Exists(path)?Hash(path):null;
+            if(actual!=expected&&(!PrivateScript(relative)||actual!=null&&!KnownPrivateModule(path,actual,bytes)))
+                throw new IOException("现有组件内容无法核对，已保留："+relative);
+            hashes.Add(relative,expected);verified.Add(relative,actual);
+        }
+        string archive=Path.Combine(Storage(exe),"transferred-"+Guid.NewGuid().ToString("N"));
+        foreach(var (relative,oldHash) in verified.Where(p=>PrivateScript(p.Key)&&p.Value!=null))
+        {
+            string copy=SafePath(archive,relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            File.Copy(SafePath(root,relative),copy);
+            if(Hash(copy)!=oldHash)throw new IOException("组件备份失败，未安装。");
+        }
+        foreach(var (relative,bytes) in payload.Where(p=>PrivateScript(p.Key)&&verified[p.Key]!=hashes[p.Key]))
+        {
+            string path=SafePath(root,relative),temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            try
+            {
+                File.WriteAllBytes(temporary,bytes);
+                if((File.Exists(path)?Hash(path):null)!=verified[relative])throw new IOException("组件在更新时已被改变。");
+                File.Move(temporary,path,verified[relative]!=null);
+                if(Hash(path)!=hashes[relative])throw new IOException(UiLanguage.Text("文件核对失败"));
+            }
+            finally{if(File.Exists(temporary))File.Delete(temporary);}
+        }
+        PortableDataStorage.WriteJson(Record(exe),new Ledger(engine.Runtime,engine.Runtime,hashes,true));
+    }
     internal static void Install(string exe,bool prepareCatalog=true)
     {
         var engine=Detect(exe)??throw new IOException("无法确认虚幻的实际游戏入口或引擎版本。");
@@ -228,12 +287,18 @@ internal static class UnrealGameAdapter
                 if(prepareCatalog)PrepareCatalog(exe,engine);return;
             }
         }
+        if(HasTransferred(exe)||HasRecord(exe)&&ReadLedger(exe).BorrowedLoader)
+        {
+            UpdateBorrowedModule(exe,engine,payload);
+            if(prepareCatalog)PrepareCatalog(exe,engine);
+            return;
+        }
         if(HasRecord(exe))Restore(exe);
         if(UnrealComponentCompatibility.FindConflict(root,ownedPayloadInstalled:false) is {} conflict)
-            throw new IOException("游戏已有 "+conflict+" 组件；已保留，当前不能叠加安装虚幻翻译。");
+            throw new IOException(LibraryComponentInventory.IndividualUpdateHint(exe)??LibraryComponentInventory.Refusal("游戏已有 "+conflict+" 组件；已保留，当前不能叠加安装虚幻翻译。"));
         if(prepareCatalog)PrepareCatalog(exe,engine);
         var record=new Ledger(engine.Runtime,engine.Runtime,payload.ToDictionary(p=>p.Key,p=>Convert.ToHexString(SHA256.HashData(p.Value)),StringComparer.OrdinalIgnoreCase));
-        foreach(var p in payload)if(File.Exists(SafePath(root,p.Key)))throw new IOException("游戏已有同名组件，未覆盖。");
+        foreach(var p in payload)if(File.Exists(SafePath(root,p.Key)))throw new IOException(LibraryComponentInventory.Refusal("游戏已有同名组件，未覆盖。"));
         PortableDataStorage.WriteJson(Record(exe),record);
         try
         {
@@ -248,10 +313,11 @@ internal static class UnrealGameAdapter
     internal static void Restore(string exe)
     {
         if(!HasRecord(exe))return;Stopped(exe);var record=ReadLedger(exe);string root=Path.GetDirectoryName(record.Runtime)!;
-        foreach(var p in record.Files)if(File.Exists(SafePath(root,p.Key))&&Hash(SafePath(root,p.Key))!=p.Value)throw new IOException("虚幻组件已被其他程序改变，未覆盖或删除。");
+        var ownedFiles=record.Files.Where(p=>!record.BorrowedLoader||PrivateScript(p.Key)).ToArray();
+        foreach(var p in ownedFiles)if(File.Exists(SafePath(root,p.Key))&&Hash(SafePath(root,p.Key))!=p.Value)throw new IOException("虚幻组件已被其他程序改变，未覆盖或删除。");
         UnrealLegacyFontPack.Recover(Detect(exe)!);
         string archive=Path.Combine(Storage(exe),"restored-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(archive);
-        foreach(var p in record.Files)
+        foreach(var p in ownedFiles)
         {
             string path=SafePath(root,p.Key);if(!File.Exists(path))continue;
             string target=SafePath(archive,p.Key);Directory.CreateDirectory(Path.GetDirectoryName(target)!);File.Move(path,target);
@@ -259,7 +325,7 @@ internal static class UnrealGameAdapter
         // Logs/cache generated by our private loader are retained in the same
         // recovery record. Foreign files are never removed or overwritten.
         string owned=SafePath(root,"ue4ss");
-        if(Directory.Exists(owned))
+        if(!record.BorrowedLoader&&Directory.Exists(owned))
         {
             foreach(string log in new[]{"UE4SS.log","UE4SS.log.old","UE4SS.cache"})
             {string path=SafePath(owned,log);if(File.Exists(path))File.Move(path,Path.Combine(archive,log));}

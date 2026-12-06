@@ -110,7 +110,8 @@ internal static class TranslationRecoveryCoordinator
                 foreach(var pair in outcome.Translations)
                 {
                     if(completed.ContainsKey(pair.Key))continue;
-                    var content=CoreTranslationContentValidator.Validate(expected[pair.Key],pair.Value,$"recovery-{total}",targetLanguage);
+                    var clean=TranslationOutputText.WithoutIntroducedFormat(expected[pair.Key].Text,pair.Value);
+                    var content=CoreTranslationContentValidator.Validate(expected[pair.Key],clean,$"recovery-{total}",targetLanguage);
                     if(!content.Accepted)
                     {
                         contentRejected=true;
@@ -135,7 +136,8 @@ internal static class TranslationRecoveryCoordinator
                     }
                     contentFeedback.Remove(pair.Key);
                     completed[pair.Key]=content.Text;recoveredBuffer[pair.Key]=Entry(expected[pair.Key],content.Text,total,$"recovery-{total}",content.Reason);recovered++;
-                    if(outcome.Allocations.TryGetValue(pair.Key,out var allocation))completedAllocations[pair.Key]=allocation;
+                    if(outcome.Allocations.TryGetValue(pair.Key,out var allocation))completedAllocations[pair.Key]=allocation.Select(a=>
+                        a with {TranslatedText=TranslationOutputText.WithoutIntroducedFormat(expected[pair.Key].Text,a.TranslatedText)}).ToArray();
                 }
                 var still=unresolved.Where(x=>!completed.ContainsKey(x.Id)&&!exhaustedContent.Contains(x.Id)).ToList();
                 if(still.Count==0)

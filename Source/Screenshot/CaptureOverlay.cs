@@ -302,7 +302,7 @@ public sealed partial class CaptureOverlay : DesktopForm
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         base.OnFormClosing(e);
-        if (!_reusableLifecycle || !UsesNativePresentation || Disposing) return;
+        if (!_reusableLifecycle || Disposing) return;
         // Native close/Alt+F4 is another cancellation, not disposal of the
         // prewarmed capture host. Defer Hide until WPF leaves its Closing event.
         e.Cancel = true;
@@ -398,7 +398,6 @@ public sealed partial class CaptureOverlay : DesktopForm
     {
         _toolbar.Add("确认",()=>FinishSelection(PreviewMode.OcrAndTranslate),true);
         _toolbar.Add("识别文字",()=>FinishSelection(PreviewMode.OcrOnly));
-        _toolbar.Add("OCR 对比",()=>FinishSelection(PreviewMode.OcrCompare));
         _toolbar.Add("翻译",()=>FinishSelection(PreviewMode.OcrAndTranslate));
         _toolbar.Add("取消",CancelCapture);
         _toolbar.Add("重新选择",ResetSelection);

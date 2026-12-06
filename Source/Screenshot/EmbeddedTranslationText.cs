@@ -5,7 +5,7 @@ namespace ScreenshotTranslationUiTester;
 
 internal static class EmbeddedTranslationText
 {
-    private static readonly Regex Markup = new(@"\G(?:\[img(?:[ =][^\]\r\n]{0,256})?\][^\[\]\r\n]{1,1024}\[/img\]|<<[^<>\r\n]{1,256}>>|:[A-Za-z_][A-Za-z_0-9]*:|</?[A-Za-z][^>\r\n]{0,256}>|<#[0-9a-f]{6}(?:[0-9a-f]{2})?>|\[/?(?:b|i|u|s|color|font|font_size|size|scale|scalex|scaley|tag|offsetx|offsety|spacing|opacity|url|img|center|right|left|fill|table|cell|ol|ul|li|wave|shake|tornado|rainbow|pulse|fade|outline_size|outline_color|bgcolor|fgcolor|dropcap|p|br|lb|rb)(?:[ =][^\]\r\n]{0,256})?\]|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[-+#0 ]*\d*(?:\.\d+)?[sdifouxXeEgGc%]|\\[nrt\[\]])",RegexOptions.Compiled|RegexOptions.IgnoreCase);
+    private static readonly Regex Markup = new(@"\G(?:\[img(?:[ =][^\]\r\n]{0,256})?\][^\[\]\r\n]{1,1024}\[/img\]|<<[^<>\r\n]{1,256}>>|:[A-Za-z_][A-Za-z_0-9]*:|</?[A-Za-z][^>\r\n]{0,256}>|<#[0-9a-f]{6}(?:[0-9a-f]{2})?>|\[/?(?:b|i|u|s|color|font|font_size|size|scale|scalex|scaley|tag|offsetx|offsety|spacing|opacity|url|img|center|right|left|fill|table|cell|ol|ul|li|wave|shake|tornado|rainbow|pulse|fade|outline_size|outline_color|bgcolor|fgcolor|dropcap|p|br|lb|rb|r|l)(?:[ =][^\]\r\n]{0,256})?\]|%(?:\([A-Za-z_][A-Za-z0-9_]*\))?[-+#0 ]*\d*(?:\.\d+)?[sdifouxXeEgGc%]|\\[nrt\[\]])",RegexOptions.Compiled|RegexOptions.IgnoreCase);
 
     private static readonly Regex PercentFormat = new(@"\G%(?:\([A-Za-z_][A-Za-z0-9_]*\)|[1-9]\d*\$)?[-+#0 ]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[sdifouxXeEgGc%]",RegexOptions.Compiled|RegexOptions.IgnoreCase);
 

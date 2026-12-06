@@ -76,7 +76,7 @@ internal sealed partial class FusionConfiguration
         next.EmbeddedProfile=State.EmbeddedProfile is null?null:Map(State.EmbeddedProfile);
         next.SchemaVersion=2;Persist(next);
     }
-    internal string Name(string id)=>State.ProfileInfo.TryGetValue(id,out var info)?info.Name:id;
+    internal string Name(string id)=>FreeTranslationProfiles.IsBuiltIn(id)?FreeTranslationProfiles.Name(id):State.ProfileInfo.TryGetValue(id,out var info)?info.Name:id;
     internal string SelectedId(bool embedded)=>(embedded?State.EmbeddedProfile:State.ScreenshotProfile)??State.CommonProfile;
     internal static List<string> Missing(ApiSettings p)
     {
@@ -88,9 +88,9 @@ internal sealed partial class FusionConfiguration
     {
         return ApiConnectionPolicy.Missing(p);
     }
-    internal static string EditIdentity(ApiSettings p)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(TranslationIdentity(p)+"|"+p.AllowEmptyApiKey+"|"+p.FirstByteTimeoutSeconds+"|"+p.RequestTimeoutSeconds)));
+    internal static string EditIdentity(ApiSettings p)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(TranslationIdentity(p)+(p.StreamBatches?"|stream":"")+"|"+p.AllowEmptyApiKey+"|"+p.FirstByteTimeoutSeconds+"|"+p.RequestTimeoutSeconds)));
     internal static string ConnectionIdentity(ApiSettings p)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
-    {p.ApiUrl,p.ApiKey,p.Model,p.RefusalModel,p.RefusalProfileId,p.AdvancedApiParameters,p.AllowEmptyApiKey,p.ProviderDisplayName,p.TranslationProviderKind,p.FirstByteTimeoutSeconds,p.RequestTimeoutSeconds}))));
+    {p.ApiUrl,p.ApiKey,p.Model,p.RefusalModel,p.RefusalProfileId,p.AdvancedApiParameters,p.AllowEmptyApiKey,p.ProviderDisplayName,p.TranslationProviderKind,p.FirstByteTimeoutSeconds,p.RequestTimeoutSeconds})+(p.StreamBatches?"|stream":""))));
     internal string[] References(string id)
     {
         var refs=new List<string>();
@@ -125,6 +125,7 @@ internal sealed partial class FusionConfiguration
         var snapshot=new ApiSettings();content.ApplyTo(snapshot);
         bool enhancementChanged=State.TranslationContent?.CharacterGenderEnhancementEnabled!=content.CharacterGenderEnhancementEnabled;
         Change(next=>next.TranslationContent=TranslationContentSettings.From(snapshot));
+        GameNativeLocalization.DefaultFullTranslation=content.TranslateBundledByDefault;
         if(enhancementChanged)CharacterGenderEnhancementPolicy.InvalidateEnabledRequests();
     }
     internal void DeleteProfile(string id,string? replacementId=null)
@@ -151,6 +152,6 @@ internal sealed partial class FusionConfiguration
     internal void RequireReady(bool embedded)
     {
         var id=SelectedId(embedded);var p=Effective(new ApiSettings(),embedded);var missing=Missing(p);
-        if(missing.Count>0)throw new InvalidOperationException(Name(id)+" 尚未配置完成："+string.Join("、",missing)+"。请点击“编辑此方案”。");
+        if(missing.Count>0)throw new InvalidOperationException(Name(id)+" 尚未配置完成："+string.Join("、",missing)+UiLanguage.Text("。请点击“编辑”。"));
     }
 }

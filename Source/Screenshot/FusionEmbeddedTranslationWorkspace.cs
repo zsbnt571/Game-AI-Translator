@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 namespace ScreenshotTranslationUiTester;
 
 public sealed partial class MainForm
@@ -64,13 +64,22 @@ public sealed partial class MainForm
             session.Feedback="正在等待游戏翻译连接…";RenderGameSessionState();await RecordGameStartedAsync(game,process.Id);
             await EmbeddedLaunchWait.AcceptAsync(connection,process,_desktopLifetime.Token,progress=>
             {if(!IsDisposed&&!Disposing){session.Feedback=progress;RenderGameSessionState();}},observation:observation);
+            string startupLog=connection.GetType().Name+"-session";
+            var launchClock=System.Diagnostics.Stopwatch.StartNew();
+            AppLog.Write(startupLog,"game connection authenticated");
             ObserveConnectedComponent(ticket!,observation);
             session.Timing?.BridgeConnected();
+            var stage=System.Diagnostics.Stopwatch.StartNew();
             string fontWarning=await GameFontLive.ReconcileIndependentAsync(game,connection);
-            if(action is "speed" or "gallery"){session.Feedback=fontWarning;return;}
-            if(action=="modify"){await connection.RequestAsync(new(){["op"]="dataEnable"});data.Enabled=true;session.Feedback=fontWarning;return;}
+            AppLog.Write(startupLog,$"step=font stageMs={stage.ElapsedMilliseconds}");
+            if(action is "speed" or "gallery"){session.Feedback=EmbeddedStartupTail.Feedback(connection,fontWarning);return;}
+            if(action=="modify"){await connection.RequestAsync(new(){["op"]="dataEnable"});data.Enabled=true;session.Feedback=EmbeddedStartupTail.Feedback(connection,fontWarning);return;}
+            stage.Restart();
             data.Translation=CreateCurrentGameTranslationSession(game,data,playback);
-            await data.Translation.StartAsync();session.Timing?.TranslationReady();session.TranslationBlockedReason="";session.Feedback=fontWarning;
+            AppLog.Write(startupLog,$"step=create-session stageMs={stage.ElapsedMilliseconds}");
+            await data.Translation.StartAsync();
+            if(connection is IResumableTranslationMailbox mailbox)mailbox.Remember(game);
+            AppLog.Write(startupLog,$"translation started authenticatedMs={launchClock.ElapsedMilliseconds}");session.Timing?.TranslationReady();session.TranslationBlockedReason="";session.Feedback=EmbeddedStartupTail.Feedback(connection,fontWarning);
         }
         catch(Exception ex)
         {

@@ -1,4 +1,4 @@
-param([string]$DotNet = 'dotnet')
+param([string]$DotNet = 'dotnet', [string]$Python = 'python')
 $ErrorActionPreference = 'Stop'
 $sourceRoot = Split-Path -Parent $PSScriptRoot
 $outputRoot = Join-Path $sourceRoot 'Build'
@@ -9,9 +9,12 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:MSBUILDDISABLENODEREUSE = '1'
 Push-Location $sourceRoot
 try {
+    $components = Join-Path $outputRoot 'PortableComponents'
+    & $Python (Join-Path $PSScriptRoot 'prepare_release_components.py') (Join-Path $sourceRoot 'Source') $components
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare portable component inputs.' }
     $common = @(
         '-c', 'Release', '--nologo', '-m:1', '-p:UseSharedCompilation=false',
-        "-p:FusionBuildRoot=$desktopRoot", "-p:PathMap=$sourceRoot=/_/Fusion",
+        "-p:FusionComponentSource=$components", "-p:FusionBuildRoot=$desktopRoot", "-p:PathMap=$sourceRoot=/_/Fusion",
         '-p:RestoreSources=https://api.nuget.org/v3/index.json',
         '-p:DebugType=None', '-p:DebugSymbols=false'
     )
@@ -33,6 +36,7 @@ try {
     }
     & $DotNet publish (Join-Path $sourceRoot 'Source\Screenshot\ScreenshotTranslationUiTester.csproj') @common -r win-x64 --self-contained true '-p:RuntimeFrameworkVersion=8.0.33' '-p:UnitySchemaRuntimeVersion=8.0.33' @publishProperties -o (Join-Path $outputRoot 'Publish')
     if ($LASTEXITCODE -ne 0) { throw 'Main publish failed' }
+    & (Join-Path $PSScriptRoot 'Stage-ReleaseDocumentation.ps1') -Destination (Join-Path $outputRoot 'Publish')
 } finally { Pop-Location }
 Write-Output 'Build completed: Build\Publish contains the desktop output; Build\Helpers contains the three independently published helpers. This is a developer build, not a fully assembled public package.'
 

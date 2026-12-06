@@ -76,6 +76,7 @@ public sealed partial class MainForm
             _manualScreenOwnedData.Add(pending);
             pending.Translation=new(connection,game.ExePath,settings,
                 async(text,profile,token)=>(await _translationService.TranslatePlainAsync(text,profile,token)).Text,options);
+            pending.Translation.TraceOrigin("manual-screen");
             await pending.Translation.StartAsync();
             _desktopLifetime.Token.ThrowIfCancellationRequested();
             var overlay=new GameScreenTranslationOverlay(connection,pending);
@@ -117,24 +118,5 @@ public sealed partial class MainForm
             active.Data.Dispose();_manualScreenOwnedData.Remove(active.Data);_manualScreenOperations.Remove(game.ExePath);
             if(!IsDisposed&&!Disposing)RenderGameSessionState();
         }
-    }
-
-    private void RenderScreenTranslationState(GameInfo? game,bool running,bool stopped,bool busy,bool ready)
-    {
-        if(_sessionScreenTranslation is null)return;
-        var active=game is null?null:_manualScreenSessions.GetValueOrDefault(game.ExePath);
-        bool changing=game is not null&&_manualScreenOperations.Contains(game.ExePath);
-        _sessionScreenTranslation.Visible=game is not null;
-        _sessionScreenTranslation.Enabled=game is not null&&!changing&&(active is not null||!busy&&ready&&(running||stopped));
-        _sessionScreenTranslation.Text=active is not null?"关闭屏幕翻译":running?"开启屏幕翻译":"屏幕翻译并启动";
-        string message=game is null?"":_manualScreenFeedback.GetValueOrDefault(game.ExePath,"手动开启后，在游戏画面上显示译文。");
-        if(active is not null)
-        {
-            var translation=active.Data.Translation!;
-            message=translation.Enabled?"屏幕翻译已开启 · "+active.ProfileName+" · "+((ScreenTranslationConnection)active.Data.Connection).Status:translation.Status;
-            if(translation.Enabled&&translation.FailedCount>0)message+=$" · {translation.FailedCount} 条翻译失败，可关闭后重新开启重试";
-            if(translation.CacheWarning.Length>0)message+=" · "+translation.CacheWarning;
-        }
-        SetLabelText(_sessionScreenTranslationState,message);
     }
 }

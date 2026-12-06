@@ -22,16 +22,20 @@ internal sealed class WpfDiagnosticPane : WpfDetailTool
     private (byte[] Text,byte[] Json) snapshot;
     private readonly string textName,jsonName,archiveName;
     private readonly Func<Task<(byte[] Text,byte[] Json)>> capture;
-    internal WpfDiagnosticPane(IWin32Window owner,Action dismiss,string title,(byte[] Text,byte[] Json) initial,Func<Task<(byte[] Text,byte[] Json)>> capture,string textName,string jsonName,string archiveName,Func<bool>? canRetry=null,Action? retryAction=null,Func<byte[],byte[]>? localizeText=null,Action<IWin32Window>? sourceDetails=null):base(owner,dismiss)
+    internal WpfDiagnosticPane(IWin32Window owner,Action dismiss,string title,(byte[] Text,byte[] Json) initial,Func<Task<(byte[] Text,byte[] Json)>> capture,string textName,string jsonName,string archiveName,Func<bool>? canRetry=null,Action? retryAction=null,Func<byte[],byte[]>? localizeText=null,Action<IWin32Window>? sourceDetails=null,Action? restorePrefixes=null,Func<int>? removedCount=null,Func<string>? inspection=null):base(owner,dismiss)
     {
-        this.capture=capture;this.textName=textName;this.jsonName=jsonName;this.archiveName=archiveName;snapshot=initial;body.Text=Encoding.UTF8.GetString(initial.Text);
+        this.capture=capture;this.textName=textName;this.jsonName=jsonName;this.archiveName=archiveName;snapshot=initial;body.Text=inspection?.Invoke()??Encoding.UTF8.GetString(initial.Text);
         body.VerticalContentAlignment=System.Windows.VerticalAlignment.Top;
         System.Windows.Automation.AutomationProperties.SetAutomationId(body,"DiagnosticReportBody");
         var refresh=NativeDialogControls.Button("刷新状态",()=>{});var export=NativeDialogControls.Button("导出报告包…",()=>{});var retry=NativeDialogControls.Button("重试失败",()=>{});retry.IsEnabled=canRetry?.Invoke()==true;
         var close=NativeDialogControls.Button("关闭",Dismiss);
+        var restore=NativeDialogControls.Button("恢复已移除的半句译文",()=>{});
+        restore.IsEnabled=removedCount?.Invoke()>0;
+        restore.Click+=(_,_)=>{try{restorePrefixes?.Invoke();refresh.RaiseEvent(new System.Windows.RoutedEventArgs(WC.Button.ClickEvent));}
+            catch(Exception ex){AppDialog.Show(DialogOwner,"读取失败",SafeDiagnosticOutput.ExceptionSummary(ex),AppDialogKind.Error);}};
         string retryLabel="重试失败",exportLabel="导出报告包…";
         System.Windows.Automation.AutomationProperties.SetAutomationId(refresh,"RefreshDiagnosticReport");
-        refresh.Click+=async(_,_)=>{refresh.IsEnabled=false;try{var updated=await capture();if(!IsDisposed){snapshot=updated;body.Text=Encoding.UTF8.GetString(updated.Text);retryLabel="重试失败";retry.Content=UiLanguage.Text(retryLabel);retry.IsEnabled=canRetry?.Invoke()==true;}}catch(Exception ex){if(!IsDisposed)AppDialog.Show(DialogOwner,"读取失败",SafeDiagnosticOutput.ExceptionSummary(ex),AppDialogKind.Error);}finally{if(!IsDisposed)refresh.IsEnabled=true;}};
+        refresh.Click+=async(_,_)=>{refresh.IsEnabled=false;try{var updated=await capture();if(!IsDisposed){snapshot=updated;body.Text=inspection?.Invoke()??Encoding.UTF8.GetString(updated.Text);retryLabel="重试失败";retry.Content=UiLanguage.Text(retryLabel);retry.IsEnabled=canRetry?.Invoke()==true;restore.IsEnabled=removedCount?.Invoke()>0;}}catch(Exception ex){if(!IsDisposed)AppDialog.Show(DialogOwner,"读取失败",SafeDiagnosticOutput.ExceptionSummary(ex),AppDialogKind.Error);}finally{if(!IsDisposed)refresh.IsEnabled=true;}};
         retry.Click+=(_,_)=>{retryAction?.Invoke();retry.IsEnabled=false;retryLabel="已安排重试";retry.Content=UiLanguage.Text(retryLabel);};
         export.Click+=(_,_)=>{using var save=new SaveFileDialog{Filter=UiLanguage.Text("诊断报告包 (*.zip)|*.zip"),FileName=archiveName+"-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".zip",OverwritePrompt=true};if(save.ShowDialog(DialogOwner)!=System.Windows.Forms.DialogResult.OK)return;
             try{ExportSnapshot(save.FileName);exportLabel="报告已导出";export.Content=UiLanguage.Text(exportLabel);}catch(Exception ex){AppDialog.Show(DialogOwner,"导出失败",SafeDiagnosticOutput.ExceptionSummary(ex),AppDialogKind.Error);}};
@@ -39,11 +43,12 @@ internal sealed class WpfDiagnosticPane : WpfDetailTool
         {
             if(IsDisposed)return;
             if(DialogOwner is NativeDiagnosticDialog window)window.Title=UiLanguage.Text(title);refresh.Content=UiLanguage.Text("刷新状态");retry.Content=UiLanguage.Text(retryLabel);export.Content=UiLanguage.Text(exportLabel);close.Content=UiLanguage.Text("关闭");
-            if(localizeText is not null){snapshot.Text=localizeText(snapshot.Json);body.Text=Encoding.UTF8.GetString(snapshot.Text);}
+            if(localizeText is not null){snapshot.Text=localizeText(snapshot.Json);body.Text=inspection?.Invoke()??Encoding.UTF8.GetString(snapshot.Text);}
         }
         UiLanguage.LanguageChanged+=Localize;Released+=()=>UiLanguage.LanguageChanged-=Localize;
         var actions=NativeDialogControls.Row(refresh);if(retryAction is not null)actions.Children.Add(retry);
         if(sourceDetails is not null){var sources=NativeDialogControls.Button(SourceDiagnostics179.Title,()=>sourceDetails(DialogOwner));System.Windows.Automation.AutomationProperties.SetAutomationId(sources,"ShowSourceDiagnostics");actions.Children.Add(sources);}
+        if(restorePrefixes is not null)actions.Children.Add(restore);
         actions.Children.Add(export);actions.Children.Add(close);Content=NativeDialogControls.Layout(body,actions,false);
     }
     internal void ExportSnapshot(string path)
@@ -66,6 +71,6 @@ public sealed partial class MainForm
     private WpfDiagnosticPane TranslationStatusPane(IWin32Window owner,Action dismiss,Func<TranslationDiagnosticReport> capture,Action retryAction,string? originPath)
     {
         var report=capture();(byte[] Text,byte[] Json) Bytes()=>(Encoding.UTF8.GetBytes(report.Text()),Encoding.UTF8.GetBytes(report.Json()));
-        return new WpfDiagnosticPane(owner,dismiss,"翻译状态与排查",Bytes(),()=>{report=capture();return Task.FromResult(Bytes());},"translation-status.txt","translation-status.json","Fusion-translation-status",()=>report.Connected&&report.Enabled&&report.Sample is {} sample&&sample.RetryScheduledTexts+sample.RetryStoppedTexts>0,retryAction,_=>Encoding.UTF8.GetBytes(report.Text()),parent=>{using var detail=new SourceDiagnosticDialog179(()=>capture().Sample?.SourceDiagnostics,originPath);detail.ShowDialog(parent);});
+        return new WpfDiagnosticPane(owner,dismiss,"翻译状态与排查",Bytes(),()=>{report=capture();return Task.FromResult(Bytes());},"translation-status.txt","translation-status.json","Fusion-translation-status",()=>report.Connected&&report.Enabled&&report.Sample is {} sample&&sample.RetryScheduledTexts+sample.RetryStoppedTexts>0,retryAction,_=>Encoding.UTF8.GetBytes(report.Text()),parent=>{using var detail=new SourceDiagnosticDialog179(()=>capture().Sample?.SourceDiagnostics,originPath);detail.ShowDialog(parent);},report.RestorePrefixes,report.RemovedPrefixCount,()=>report.InspectText()+PageStatisticsForSelected());
     }
 }

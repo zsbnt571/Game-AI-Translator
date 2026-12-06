@@ -13,8 +13,14 @@ internal sealed class UnrealCulturePendingException : IOException
 }
 
 
-internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnection
+internal sealed class UnrealTranslationConnection : IResumableTranslationMailbox
 {
+    public TranslationMailbox Mailbox { get; }
+    public void Remember(GameInfo game)
+    {
+        if(Connected&&peer!=null)Mailbox.Arm(game,peer,folder,secret,id);
+    }
+
     private readonly string runtime,folder,secret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly UnrealEngine engine;
     private readonly string executable;
@@ -42,12 +48,20 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
     private Process? peer;private int id;private bool accepted,disposed,retainStartup;
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     private static extern bool QueryFullProcessImageName(IntPtr process,uint flags,StringBuilder path,ref uint size);
-    internal UnrealTranslationConnection(string exe,bool deferCatalog=false)
+    internal UnrealTranslationConnection(string exe,bool deferCatalog=false):this(exe,deferCatalog,null){}
+    internal UnrealTranslationConnection(string exe,bool deferCatalog,TranslationMailbox? resume)
     {
+        Mailbox=resume??new TranslationMailbox();
+        if(resume!=null)
+        {
+            secret=resume.ResumeRecord.Secret;
+            id=resume.FirstId;
+        }
+
         executable=exe;deferredCatalog=deferCatalog;
         engine=UnrealGameAdapter.Detect(exe)??throw new IOException("无法确认虚幻入口。");runtime=engine.Runtime;
-        folder=Path.Combine(UnrealGameAdapter.Storage(exe),"sessions",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
-        if(!deferCatalog)File.Copy(Path.Combine(UnrealGameAdapter.Storage(exe),"catalog.json"),Path.Combine(folder,"catalog.json"));
+        folder=resume?.ResumeRecord.Directory??Path.Combine(UnrealGameAdapter.Storage(exe),"sessions",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
+        if(!deferCatalog&&resume==null)File.Copy(Path.Combine(UnrealGameAdapter.Storage(exe),"catalog.json"),Path.Combine(folder,"catalog.json"));
     }
     internal static bool ValidPair(string source,string text)=>!string.IsNullOrWhiteSpace(source)&&!string.IsNullOrWhiteSpace(text)&&source.Length is >=1 and <=6000&&text.Length is >=1 and <=12000
         &&!source.Contains('\0')&&!text.Contains('\0')
@@ -92,23 +106,27 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
     internal void PrimeStartup(IReadOnlyDictionary<string,string> entries,IReadOnlyDictionary<string,string>? displayEntries)
     {
         lock(stateGate)ObjectDisposedException.ThrowIf(disposed,this);
+        var overflow=new List<string>();
         var result=new Dictionary<string,string>();long bytes=1024;
         foreach(var p in entries)
         {
             if(!ValidPair(p.Key,p.Value))continue;
             long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p.Key))+Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p.Value))+256;
-            if(bytes+cost>31L*1024*1024)continue;bytes+=cost;result[p.Key]=p.Value;if(result.Count>=100000)break;
+            if(bytes+cost>31L*1024*1024||result.Count>=100000){overflow.Add(p.Key);continue;}
+            bytes+=cost;result[p.Key]=p.Value;
         }
-        var display=new Dictionary<string,string>();
+        var display=new Dictionary<string,string>();var deferredDisplay=new List<string>();
         if(displayEntries is not null)foreach(var p in displayEntries)
         {
             if(result.ContainsKey(p.Key)||!ValidPair(p.Key,p.Value))continue;
             long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p.Key))+Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p.Value))+256;
-            if(bytes+cost>31L*1024*1024)continue;bytes+=cost;display[p.Key]=p.Value;if(display.Count>=100000)break;
+            if(bytes+cost>31L*1024*1024||display.Count>=100000){deferredDisplay.Add(p.Key);continue;}
+            bytes+=cost;display[p.Key]=p.Value;
         }
         // Separate, untrusted display cache. Only a live, independently checked
         // widget or native binding result may use it; it never registers identities.
         PortableDataStorage.WriteJson(Path.Combine(folder,"startup.json"),new{secret,entries=result,displayEntries=display});
+        EmbeddedStartupTail.For(this).Set(result.Count+display.Count,overflow,deferredDisplay);
         lock(stateGate){ObjectDisposedException.ThrowIf(disposed,this);retainStartup=true;}
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true)
@@ -257,7 +275,7 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
                 }
                 outgoing["entries"]=valid;
             }
-            int current=++id;outgoing["id"]=current;outgoing["secret"]=secret;string value=outgoing.ToJsonString();
+            int current=Mailbox.Advance(ref id);outgoing["id"]=current;outgoing["secret"]=secret;string value=outgoing.ToJsonString();
             if(Encoding.UTF8.GetByteCount(value)>262144)throw new IOException("虚幻翻译请求超过限制。");
             cancellation.ThrowIfCancellationRequested();
             // Once publication starts, drain its reply before allowing the next single-file
@@ -326,8 +344,8 @@ internal sealed class UnrealTranslationConnection : IEmbeddedTranslationConnecti
         Process? closed;
         lock(stateGate){if(disposed)return;disposed=true;accepted=false;closed=peer;peer=null;}
         Interlocked.Exchange(ref startupFont,null)?.Finish(engine);
-        lifetime.Cancel();
-        try{File.WriteAllText(Path.Combine(folder,"stop"),secret);}catch(IOException){}catch(UnauthorizedAccessException){}
+        Mailbox.Dispose();lifetime.Cancel();
+        if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(folder,"stop"),secret);}catch(IOException){}catch(UnauthorizedAccessException){}
         if(closed is not null)
         {
             try { if(closed.HasExited)fontCleanup?.Wait(TimeSpan.FromSeconds(3)); }

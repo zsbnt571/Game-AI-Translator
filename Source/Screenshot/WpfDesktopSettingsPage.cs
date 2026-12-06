@@ -209,7 +209,10 @@ internal sealed partial class WpfDesktopSettingsPage : IDisposable
             ()=>UiLanguage.Options.Select(x=>new ChoiceItem(x.Value,x.ToString())).ToArray());
         Watch(nameof(ApiSettings.InterfaceLanguage),()=>language.SelectedValue=Get<ApplicationLanguage>(nameof(ApiSettings.InterfaceLanguage)));
         Row("界面语言",language);Row("",Text(UiLanguage.SelectionHelp));
-        Row("", Check("平滑滚动", nameof(ApiSettings.SmoothScrolling)));
+        var fullText=Check("悬停显示被截短的文字全文",nameof(ApiSettings.ShowTruncatedTextOnHover));
+        WpfUiLanguage.Property(fullText,W.FrameworkElement.ToolTipProperty,"文字显示不全时，将鼠标停在上面可查看全文。");
+        Row("", Flow(Check("平滑滚动", nameof(ApiSettings.SmoothScrolling)),fullText));
+        Row("",Check("自动记录翻译问题现场",nameof(ApiSettings.ProblemRecordsEnabled)));
         Section("保持原文");
         var brandList=new WC.TextBox {Text=GameBrandNames.List(),AcceptsReturn=true,TextWrapping=W.TextWrapping.Wrap,MaxLength=8000};
         Row("平台、品牌名",brandList);
@@ -247,8 +250,10 @@ internal sealed partial class WpfDesktopSettingsPage : IDisposable
             BindingRow(label,"Binding_"+action,()=>host.NativeBindingText(action),bounds=>host.NativeBeginBinding(action,bounds),()=>host.NativeSetBinding(action,new()),()=>host.NativeSetBinding(action,host.NativeDefaultBinding(action)));
         }
         Section("游戏截图与录像", "立即保存");
-        foreach(bool recording in new[]{false,true})
-            BindingRow(recording?"开始／停止录像":"保存截图",recording?"MediaRecordingBinding":"MediaScreenshotBinding",()=>host.NativeMediaBindingText(recording),_=>host.NativeBeginMediaBinding(recording),()=>host.NativeSetMediaBinding(recording,new()),()=>host.NativeSetMediaBinding(recording,recording?GameMediaPreferences.Default.Recording:GameMediaPreferences.Default.Screenshot));
+        foreach(var action in Enum.GetValues<MediaShortcut>())
+            BindingRow(GameMediaPreferences.Label(action),"Media"+action+"Binding",()=>host.NativeMediaBindingText(action),
+                _=>host.NativeBeginMediaBinding(action),()=>host.NativeSetMediaBinding(action,new()),
+                ()=>host.NativeSetMediaBinding(action,GameMediaPreferences.Default.Get(action)));
         Row("",Text("Fusion 运行时，在游戏窗口中直接截图或开始／停止录像，无需打开媒体窗口。截图保存到 data/screenshot，录像保存到 data/video。"));
         Section("游戏内快捷键","保存后，下次启动游戏生效");
         BindingRow("游戏内扫描开关","EmbeddedToggleKey",()=>host.NativeGameShortcutText,_=>host.NativeBeginGameShortcut(),null,()=>host.NativeSetGameShortcut("F8"));
@@ -370,7 +375,7 @@ internal sealed partial class WpfDesktopSettingsPage : IDisposable
         });
         Identify(logsButton, "OpenFrameRecordingFolder");
         Row("流畅度记录", Flow(recording, logsButton));
-        Row("截图识别诊断", Flow(Button("模型与运行环境管理",host.NativeOpenModelManager),Button("OCR 对比（主线）",()=>host.NativeOpenOcrComparison(false)),Button("OCR 对比（含 Windows 实验）",()=>host.NativeOpenOcrComparison(true))));
+        Row("截图识别诊断", Flow(Button("模型与运行环境管理",host.NativeOpenModelManager)));
         Row("", Button("打开游戏诊断目录", host.NativeOpenGameDiagnostics));
         Row("数据配置", Text(host.NativeSettingsPath, localize: false)); Row("密钥状态", DynamicText(() => host.NativeCredentialStatus));
         Row("当前运行环境", DynamicText(() => UiLanguage.FormatTemplate("{0}\n缺少组件时会提示对应功能不可用；此测试版保持现有运行环境配置。", FusionRuntime.Root), false));

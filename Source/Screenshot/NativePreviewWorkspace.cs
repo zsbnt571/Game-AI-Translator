@@ -11,7 +11,7 @@ public sealed partial class PreviewForm
     {
         if(IsDisposed)return;
         foreach(var refresh in _nativeLanguageBindings)refresh();
-        foreach(var choice in new[]{_imageMode,_textMode,_ocrEngineSelector,_zoom})choice.RefreshLanguage();
+        foreach(var choice in new[]{_imageMode,_textMode,_zoom})choice.RefreshLanguage();
         _status.Text=_status.Text;
     }
     private void BuildUi()
@@ -23,11 +23,11 @@ public sealed partial class PreviewForm
             var button=new NativeRpgButton(title,icon??"",(_,_)=>action()){Margin=new(3)};_nativeLanguageBindings.Add(button.Invalidate);bar.Children.Add(button.View);if(full)_fullModeControls.Add(button);return button;
         }
         void Label(string text){var view=new WC.TextBlock{Text=UiLanguage.Text(text),Margin=new(8,0,4,0),VerticalAlignment=W.VerticalAlignment.Center};bar.Children.Add(view);_nativeLanguageBindings.Add(()=>view.Text=UiLanguage.Text(text));}
+        _settings.OcrEngine=OcrEngineKind.Rapid;
         var initial=ResolveInitialPreviewSelection();
         _preferredImageMode=initial.Image;_imageMode.Items.AddRange(["原图","译图"]);_suppressImageModeEvent=true;_imageMode.SelectedIndex=(int)_preferredImageMode;_suppressImageModeEvent=false;
         _imageMode.SelectedIndexChanged+=(_,_)=>{if(!_suppressImageModeEvent)SetPreferredImageMode((ImageViewMode)Math.Max(0,_imageMode.SelectedIndex),"UserSelection",true);};Label("图片");bar.Children.Add(_imageMode.View);
         RebuildTextModeItems(initial.Text);_textMode.SelectedIndexChanged+=(_,_)=>{_selectedTextMode=TextModeFromVisibleIndex();if(!_atomicCommitInProgress)UpdateIndependentViews();};_textMode.SelectionChangeCommitted+=(_,_)=>RememberCurrentPreviewSelection();Label("文本");bar.Children.Add(_textMode.View);
-        _ocrEngineSelector.Items.AddRange(["RapidOCR（快速）","PaddleOCR（高质量）","Windows OCR（实验 / 回退）"]);_settings.OcrEngine=initial.Engine;_ocrEngineSelector.SelectedIndex=OcrEngineUiMapping.ToSelectedIndex(initial.Engine);_ocrEngineSelector.SelectionChangeCommitted+=(_,_)=>HandleOcrEngineSelectionCommitted();bar.Children.Add(_ocrEngineSelector.View);_fullModeControls.Add(_ocrEngineSelector);
         Add("重新识别 OCR",()=>StartOcr(false));_retryButton=Add("重新翻译",()=>StartTranslation());
         _textVisibilityButton=Add(_settings.PreviewTextPanelVisible?"隐藏文本":"显示文本",()=>SetTextPanelVisibility(!_settings.PreviewTextPanelVisible,true));
         NativeRpgButton pin=null!;pin=Add(TopMost?"已置顶":"置顶",()=>{TopMost=!TopMost;_settings.PreviewAlwaysOnTop=TopMost;pin.Text=TopMost?"已置顶":"置顶";AppearanceSettingsChanged?.Invoke(ApiSettingsSnapshot.Copy(_settings));},icon:"pin");

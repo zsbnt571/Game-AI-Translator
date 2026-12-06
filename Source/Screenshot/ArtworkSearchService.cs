@@ -310,8 +310,7 @@ internal sealed class ArtworkSearchService
         {
             if(downloaded)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-                try{await File.WriteAllBytesAsync(temp,bytes,token);File.Move(temp,path,true);}finally{if(File.Exists(temp))File.Delete(temp);}
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);await Task.Run(()=>TranslationStorage.WriteBytes(path,bytes,cancellation:token),token);
                 // Bound only this cache. Reuse the validated decode instead of decoding twice.
                 foreach(var old in new DirectoryInfo(Path.GetDirectoryName(path)!).EnumerateFiles("*.img").OrderByDescending(f=>f.LastWriteTimeUtc).Skip(180).Take(30))try{old.Delete();}catch(IOException){}
             }

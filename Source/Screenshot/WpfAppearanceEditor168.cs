@@ -91,7 +91,7 @@ internal sealed partial class WpfAppearanceEditor168:C.Grid,IDisposable
         {
             // These are embedded samples. Vertical wheel input belongs to the
             // settings page; the samples' scrollbars remain directly draggable.
-            grid.NativeView.PreviewMouseWheel+=(_,e)=>WpfScrollRouting.RouteToParent(grid.NativeView,e);
+            grid.NativeView.PreviewMouseWheel+=(_,e)=>{grid.EndBoxSelection();WpfScrollRouting.RouteToParent(grid.NativeView,e);};
             grid.SetTiles(Samples(),null);grid.NativeView.SizeChanged+=(_,_)=>ResizeShelf();
             grid.SelectionInteractionStarted+=()=>{foreach(var other in new[]{upper,lower})if(other!=grid)other.ClearSelection();};
         }

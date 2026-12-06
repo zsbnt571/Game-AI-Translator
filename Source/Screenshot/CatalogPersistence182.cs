@@ -29,14 +29,9 @@ internal static class CatalogPersistence182
     internal static void Write<T>(string path,T value,long limit=128L*1024*1024)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try
-        {
-            using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            {JsonSerializer.Serialize(stream,value,Json);if(stream.Length>limit)throw new IOException("本地记录超过保存上限，原文件保留。");stream.Flush(true);}
-            File.Move(temp,path,true);
-        }
-        finally{if(File.Exists(temp))File.Delete(temp);}
+        byte[] bytes=JsonSerializer.SerializeToUtf8Bytes(value,Json);
+        if(bytes.LongLength>limit)throw new IOException("本地记录超过保存上限，原文件保留。");
+        TranslationStorage.WriteBytes(path,bytes);
     }
     internal static T? Read<T>(string path,long limit=128L*1024*1024)
     {

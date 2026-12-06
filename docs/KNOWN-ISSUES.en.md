@@ -1,11 +1,14 @@
-# Known limitations
+# Known limitations in Fusion 1.1.245
 
-- Compatibility depends on engine, engine version and the game's implementation. Resource discovery and a full progress bar do not guarantee that every dynamic line has been found or displayed correctly.
-- Some games can show original text briefly or miss text after control reuse, typewriter effects or scene transitions.
-- Live translation toggling depends on an established compatible connection. An externally launched game or an older resident component may need a fresh launch to establish that connection.
-- Font substitution and restoration vary across engines. Older Unity text systems, native Chinese text, complex shaping and some glyph rendering still have limitations.
-- Ren'Py replay screens, dynamic Unity dialogue, WOLF continuous edits/maps and speed behavior after skipping or animation need further compatibility work. Game modification remains experimental.
-- **Automatic gender agreement, without extra setup.** Explicit English evidence within the same original text item can assist English, Spanish, French, German and Russian translation through the shared path. Limited Ren'Py role context can also assist across dialogue lines. Unknown or conflicting evidence keeps normal behavior; full character recognition across engines is not supported.
-- The older Unity IL2CPP integration retains .NET 6.0.7, an unsupported runtime. The .NET 8/10 updates do not upgrade that component.
+- For typewriter text without an end signal, a pause is used to detect completion. A long pause within a sentence can trigger an additional live request.
+- Custom dialogue requires identifiable text and drawing coordinates. Shared prefixes may require more characters to select a translation. Older components, complex control codes and redraws across frames still require in-game verification.
+- Pretranslation progress covers text that Fusion has found. Generated text, custom controls and some plugins can expose a line only when the game draws it. Typewriter effects, scene changes and reused controls may briefly show the original.
+- Switching translation during play requires a compatible connection. A game started externally or still using an older component may need to be restarted.
+- Character and gender assistance applies to English, Spanish, French, German and Russian targets. Enable this option to use a manually assigned gender in translation. Available evidence depends on the engine, the dialogue context and the speaker information supplied by the game.
+- Font substitution and restoration depend on the game. Legacy Unity text systems, complex shaping and some glyphs have limited support. The legacy Unity IL2CPP component uses .NET 6.0.7.
+- Ren’Py replay screens, dynamic Unity dialogue, consecutive WOLF edits and map changes, and speed after skipping an animation require verification for each game build. Game modification remains experimental.
+- Multiline dialogue, selection across the library shelf and narrow-window layouts were checked through offline replay or offscreen rendering. Final output from plugins that draw lines separately and frame intervals on a physical display still need testing in play.
 
-For a useful issue report, include the Fusion version, game engine/version, interface and target languages, and reproduction steps. Remove API keys and personal data from attachments. [Report an issue](https://github.com/zsbnt571/Game-AI-Translator/issues).
+When reporting a problem, include the Fusion and engine versions, interface language, translation target, original line and steps to reproduce it.
+- Free Google and Bing translation use public web services. They may throttle requests or become unavailable. For predictable access, select your own API profile.
+- If the window stops refreshing or turns black, close Fusion and double-click `用软件绘制启动.cmd` in the program folder (equivalent to `GameTranslator.exe --software-rendering`). Software rendering may be slower.

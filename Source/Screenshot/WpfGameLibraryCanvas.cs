@@ -23,7 +23,6 @@ internal sealed partial class GameLibraryGrid
     public W.FrameworkElement NativeView => wpfCanvas ??= new WpfLibraryCanvas(this);
     private void InitializeWpfCanvas()
     {
-        if (!WpfWorkspace.Enabled) return;
         wpfCanvas = new WpfLibraryCanvas(this);
         // Native views belong directly to the WPF tree. Never nest ElementHost
         // inside WindowsFormsHost: multilevel interop is unsupported.

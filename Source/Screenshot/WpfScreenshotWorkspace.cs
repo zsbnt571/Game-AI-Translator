@@ -166,11 +166,11 @@ internal sealed class WpfScreenshotWorkspace : WC.Grid, IDisposable
         var menu = new WC.ContextMenu();
         foreach (var pane in new[] { model.Left, model.Right })
         {
-            var item = new WC.MenuItem { Header = UiLanguage.Text("导出" + pane.PaneTitle + " · " + ScreenshotRebuildPane.ViewTitle(pane.View)), IsEnabled = pane.IsImageView ? pane.CurrentBitmap is not null : pane.CurrentText.Length > 0 };
+            var item = new WC.MenuItem { Header = UiLanguage.Text("导出" + pane.PaneTitle + " · " + ScreenshotPaneLabels.ViewTitle(pane.View)), IsEnabled = pane.IsImageView ? pane.CurrentBitmap is not null : pane.CurrentText.Length > 0 };
             item.Click += (_, _) => model.Export(pane); menu.Items.Add(item);
         }
         menu.Items.Add(new WC.Separator()); var active = model.Active;
-        var copy = new WC.MenuItem { Header = UiLanguage.Text("复制" + active.PaneTitle + " · " + ScreenshotRebuildPane.ViewTitle(active.View)), IsEnabled = active.IsImageView ? active.CurrentBitmap is not null : active.CurrentText.Length > 0 };
+        var copy = new WC.MenuItem { Header = UiLanguage.Text("复制" + active.PaneTitle + " · " + ScreenshotPaneLabels.ViewTitle(active.View)), IsEnabled = active.IsImageView ? active.CurrentBitmap is not null : active.CurrentText.Length > 0 };
         copy.Click += (_, _) => model.CopyActive(); menu.Items.Add(copy); Open(menu, export);
     }
     private static void Open(WC.ContextMenu menu, WC.Button target)
@@ -241,7 +241,7 @@ internal sealed class WpfScreenshotWorkspace : WC.Grid, IDisposable
             left.Refresh(); right.Refresh(); historyList.Refresh(); RefreshStatus();
             bool expanded = model.HistoryVisible;
             historyBorder.Width = expanded ? Math.Clamp(ActualWidth*.19,202,334) : 64; history.Visibility = expanded ? W.Visibility.Visible : W.Visibility.Collapsed; rail.Visibility = expanded ? W.Visibility.Collapsed : W.Visibility.Visible;
-            var p = ScreenshotRebuildStyle.Palette; Background = WpfDrawing.Brush(p.Main); toolbarBorder.Background = WpfDrawing.Brush(p.Secondary); toolbarBorder.BorderBrush = historyBorder.BorderBrush = WpfDrawing.Brush(p.Border);
+            var p = ScreenshotWorkspaceStyle.Palette; Background = WpfDrawing.Brush(p.Main); toolbarBorder.Background = WpfDrawing.Brush(p.Secondary); toolbarBorder.BorderBrush = historyBorder.BorderBrush = WpfDrawing.Brush(p.Border);
             historyBorder.Background = WpfDrawing.Brush(p.Main.GetBrightness() > .5f ? Color.FromArgb(237, 243, 251) : p.Secondary);
             foreach (var label in new[] { heading, profileLabel, historyTitle }) label.Foreground = WpfDrawing.Brush(p.Text);
             foreach (var label in new[] { count, records, pageNumber, historyNote, emptyHistory, status }) label.Foreground = WpfDrawing.Brush(p.SecondaryText);
@@ -269,27 +269,9 @@ internal sealed class WpfScreenshotWorkspace : WC.Grid, IDisposable
 public sealed partial class MainForm
 {
     internal WpfScreenshotWorkspace? WpfScreenshotView { get; set; }
-    internal IScreenshotPaneSession WpfShotLeft => _shotLeft;
-    internal IScreenshotPaneSession WpfShotRight => _shotRight;
-    internal IScreenshotHistorySession WpfShotHistory => _shotHistory;
-    internal bool WpfShotHistoryVisible => WpfWorkspace.Enabled ? ScreenshotWorkspace.HistoryVisible : _shotHistoryVisible;
-    internal int WpfShotRecordCount => WpfWorkspace.Enabled ? ScreenshotWorkspace.RecordCount : _shotRail.RecordCount;
-    internal int WpfShotMaximized => ShotMaximizedPane;
-    internal double WpfShotSplit { get => ShotSplitPercent; set => ShotSplitPercent = value; }
-    internal event Action? WpfShotSplitChanged;
-    internal void WpfSetShotHistory(bool visible) => SetShotHistoryVisible(visible);
     internal bool WpfShotEscape()
     {
         if (_currentMainPage != "主页") return false;
-        if (WpfWorkspace.Enabled) return ScreenshotWorkspace.Escape();
-        if (ShotMaximizedPane >= 0) { MaximizeShotPane(ShotMaximizedPane); return true; }
-        if (_shotHistoryVisible) { SetShotHistoryVisible(false); return true; }
-        return false;
+        return ScreenshotWorkspace.Escape();
     }
-    private ScreenshotWorkspaceDiagnostics NativeScreenshotDiagnostics() => new(
-        (int)_shotLeft.View, (int)_shotRight.View, ScreenshotWorkspace.HistoryVisible, ShotMaximizedPane,
-        ScreenshotWorkspace.Selected is null ? "" : ScreenshotHistoryIdentity.Key(ScreenshotWorkspace.Selected), _shotHistory.Count,
-        WpfScreenshotView?.PaneBounds(0) ?? Rectangle.Empty, WpfScreenshotView?.PaneBounds(1) ?? Rectangle.Empty,
-        ShotMaximizedPane != 1, ShotMaximizedPane != 0, ShotSplitPercent, ScreenshotWorkspace.IsLoading,
-        _shotLeft.CaptureViewState(), _shotRight.CaptureViewState(), WpfScreenshotView?.HistoryBounds ?? Rectangle.Empty, 56, 96);
 }

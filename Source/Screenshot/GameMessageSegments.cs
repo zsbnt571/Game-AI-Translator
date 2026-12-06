@@ -33,14 +33,25 @@ internal static class GameMessageSegments
     }
 
     internal static async Task<string?> Retry(string source,string[] codes,EmbeddedTextSyntax syntax,ApiSettings profile,
-        Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token)
+        Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token,bool preferLines=false)
     {
         var parts=new List<string>();var separators=new List<string>();var highlights=new List<Highlight>();int cursor=0;
-        if(syntax==EmbeddedTextSyntax.Wolf)
+        bool multiline=source.Contains('\n') || Marker.Matches(source).Any(m=>
+            int.TryParse(m.Groups[1].Value,out int index) && index<codes.Length && codes[index] is "\n" or "\r\n" or "\r");
+        if(multiline && (preferLines || syntax==EmbeddedTextSyntax.Wolf))
         {
-            foreach(Match m in Marker.Matches(source))
+            string Expand(string value)=>Marker.Replace(value,m=>int.TryParse(m.Groups[1].Value,out int n)&&n<codes.Length?codes[n]:m.Value);
+            var logical=AuthoredMessage.Parts(Expand(source),profile.RequestTerms,syntax==EmbeddedTextSyntax.Wolf);
+            var boundaries=new HashSet<int>();
+            int offset=0;
+            for(int i=0;i<logical.Length;i++){if(i%2==1)boundaries.Add(offset);offset+=logical[i].Length;}
+            int scanned=0,expanded=0;
+            foreach(Match m in Regex.Matches(source,@"\r\n|[\r\n]|⟦RPG(\d+)⟧"))
             {
-                if(!int.TryParse(m.Groups[1].Value,out int n)||n>=codes.Length||codes[n] is not ("\n" or "\r\n" or "\r"))continue;
+                if(m.Groups[1].Success && (!int.TryParse(m.Groups[1].Value,out int n)||n>=codes.Length||codes[n] is not ("\n" or "\r\n" or "\r")))continue;
+                expanded+=Expand(source[scanned..m.Index]).Length;scanned=m.Index+m.Length;
+                bool hard=boundaries.Contains(expanded);expanded+=Expand(m.Value).Length;
+                if(!hard)continue;
                 parts.Add(source[cursor..m.Index]);separators.Add(m.Value);cursor=m.Index+m.Length;
             }
             if(separators.Count==0)return null;
@@ -83,7 +94,8 @@ internal static class GameMessageSegments
             .Where(i => Marker.Replace(parts[i], "").Any(char.IsLetter)).ToArray();
         if(editable.Length==0)return null;
         var segmentSettings=ApiSettingsSnapshot.Copy(profile);
-        segmentSettings.RequestKind=TranslationRequestKind.GameText;
+        segmentSettings.RequestKind = FreeTranslationProfiles.IsFree(profile.TranslationProviderKind)
+            ? TranslationRequestKind.GameJson : TranslationRequestKind.GameText;
         var identifiers=editable.ToDictionary(i=>"t"+i,i=>parts[i],StringComparer.Ordinal);
         var context=new{wholeMessage=parts,original=Marker.Replace(source,m=>int.TryParse(m.Groups[1].Value,out var n)&&n<codes.Length?codes[n]:m.Value),glossary=profile.RequestTerms,
             colored=highlights.Count>0?Enumerable.Range(0,highlights.Count).Select(i=>"t"+(2*i+1)).ToArray():Array.Empty<string>()};
@@ -107,7 +119,8 @@ internal static class GameMessageSegments
                     string.IsNullOrWhiteSpace(value)&&(highlights.Count==0 || i%2==1 || Regex.IsMatch(parts[i],@"\p{L}{2}")))return null;
                 parts[i]=value;
             }
-            return string.Concat(parts.Select((v,i)=>v+(i<separators.Count?separators[i]:"")));
+            return TranslationControlFragments.Join(parts.ToArray(), separators, codes,
+                TranslationLanguagePolicy.Canonical(profile.TargetLanguage), profile.RequestTerms?.Values, highlights.Count>0,source,profile.SourceLanguage,profile.RequestActorNames,profile.RequestTerms);
         }
         catch(JsonException){return null;}
         catch(InvalidDataException){return null;}

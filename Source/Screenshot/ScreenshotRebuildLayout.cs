@@ -24,7 +24,7 @@ internal sealed record ScreenshotWorkspaceLayout
                 PanX = Math.Clamp(value.PanX, -1000000, 1000000), PanY = Math.Clamp(value.PanY, -1000000, 1000000)
             };
         }
-        return this with { Version = 1, SplitPercent = double.IsFinite(SplitPercent) ? Math.Clamp(SplitPercent, 25, 75) : 50, SelectedRecord = ScreenshotRebuildHistory.NormalizeKey(SelectedRecord), Left = Pane(Left, ScreenshotPaneView.OriginalImage), Right = Pane(Right, ScreenshotPaneView.TranslatedImage) };
+        return this with { Version = 1, SplitPercent = double.IsFinite(SplitPercent) ? Math.Clamp(SplitPercent, 25, 75) : 50, SelectedRecord = ScreenshotHistoryIdentity.NormalizeKey(SelectedRecord), Left = Pane(Left, ScreenshotPaneView.OriginalImage), Right = Pane(Right, ScreenshotPaneView.TranslatedImage) };
     }
 }
 internal static class ScreenshotWorkspaceLayoutStore

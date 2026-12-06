@@ -1,11 +1,11 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 namespace ScreenshotTranslationUiTester;
 public sealed partial class MainForm
 {
     private readonly Dictionary<string,GameDataSession> _scriptTranslationSessions=new(StringComparer.OrdinalIgnoreCase);
     private GameDataSession? SelectedScriptTranslationSession()=>_selectedGame is {} game&&_scriptTranslationSessions.TryGetValue(game.ExePath,out var session)?session:null;
     private Task LaunchScriptTranslationSessionAsync(string action)=>!_gameDetecting&&_selectedGame is {} game?LaunchScriptTranslationSessionAsyncFor(game,action):Task.CompletedTask;
-    private async Task ReconnectRenpyAsync(GameInfo game)
+    private async Task ReconnectTranslationPeerAsync(GameInfo game)
     {
         var session=_gameSessions.Get(game);if(session.Busy)return;
         session.Busy=true;session.TranslationRuntimePending=true;session.Feedback="正在重新连接，游戏可继续运行…";RenderGameSessionState();
@@ -13,11 +13,14 @@ public sealed partial class MainForm
         try
         {
             var playback=TranslationPlayback(game);
-            if(_scriptTranslationSessions.Remove(game.ExePath,out var old))old.Dispose();
-            pipe=new(game.ExePath);pipe.PrepareRenpyReconnect();
+            bool rpg=game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz";
+            var sessions=rpg?_dataSessions:_scriptTranslationSessions;
+            if(sessions.TryGetValue(game.ExePath,out var existing)&&existing.Connection.Connected&&existing.Translation?.TransportLost!=true)return;
+            if(sessions.Remove(game.ExePath,out var old))old.Dispose();
+            pipe=new(game.ExePath);pipe.PrepareRenpyReconnect(rpg);
             await pipe.AcceptAsync(_desktopLifetime.Token);
             await pipe.RequestAsync(new(){["op"]="dataDisable"});
-            var data=new GameDataSession(pipe);_scriptTranslationSessions[game.ExePath]=data;
+            var data=new GameDataSession(pipe);sessions[game.ExePath]=data;
             data.Translation=CreateCurrentGameTranslationSession(game,data,playback);
             string fontWarning=await GameFontLive.ReconcileIndependentAsync(game,pipe);
             await data.Translation.StartAsync();session.TranslationBlockedReason="";session.Feedback=fontWarning;
@@ -65,18 +68,25 @@ public sealed partial class MainForm
             // the launcher exiting as proof that the runtime has failed.
             await EmbeddedLaunchWait.AcceptAsync(pipe,process,_desktopLifetime.Token,progress=>
             {if(!IsDisposed&&!Disposing){session.Feedback=progress;RenderGameSessionState();}},observeLaunchedProcessExit:false,observation:observation);
+            string startupLog="renpy-session";
+            var launchClock=System.Diagnostics.Stopwatch.StartNew();
+            AppLog.Write(startupLog,"game connection authenticated");
             ObserveConnectedComponent(ticket!,observation);
             session.Timing?.BridgeConnected();
+            var stage=System.Diagnostics.Stopwatch.StartNew();
             string fontWarning=await GameFontLive.ReconcileIndependentAsync(game,connection);
+            AppLog.Write(startupLog,$"step=font stageMs={stage.ElapsedMilliseconds}");
             if(action=="modify")
             {
                 await connection.RequestAsync(new(){["op"]="translationDisable"});
                 await connection.RequestAsync(new(){["op"]="dataEnable"});data.Enabled=true;
-                session.Feedback=fontWarning;
+                session.Feedback=EmbeddedStartupTail.Feedback(connection,fontWarning);
                 return;
             }
+            stage.Restart();
             data.Translation=CreateCurrentGameTranslationSession(game,data,playback);
-            await data.Translation.StartAsync();session.Timing?.TranslationReady();session.TranslationBlockedReason="";session.Feedback=fontWarning;
+            AppLog.Write(startupLog,$"step=create-session stageMs={stage.ElapsedMilliseconds}");
+            await data.Translation.StartAsync();AppLog.Write(startupLog,$"translation started authenticatedMs={launchClock.ElapsedMilliseconds}");session.Timing?.TranslationReady();session.TranslationBlockedReason="";session.Feedback=EmbeddedStartupTail.Feedback(connection,fontWarning);
         }
         catch(Exception ex)
         {

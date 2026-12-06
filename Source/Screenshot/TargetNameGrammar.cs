@@ -25,11 +25,93 @@ internal static class TargetNameGrammar
     private static readonly (string Closed,string Open)[] KoreanParticles =
         [("이랑","랑"),("으로","로"),("은","는"),("이","가"),("을","를"),("과","와")];
 
+    private static readonly (string Closed,string Open)[] ControlPairs=[("이었다","였다"),("이다","다"),("이에요","예요"),("이야","야"),..KoreanParticles];
     private static bool FinalConsonant(string spelling,out int final)
     {
-        char last = spelling[^1];
+        char last = spelling.Length > 0 ? spelling[^1] : default;
         final = last is >= '\uAC00' and <= '\uD7A3' ? (last-'\uAC00') % 28 : -1;
         return final >= 0;
+    }
+
+    private static readonly string ParticlePattern = "(?:" + string.Join("|", KoreanParticles
+        .SelectMany(p => new[]{p.Closed,p.Open}).OrderByDescending(p => p.Length)) + @")(?![\p{L}\p{M}\p{N}_])";
+    private static readonly Regex LeadingParticle = new("^" + ParticlePattern, RegexOptions.CultureInvariant);
+
+    private static readonly string RecognizedParticles = string.Join("|",KoreanParticles.SelectMany(x=>new[]{x.Closed,x.Open}).Concat(["인가","인가요","이야","야","입니다","예요","이에요","에서","에게","의","에","도","만"]));
+    private static readonly Regex ControlParticle = new("^(?:" + RecognizedParticles + @")(?![\p{L}\p{M}\p{N}_])", RegexOptions.CultureInvariant);
+    // 다 also means "all". Only the terminal copula is attached to its noun.
+    private static readonly Regex TerminalCopula = new(
+        """^[ \t]*(이었다|였다|이다|다)(?=[.!?…。！？"'“”‘’«»「」『』\r\n]|\z)""", RegexOptions.CultureInvariant);
+
+    internal static bool HasTerminalCopula(string right, bool terminalAfterPart) =>
+        MatchTerminalCopula(right, terminalAfterPart).Success;
+
+    private static Match MatchTerminalCopula(string right, bool terminalAfterPart)
+    {
+        var match = TerminalCopula.Match(right);
+        return match.Success && (match.Length < right.Length || terminalAfterPart) ? match : Match.Empty;
+    }
+
+    internal static bool StartsWithControlParticle(string text) => ControlParticle.IsMatch(text);
+
+    private static string InflectParticle(string name, string written)
+    {
+        if (!FinalConsonant(name, out int final)) return written;
+        var pair = ControlPairs.First(p => written == p.Closed || written == p.Open);
+        return final != 0 && !(pair.Closed == "으로" && final == 8) ? pair.Closed : pair.Open;
+    }
+
+    internal static string AfterControl(string name,string right, bool wordControl, bool terminalAfterPart)
+    {
+        var copula = MatchTerminalCopula(right, terminalAfterPart);
+        if (copula.Success && (name.Length > 0 || wordControl))
+        {
+            string written = copula.Groups[1].Value;
+            return (name.Length == 0 ? written : InflectParticle(name.TrimEnd(), written)) + right[copula.Length..];
+        }
+        var match=ControlParticle.Match(right);
+        return name.Length>0&&match.Success&&ControlPairs.Any(p=>p.Closed==match.Value||p.Open==match.Value) ? InflectParticle(name,match.Value)+right[match.Length..] : right;
+    }
+
+    internal static bool TryJoinKoreanParticle(System.Text.StringBuilder left, string right,
+        IEnumerable<string> names, out string fragment)
+    {
+        fragment = right;
+        var particle = LeadingParticle.Match(right);
+        if (!particle.Success) return false;
+        string prefix = left.ToString();
+        var name = names.FirstOrDefault(n => n.Length > 0 && prefix.EndsWith(n, StringComparison.Ordinal));
+        if (name == null) return false;
+        fragment = InflectParticle(name, particle.Value) + right[particle.Length..];
+        return true;
+    }
+
+    internal static string FixKoreanParticles(string text,string namePattern)
+    {
+        return Regex.Replace(text, "(" + namePattern + @")[ \t]*(" + ParticlePattern + ")", m =>
+        {
+            string name = m.Groups[1].Value;
+            return FinalConsonant(name, out _) ? name + InflectParticle(name, m.Groups[2].Value) : m.Value;
+        });
+    }
+
+    // Recognition only. Changing existing, saved names still uses the conservative edit rules below.
+    internal static int CountInNewTranslation(string text, string name, string locale)
+    {
+        if (name.Length == 0) return 0;
+        string lang = Language(locale);
+        var forms = Forms(name,locale).ToList();
+        if (lang == "ru" && Regex.IsMatch(name,@"^[\p{IsCyrillic}-]+$"))
+        {
+            string stem = name[..^1];
+            if ("бвгджзклмнпрстфхцчшщ".Contains(char.ToLowerInvariant(name[^1])))
+                forms.AddRange(new[]{"а","у","е","ом","ем"}.Select(s => name+s));
+            else if ("йь".Contains(name[^1])) forms.AddRange(new[]{"я","ю","е","ем","и","ью"}.Select(s => stem+s));
+            else if (name.EndsWith("ия",StringComparison.OrdinalIgnoreCase)) forms.AddRange(new[]{"и","ю","ей","ею"}.Select(s => stem+s));
+        }
+        if (lang == "de") forms.Add(name + (Regex.IsMatch(name,@"(?:s|ß|x|z)$",RegexOptions.IgnoreCase) ? "’" : "s"));
+        if (lang is "zh" or "ja") return Regex.Matches(text,Regex.Escape(name)).Count;
+        return Regex.Matches(text,string.Join("|",forms.Distinct().OrderByDescending(f => f.Length).Select(f => Pattern(f,lang))),RegexOptions.CultureInvariant).Count;
     }
 
     private static string[] RussianForms(string name)
@@ -52,9 +134,8 @@ internal static class TargetNameGrammar
     private static string Pattern(string spelling,string lang)
     {
         if (lang != "ko") return TranslationGlossary.PatternFor(spelling);
-        string particles=string.Join("|",KoreanParticles.SelectMany(x=>new[]{x.Closed,x.Open}).Concat(["인가","인가요","이야","야","입니다","예요","이에요","에서","에게","의","에","도","만"]));
         return @"(?<![\p{L}\p{M}\p{N}_])"+Regex.Escape(spelling)+
-            "(?=(?:"+particles+@")?(?![\p{L}\p{M}\p{N}_]))";
+            "(?=(?:"+RecognizedParticles+@")?(?![\p{L}\p{M}\p{N}_]))";
     }
 
     internal static int Count(string text,string name,string? locale)

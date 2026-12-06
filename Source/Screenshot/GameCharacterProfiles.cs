@@ -15,7 +15,19 @@ internal sealed record GameCharacterBinding(string CharacterId,string DisplayNam
     internal static bool ValidId(string? value)=>value is {Length:>0 and <=160}&&Regex.IsMatch(value,@"^(?:(?:renpy|mv|mz|rgss|wolf|tyrano|naninovel|unityds|vnmaker):[A-Za-z_0-9][A-Za-z_0-9.:/-]{0,140}|(?:term|dialogic|dialogic1|chatterbox):[A-Fa-f0-9]{64}|matcha:(?:[A-Fa-f0-9]{2}){1,64}|yukar:cast:[A-Fa-f0-9]{32})$",RegexOptions.CultureInvariant);
     internal bool Valid()=>ValidId(CharacterId)&&DisplayName is {Length:<=200}&&!DisplayName.Any(char.IsControl)
         &&Scope is {Length:64}&&Scope.All(Uri.IsHexDigit)&&AutomaticGender is "unknown" or "male" or "female";
-    internal static string DetectGender(IEnumerable<string> statements) => "unknown";
+    // Only an unambiguous first-person declaration may supply agreement for a bound speaker.
+    private static readonly Regex Female=new(@"^(?:I(?: am|['’]m) (?:a )?(?:woman|female|girl)|我是(?:女性|女人|女生)|私(?:は|が)女性です|저는 여자입니다|Je suis une femme|Ich bin eine Frau|Soy una mujer|Я женщина)[.!。！]?$",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
+    private static readonly Regex Male=new(@"^(?:I(?: am|['’]m) (?:a )?(?:man|male|boy)|我是(?:男性|男人|男生)|私(?:は|が)男性です|저는 남자입니다|Je suis un homme|Ich bin ein Mann|Soy un hombre|Я мужчина)[.!。！]?$",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
+    internal static string DetectGender(IEnumerable<string> statements)
+    {
+        bool female=false,male=false;
+        foreach(var s in statements.Take(4))
+        {
+            if(s.Length>600)continue;
+            female|=Female.IsMatch(s.Trim());male|=Male.IsMatch(s.Trim());
+        }
+        return female==male?"unknown":female?"female":"male";
+    }
 }
 internal sealed record GameCharacterResolution(string CharacterId,string DisplayName,string Scope,CharacterGenderSelection Selection,string AutomaticGender,string EffectiveGender,long Revision,string Identity);
 internal sealed record GameCharacterProfileView(string CharacterId,string DisplayName,CharacterGenderSelection Selection,string AutomaticGender,string EffectiveGender,bool Conflict,long Revision,bool CatalogOnly=false,bool RosterOnly=false,string[]? DisplayNames=null);
@@ -127,7 +139,7 @@ internal sealed class GameCharacterProfiles
         }
     }
     private static string Effective(CharacterGenderSelection selection,string automatic)=>selection switch
-    {CharacterGenderSelection.Male=>"male",CharacterGenderSelection.Female=>"female",_=>"unknown"};
+    {CharacterGenderSelection.Male=>"male",CharacterGenderSelection.Female=>"female",CharacterGenderSelection.Auto=>automatic,_=>"unknown"};
     internal bool SetSelection(string id,CharacterGenderSelection selection)
     {
         bool changed=false;
@@ -224,15 +236,34 @@ internal sealed class GameCharacterProfiles
             resolution=new(binding.CharacterId,binding.DisplayName,binding.Scope,selection,binding.AutomaticGender,effective,revision,identity);return true;
         }
     }
-    internal string[] ObserveCatalog(RpgTextCatalogResult catalog)
+    private long observationGeneration;
+    internal void ObserveCatalogInBackground(RpgTextCatalogResult catalog,CancellationToken token)
+    {
+        long generation=Interlocked.Increment(ref observationGeneration);
+        ThreadPool.QueueUserWorkItem(_=>
+        {
+            var thread=Thread.CurrentThread;
+            var previous=thread.Priority;
+            try
+            {
+                thread.Priority=ThreadPriority.BelowNormal;
+                if(!token.IsCancellationRequested&&generation==Volatile.Read(ref observationGeneration))
+                    ObserveCatalog(catalog,generation,token);
+            }
+            catch(Exception error){AppLog.Write("character-catalog",SafeDiagnosticOutput.ExceptionSummary(error));}
+            finally{thread.Priority=previous;}
+        });
+    }
+    internal string[] ObserveCatalog(RpgTextCatalogResult catalog,long generation=0,CancellationToken token=default)
     {
         string[] changed;
+        var allowed=catalog.Texts.ToHashSet(StringComparer.Ordinal);
+        var next=catalog.CharacterBindings.Take(50000).Where(p=>allowed.Contains(p.Key)&&p.Key is {Length:>0 and <=6000}&&p.Value is not null&&p.Value.Valid()).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
+        var aliases=CharacterCatalogRoster.Read(catalog);
+        var roster=aliases.ToDictionary(p=>p.Key,p=>p.Value[0],StringComparer.Ordinal);
         lock(gate)
         {
-            var allowed=catalog.Texts.ToHashSet(StringComparer.Ordinal);
-            var next=catalog.CharacterBindings.Take(50000).Where(p=>allowed.Contains(p.Key)&&p.Key is {Length:>0 and <=6000}&&p.Value is not null&&p.Value.Valid()).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
-            var aliases=CharacterCatalogRoster.Read(catalog);
-            var roster=aliases.ToDictionary(p=>p.Key,p=>p.Value[0],StringComparer.Ordinal);
+            if(token.IsCancellationRequested||generation!=0&&generation!=Volatile.Read(ref observationGeneration))return [];
             changed=catalogBindings.Keys.Concat(next.Keys).Distinct(StringComparer.Ordinal).Where(s=>catalogBindings.GetValueOrDefault(s)!=next.GetValueOrDefault(s)).ToArray();
             bool rosterChanged=catalogRoster.Count!=roster.Count||catalogRoster.Any(p=>roster.GetValueOrDefault(p.Key)!=p.Value)
                 ||aliases.Any(p=>!p.Value.SequenceEqual(rosterAliases.GetValueOrDefault(p.Key)??[]));

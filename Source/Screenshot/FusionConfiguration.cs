@@ -56,6 +56,9 @@ internal sealed class FusionState
     public string CommonProfile { get; set; } = "公共 · R4";
     public string? ScreenshotProfile { get; set; }
     public string? EmbeddedProfile { get; set; }
+    public bool ReviewBackupRetentionEnabled { get; set; } = true;
+    public bool TranslationHelpExpanded { get; set; }
+    public Dictionary<string,GameContentOverrides> GameContent { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string,string> GameProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int TranslationReconnectSeconds {get;set;}=10;
     public bool ProfileFallbackMigrated { get; set; }
@@ -97,6 +100,7 @@ internal sealed partial class FusionConfiguration
                 next.MigrationNotes.Add("翻译内容已从原公共默认方案独立保存；原方案记录保留。");
             });
         }
+        GameNativeLocalization.DefaultFullTranslation=State.TranslationContent?.TranslateBundledByDefault==true;
         TranslationModelFallback.Configure(State);
         foreach (var p in State.Profiles.Values) SafeDiagnosticOutput.RegisterCredential(p.ApiKey);
     }
@@ -115,8 +119,8 @@ internal sealed partial class FusionConfiguration
     }
     internal static void ApplyConnection(ApiSettings target, ApiSettings p)
     {
-        target.ApiUrl=p.ApiUrl;target.ApiKey=p.ApiKey;target.AllowEmptyApiKey=p.AllowEmptyApiKey;target.Model=p.Model;
-        target.ProviderDisplayName=p.ProviderDisplayName;target.TranslationProviderKind=p.TranslationProviderKind;
+        target.ApiUrl=p.ApiUrl;target.ApiKey=p.ApiKey;target.StreamBatches=p.StreamBatches;target.AllowEmptyApiKey=p.AllowEmptyApiKey;target.Model=p.Model;
+        target.TranslationProvider=p.TranslationProvider;target.ProviderDisplayName=p.ProviderDisplayName;target.TranslationProviderKind=p.TranslationProviderKind;
         target.RefusalModel=p.RefusalModel;
         target.RefusalProfileId=p.RefusalProfileId;
         target.AdvancedApiParameters=p.AdvancedApiParameters;

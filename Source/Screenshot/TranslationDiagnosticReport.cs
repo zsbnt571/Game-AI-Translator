@@ -7,6 +7,28 @@ namespace ScreenshotTranslationUiTester;
 internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,string Version,string Engine,
     bool Connected,bool Enabled,bool RestorePending,int MissingProfileFields,EmbeddedTranslationQueueSnapshot? Sample)
 {
+    internal Func<int>? RemovedPrefixCount {get;init;}
+    internal Action? RestorePrefixes {get;init;}
+    internal Func<string>? ObservedDetails {get;init;}
+    internal string InspectText()
+    {
+        if (!Connected || !Enabled || Sample is not {} sample) return DisplayText();
+        var lines = new List<string> { UiLanguage.Text("当前画面取词与回填") + " · " + sample.SelectedService };
+        if (sample.BridgePaused) lines.Add(UiLanguage.Text("游戏轮询暂停"));
+        else
+        {
+            if (string.IsNullOrEmpty(sample.CurrentDialogue)) lines.Add(UiLanguage.Text("尚未取到当前对话。"));
+            foreach (var row in sample.VisibleTrace)
+            {
+                string status = UiLanguage.Text(row.Status);
+                if (row.Failure.Length > 0) status += " · " + UiLanguage.Text(TranslationAttemptStatus.Reason(row.Failure));
+                lines.Add(status + Environment.NewLine + row.Source);
+            }
+        }
+        return string.Join(Environment.NewLine + Environment.NewLine, lines) + Environment.NewLine + Environment.NewLine + DisplayText();
+    }
+
+    internal string DisplayText()=>Text()+Environment.NewLine+UiLanguage.Text("可在设置 → 按键中修改或关闭保存翻译报告的快捷键。")+(ObservedDetails is null?"":Environment.NewLine+Environment.NewLine+ObservedDetails())+(RemovedPrefixCount is null?"":Environment.NewLine+UiLanguage.FormatTemplate("已移除的半句译文（{0} 条）",RemovedPrefixCount()));
     internal static string EngineLabel(string? adapter)=>adapter switch
     {
         "wolf"=>"WOLF", "unreal"=>"Unreal", "renpy"=>"Ren’Py",
@@ -49,6 +71,7 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
         var s=Sample;
         object? counters=s is null?null:new
         {
+            CurrentScreenStages=s.VisibleTrace.GroupBy(row=>row.Status).ToDictionary(g=>g.Key,g=>g.Count()),
             s.DirectoryTexts,s.DirectoryCachedTexts,s.RuntimeCapturedTexts,s.RuntimeEligibleTexts,s.RuntimeCachedTexts,
             s.CatalogDiscoveredTexts,s.CatalogDeferredTexts,s.ResourcePreparationPending,s.CatalogLocaleUnconfirmed,
             s.RuntimeOutsideDirectory,s.RuntimeOutsideDirectoryCached,s.RuntimeExcludedTexts,s.RuntimeNonTextTexts,

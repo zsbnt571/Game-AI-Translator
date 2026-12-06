@@ -52,8 +52,6 @@ internal sealed class LibrarySectionHeader:Button
 
 public sealed partial class MainForm
 {
-    private readonly LibrarySectionHeader _recentSectionHeading=WpfWorkspace.Enabled ? null! : new("最近使用");
-    private readonly LibrarySectionHeader _mainSectionHeading=WpfWorkspace.Enabled ? null! : new("我的游戏");
     private readonly WorkspaceMenu _sectionMenu=new();
     private int _recentSectionTotal;
 
@@ -65,8 +63,7 @@ public sealed partial class MainForm
             var games=await Task.Run(store.SnapshotAll);if(IsDisposed)return;
             ConfigureLibrarySectionMenu(upper,games);
             if(nativeAnchor is not null){WpfNativeMenus.Show(_sectionMenu,nativeAnchor:nativeAnchor);return;}
-            var anchor=upper?_recentSectionHeading:_mainSectionHeading;
-            if(anchor.Visible||WpfControlCoordinates.HasView(anchor))_sectionMenu.Show(anchor,new Point(0,anchor.Height));
+
         }
         catch(Exception ex){if(!IsDisposed)ShowFusionError(ex);}
     }

@@ -24,9 +24,55 @@ internal static class OwnedGameFiles
         if(new FileInfo(record).Length>65536)throw new IOException("组件记录过大。");
         var r=JsonSerializer.Deserialize<Ledger>(File.ReadAllText(record))??throw new IOException("组件记录无效。");
         bool Hash(string? s)=>s is {Length:64}&&s.All(Uri.IsHexDigit);
-        if(r.Version is not (1 or 2)||r.Exe!=Path.GetFullPath(exe)||r.Files is null||r.Files.Length is <1 or >32||r.Files.Any(f=>f is null)||r.Files.Select(f=>f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=r.Files.Length)throw new IOException("组件记录不属于当前游戏。");
+        if(r.Version is not (1 or 2)||!String.Equals(r.Exe,Path.GetFullPath(exe),StringComparison.OrdinalIgnoreCase)||r.Files is null||r.Files.Length is <1 or >32||r.Files.Any(f=>f is null)||r.Files.Select(f=>f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=r.Files.Length)throw new IOException("组件记录不属于当前游戏。");
         foreach(var f in r.Files){Target(exe,f.Path);if(!Hash(f.After)||f.Before is not null&&!Hash(f.Before)||f.Backup!=BackupName(f.Path,f.Before,r.Version))throw new IOException("组件备份记录无效。");}
         return r;
+    }
+    // A prior restore journal contains hashes for both sides of each original edit.
+    private static Ledger? Prior(string exe,string record)
+    {
+        RecordPath(record);
+        string directory=Path.GetDirectoryName(record)!;
+        if(File.Exists(record)||!Directory.Exists(directory))return null;
+        foreach(string path in Directory.EnumerateFiles(directory,Path.GetFileName(record)+".restored-*").OrderDescending())
+        {
+            var prior=Read(exe,path);
+            bool Matches(Item item)
+            {
+                string current=Target(exe,item.Path),backup=Path.Combine(directory,item.Backup);
+                RecordPath(backup);
+                return File.Exists(current)&&Digest(current)==item.After&&
+                    (item.Before==null||File.Exists(backup)&&Digest(backup)==item.Before);
+            }
+            if(prior.Files.All(Matches))return prior;
+        }
+        return null;
+    }
+    internal static bool HasPrior(string exe,string record)
+    {
+        try{return Prior(exe,record)!=null;}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or JsonException){return false;}
+    }
+    internal static void RecoverPrior(string exe,string record)
+    {
+        if(Prior(exe,record) is not {} prior)return;
+        using var gate=new FileStream(record+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+        if(Prior(exe,record) is not {} verified || verified.Payload!=prior.Payload)return;
+        BackupComponents(exe,verified.Files.ToDictionary(f=>f.Path,f=>f.After));
+        using var output=new FileStream(record,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        JsonSerializer.Serialize(output,verified);output.Flush(true);
+    }
+    internal static void BackupComponents(string exe,IReadOnlyDictionary<string,string> hashes)
+    {
+        string key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(exe).ToUpperInvariant())));
+        string destination=Path.Combine(AppDataPaths.Root,"component-backups",key,Guid.NewGuid().ToString("N"));
+        foreach(var (relative,hash) in hashes)
+        {
+            string source=Target(exe,relative),copy=Path.Combine(destination,Path.GetRelativePath(Path.GetDirectoryName(Path.GetFullPath(exe))!,source));
+            RecordPath(copy);Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            File.Copy(source,copy);
+            if(Digest(copy)!=hash||Digest(source)!=hash)throw new IOException("组件备份失败，未安装。");
+        }
     }
     internal static bool Installed(string exe,string record,string payload)
     {

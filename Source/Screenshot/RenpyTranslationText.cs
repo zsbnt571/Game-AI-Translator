@@ -202,6 +202,12 @@ internal static class RenpyTranslationText
                 end++;
             }
             string code=value[i..end];
+            if(opening=='[' && Regex.IsMatch(code,@"^\[[\p{L}\p{N} ,’'…:;!?.。！？-]+\]$") &&
+                (Regex.IsMatch(code,@"\p{L}\s+\p{L}")||Regex.IsMatch(code,@"[.!?。！？…]\]$")) &&
+                !Regex.IsMatch(code,@"^\[[a-zA-Z_]\w*\s+(?:(?:not\s+in|is\s+not|in|is|or|and)\s+[a-zA-Z_]\w*|if\s+\w+\s+else\s+\w+)\]$",RegexOptions.CultureInvariant))
+            {
+                text.Append(code);i=end-1;continue;
+            }
             var argument=opening=='[' && current.Value is {Count:>0} ? DisplayArgument(code):null;
             if(argument is {Success:true} && current.Value!.Contains(argument.Groups["fn"].Value))
             {

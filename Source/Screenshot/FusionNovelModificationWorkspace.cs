@@ -4,69 +4,17 @@ namespace ScreenshotTranslationUiTester;
 
 public sealed partial class MainForm
 {
-    private Control? _novelModificationPanel;
-    private readonly Label _novelDataStatus=WpfWorkspace.Enabled ? null! : WorkspaceLabel(""),_novelDataFeedback=WpfWorkspace.Enabled ? null! : WorkspaceLabel("");
-    private readonly TextBox _novelDataSearch=WpfWorkspace.Enabled ? null! : new(){Width=240,PlaceholderText=UiLanguage.Text("搜索变量名称")},_novelDataValue=WpfWorkspace.Enabled ? null! : new(){Width=220,AccessibleName="修改后的值"};
-    private readonly DataGridView _novelDataGrid=WpfWorkspace.Enabled ? null! : new WorkspaceDataGrid(){Height=300,Dock=DockStyle.Top,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,RowHeadersVisible=false,MultiSelect=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill};
-    private Button? _novelStart,_novelRefresh,_novelApply,_novelLock,_novelUnlock,_novelUndo;
     private bool _novelBusy;private string? _novelPath;private int _novelGeneration;private JsonElement[] _novelRows=[];
     private readonly Dictionary<string,Dictionary<string,string>> _wolfNumericNames=new(StringComparer.OrdinalIgnoreCase);
     private static bool NovelModification(GameInfo? game)=>game?.AdapterId is "web-tyrano" or "web-vnmaker" or "web-choicescript" or "yukar-bakin" or "wolf";
     private GameDataSession? NovelSession()=>_selectedGame is {} g?_embeddedTranslationSessions.GetValueOrDefault(g.ExePath):null;
-    private Control BuildNovelModificationWorkspace()
-    {
-        var panel=WorkspaceColumn();panel.AutoSize=true;panel.Dock=DockStyle.Top;
-        _novelStart=IconButton("修改并启动","play",async(_,_)=>await NovelCommandAsync("start"),true,136);
-        _novelRefresh=IconButton("刷新数据","refresh",async(_,_)=>await NovelCommandAsync("refresh"),false,120);
-        WorkspaceAdd(panel,WorkspaceRow(_novelStart,_novelRefresh,SearchField(_novelDataSearch,"search")));
-        WorkspaceAdd(panel,_novelDataStatus);WorkspaceAdd(panel,_novelDataFeedback);
-        _novelDataGrid.Columns.Add("name","变量名称");_novelDataGrid.Columns.Add("value","当前值");_novelDataGrid.Columns.Add("locked","锁定");
-        _novelDataGrid.Columns[0].FillWeight=55;_novelDataGrid.Columns[1].FillWeight=35;_novelDataGrid.Columns[2].FillWeight=10;
-        foreach(DataGridViewColumn column in _novelDataGrid.Columns)column.SortMode=DataGridViewColumnSortMode.NotSortable;
-        ((WorkspaceDataGrid)_novelDataGrid).ApplyPalette();WorkspaceAdd(panel,_novelDataGrid);
-        _novelApply=IconButton("应用修改","check",async(_,_)=>await NovelCommandAsync("dataSet"),true,116);
-        _novelLock=IconButton("锁定此值","lock",async(_,_)=>await NovelCommandAsync("dataLock"),false,116);
-        _novelUnlock=IconButton("解除锁定","unlock",async(_,_)=>await NovelCommandAsync("dataUnlock"),false,116);
-        _novelUndo=IconButton("撤销上次","back",async(_,_)=>await NovelCommandAsync("dataUndo"),false,116);
-        WorkspaceAdd(panel,WorkspaceRow(WorkspaceLabel("修改后的值"),SearchField(_novelDataValue,"edit"),_novelApply,_novelLock,_novelUnlock,_novelUndo));
-        WorkspaceAdd(panel,WorkspaceLabel("修改当前运行中的变量。开关填写 true 或 false；进度请按游戏原有方式保存。读档或切换数据后请重新刷新。"));
-        BuildNovelStateWorkspace(panel);
-        _novelDataSearch.TextChanged+=(_,_)=>FilterNovelRows();
-        _novelDataGrid.SelectionChanged+=(_,_)=>{if(_novelDataGrid.CurrentRow?.Tag is JsonElement row)NovelValueInput=NovelValue(row.GetProperty("value"));RenderNovelModificationState();};
-        return panel;
-    }
     private static string NovelValue(JsonElement value)=>value.ValueKind==JsonValueKind.String?value.GetString()??"":value.GetRawText();
     private void FilterNovelRows()
     {
-        if(WpfWorkspace.Enabled){FilterNativeNovelRows();return;}
-        string? previous=(_novelDataGrid.CurrentRow?.Tag as JsonElement?)?.GetProperty("name").GetString();
-        _novelDataGrid.Rows.Clear();string search=_novelDataSearch.Text.Trim();
-        foreach(var row in _novelRows)
-        {
-            string name=row.GetProperty("name").GetString()??"";if(search.Length>0&&!name.Contains(search,StringComparison.OrdinalIgnoreCase))continue;
-            int n=_novelDataGrid.Rows.Add(name,NovelValue(row.GetProperty("value")),row.GetProperty("locked").GetBoolean()?"已锁定":"");_novelDataGrid.Rows[n].Tag=row;
-            if(name==previous)_novelDataGrid.CurrentCell=_novelDataGrid.Rows[n].Cells[0];
-        }
-        if(_novelDataGrid.CurrentRow is null&&_novelDataGrid.Rows.Count>0)_novelDataGrid.CurrentCell=_novelDataGrid.Rows[0].Cells[0];
-        if(_novelDataGrid.CurrentRow?.Tag is JsonElement current)NovelValueInput=NovelValue(current.GetProperty("value"));
-        RenderNovelModificationState();
-    }
+FilterNativeNovelRows();    }
     private void RenderNovelModificationState()
     {
-        if(WpfWorkspace.Enabled){RenderNativeNovelState();return;}
-        if(_novelStart is null)return;
-        var game=_selectedGame;
-        bool changed=!SameGame(_novelPath,game?.ExePath);
-        if(changed){_novelPath=game?.ExePath;_novelRows=[];_novelDataGrid.Rows.Clear();NovelDataFeedback="";}
-        var session=NovelSession();bool connected=session?.Connection.Connected==true,active=connected&&session!.Enabled;
-        _novelDataStatus.Text=NovelConnectionStatus(game,connected,active);
-        _novelStart.Text=connected?active?"关闭修改":"开启修改":"开启修改并启动";
-        _novelStart.Enabled=CanStartNovelModification(game,connected);
-        _novelRefresh!.Enabled=active&&!_novelBusy;_novelUndo!.Enabled=active&&!_novelBusy;
-        bool selected=active&&!_novelBusy&&_novelDataGrid.CurrentRow?.Tag is JsonElement;
-        _novelApply!.Enabled=selected;_novelLock!.Enabled=selected;_novelUnlock!.Enabled=selected;_novelDataValue.Enabled=selected;
-        RenderNovelState(connected,changed);
-    }
+RenderNativeNovelState();    }
     private static JsonElement AnnotateNovelRows(JsonElement source,Dictionary<string,string>? names)
     {
         var annotated=JsonNode.Parse(source.GetRawText())!;
@@ -92,12 +40,10 @@ public sealed partial class MainForm
     {
         if(_selectedGame is not {} game||!NovelModification(game))return;
         if(operation=="start"&&!CanStartNovelModification(game,NovelSession()?.Connection.Connected==true))return;
-        if(WpfWorkspace.Enabled)EnsureNovelSessionView(game);
+        EnsureNovelSessionView(game);
         if((operation is "maps" or "events")&&game.AdapterId=="wolf")
         {
-            if(WpfWorkspace.Enabled){RememberNovelSelection();NativeNovel.Scope=operation;_novelRefreshPending=false;RenderNativeNovelState();return;}
-            var dialog=new NativeWolfMapDialog(game.ExePath,SelectNativeWolfMapVariables,operation=="events");dialog.Show(this);return;
-        }
+RememberNovelSelection();NativeNovel.Scope=operation;_novelRefreshPending=false;RenderNativeNovelState();return;        }
         var snapshotRequest=NovelSnapshotRequest(game);string requestKey=snapshotRequest.ToJsonString();string signature=NativeNovel.Scope+"|"+requestKey;
         if(_novelBusy){if(operation is "navigate" or "refresh"&&signature!=_novelRequestKey){_novelRefreshPending=true;RenderNovelModificationState();}return;}
         if(operation=="navigate"&&_novelRowsKey==signature&&NovelSession() is {} existing&&ReferenceEquals(_novelSnapshotConnection,existing.Connection)&&_novelSnapshotsCache.TryGet(game.ExePath,existing.Connection,snapshotRequest,out _,out bool recent)&&recent)return;
@@ -109,7 +55,7 @@ public sealed partial class MainForm
         try
         {
             if(operation=="start"&&(session is null||!session.Connection.Connected))
-            {await RunGameActionForAsync(game,"modify");session=_embeddedTranslationSessions.GetValueOrDefault(game.ExePath);if(session?.Connection.Connected!=true)return;if(WpfWorkspace.Enabled)EnsureNovelSessionView(game);operationId=++_novelOperation;_novelBusy=true;_novelRequestKey=signature;}
+            {await RunGameActionForAsync(game,"modify");session=_embeddedTranslationSessions.GetValueOrDefault(game.ExePath);if(session?.Connection.Connected!=true)return;EnsureNovelSessionView(game);operationId=++_novelOperation;_novelBusy=true;_novelRequestKey=signature;}
             else if(operation=="start"&&session is not null)
             {
                 bool next=!session.Enabled;
@@ -138,7 +84,7 @@ public sealed partial class MainForm
             if(operation.StartsWith("data",StringComparison.Ordinal))
             {
                 if(!ReferenceEquals(_novelSnapshotConnection,session.Connection)||!Current())throw new IOException("游戏连接已变化，请刷新数据后再修改。");
-                if(WpfWorkspace.Enabled&&operation!="dataUndo"&&!NovelRowsReady)throw new IOException("正在切换分类，请等当前分类的数据读取完成后再修改。");
+                if((operation!="dataUndo")&&!NovelRowsReady)throw new IOException("正在切换分类，请等当前分类的数据读取完成后再修改。");
                 var request=new JsonObject{["op"]=operation,["generation"]=_novelGeneration};
                 if(operation!="dataUndo")
                 {

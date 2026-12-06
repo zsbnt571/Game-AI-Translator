@@ -131,7 +131,7 @@ module FusionRgss157
       attr=@api[:attr].call(path(name)); attr!=-1 && attr!=0xffffffff && (attr&16)==0 && (attr&1024)==0
     end
     def read(name,limit)
-      raise IOError,'Session read limit' unless limit.is_a?(Integer) && limit>0 && limit<=1048576
+      raise IOError,'Session read limit' unless limit.is_a?(Integer) && limit>0 && limit<=(name=='startup.bin' ? 6291456 : 1048576)
       unless @wide
         p=File.join(@folder,name); return nil unless File.file?(p) && File.size(p)<=limit
         value=File.open(p,'rb') { |f| f.read(limit+1) }; return value.size<=limit ? value : nil
@@ -168,6 +168,14 @@ module FusionRgss157
       @api[:delete].call(temp) unless okay
       okay
     end
+    def consume_startup
+      return unless file?('startup.bin')
+      if @wide then @api[:delete].call(path('startup.bin'))
+      else File.delete(File.join(@folder,'startup.bin'))
+      end
+    rescue StandardError
+      nil
+    end
     def entries
       return Dir.entries(@folder) unless @wide
       buffer="\0"*592; handle=@api[:first].call(path('request-*.json'),buffer)
@@ -189,11 +197,12 @@ module FusionRgss157
   end
   @folder=ENV['FUSION_RGSS_SESSION']; @secret=ENV['FUSION_RGSS_SECRET']; @enabled=ENV['FUSION_RGSS_TRANSLATION']=='1'
   @files=SessionFiles.new(@folder,ENV['FUSION_RGSS_SESSION_UTF16_HEX'])
+  @opening_health=nil; @opening_pages=[]; @opening_until=Time.now; @opening_source=nil; @opening_pair=nil
   @cache={}; @seen={}; @owners={}; @bytes=0; @epoch=1; @busy=false; @pending=nil; @reply=nil; @last=0; @stopped=false; @dirty=[]; @draws=0; @font_blocked=0; @limited=0
   @mutex=defined?(Mutex) ? Mutex.new : nil; @font_name=nil; @settling={}
   @font_pool={}; @metrics={}; @changed={}; @invalidate_all=false; @custom_font=false
   @independent_font=ENV['FUSION_GAME_FONT_INDEPENDENT']=='1'
-  @formatted_alias={}
+  @formatted_alias={}; @paint_forms={}; @paint_results={}
   @role_contract='fusion-character-runtime-1'; @role_enabled=false; @role_serial=0; @role_bindings={}; @role_facts={}
   def self.role_reset(enabled=false)
     @role_enabled=enabled; @role_bindings={}; @role_facts={}; @invalidate_all=true
@@ -286,13 +295,17 @@ module FusionRgss157
   end
   def self.role_replay(bitmap,state)
     binding=@role_bindings[bitmap.object_id]
-    return false unless @role_enabled && role_live(binding)
-    target=binding[3] || @cache[binding[2]['source']]
+    source=nil; target=nil
+    if @role_enabled && role_live(binding)
+      source=binding[2]['source']; target=binding[3] || @cache[source]
+    elsif visible_message && @visible_message && @visible_message[0].respond_to?(:contents) && @visible_message[0].contents.equal?(bitmap)
+      source=@visible_message[3]; target=@cache[source] || paragraph_translation(source)
+    end
     return false unless target && target !~ /[\\<>\x00-\x09\x0b-\x1f]/
     rows=state[2]; return false if rows.empty? || rows.any? { |row| row[0]!=:draw_text || (row[1][row[1][0].is_a?(Rect) ? 2 : 5] || 0)!=0 || font_key(row[2])!=font_key(rows[0][2]) }
     # Exact complete glyph sequence rejects partial pages and unrelated text.
     visible=rows.collect { |row| row[1][row[1][0].is_a?(Rect) ? 1 : 4] }.join
-    return false unless visible==binding[2]['source'].gsub(/\n/,'')
+    return false unless visible==source.gsub(/\n/,'')
     rects=rows.collect { |row| a=row[1]; a[0].is_a?(Rect) ? a[0] : Rect.new(a[0],a[1],a[2],a[3]) }
     x=rects.collect { |r| r.x }.min; y=rects.collect { |r| r.y }.min; height=rects[0].height; width=bitmap.width-x
     return false unless height>0 && width>0 && rects.all? { |r| r.height==height }
@@ -307,6 +320,11 @@ module FusionRgss157
     end
     return false if lines.size*height>bitmap.height-y || lines.any? { |line| bitmap.text_size(line).width>width }
     lines.each_with_index { |line,n| draw(bitmap,[x,y+n*height,width,height,line],false) }
+    if @page_finished && !@page_swapped
+      delay=((Time.now-@page_finished)*1000).round
+      @opening_pages << {'result'=>@opening_source ? 'readyAtFinish' : 'late','ms'=>delay,'text'=>(@visible_message && @visible_message[3])} if @opening_pages.size<512
+      @page_swapped=true
+    end
     @draws+=1; true
   end
   # Render pacing is owned by Graphics.update in all three native RGSS APIs.
@@ -444,6 +462,81 @@ module FusionRgss157
   rescue StandardError
     nil
   end
+  # VX Ace runs each message in its own Fiber and resumes it once per frame.
+  # Yield only that Fiber; keep maps, audio, input and window updates live.
+  # Sample once per native Input.update, including frames before the new page.
+  def self.sample_opening_input
+    # VX Ace has no native mouse button in Input. Read only the active game
+    # window's left button; ports without Win32API still use their Input mapping.
+    if @enabled && defined?(Win32API) && @opening_mouse_api!=false
+      begin
+        @opening_mouse_api ||= [Win32API.new('user32','GetActiveWindow','','l'),
+          Win32API.new('user32','GetForegroundWindow','','l'),Win32API.new('user32','GetKeyState','i','i')]
+        active=@opening_mouse_api[0].call
+        focused=active!=0 && active==@opening_mouse_api[1].call
+        down=focused && (@opening_mouse_api[2].call(1) & 0x8000)!=0
+        @mouse_trigger=down && @mouse_focused && @mouse_frames.nil?
+        @mouse_frames=down ? (@mouse_frames || -1)+1 : nil
+        @mouse_focused=focused
+      rescue StandardError
+        @opening_mouse_api=false; @mouse_frames=nil; @mouse_trigger=false
+      end
+    end
+    if defined?(Input) && Input.press?(:C)
+      @confirm_frames=Input.trigger?(:C) ? 0 : (@confirm_frames || -1)+1
+    else
+      @confirm_frames=nil
+    end
+  end
+  def self.opening_skip_mode?(window,msg)
+    [window,msg,(defined?($game_system) && $game_system)].any? do |owner|
+      owner && [:skip_mode?,:skipping?,:auto_skip?,:fast_forward?].any? do |name|
+        owner.respond_to?(name) && owner.method(name).arity==0 && owner.send(name)==true
+      end
+    end
+  end
+  def self.open_dialogue(window)
+    return yield unless @enabled && defined?(Fiber) && (Thread.current[:fusion250_message_owner].equal?(window) || (Fiber.respond_to?(:current) && window.instance_variable_get(:@fiber).equal?(Fiber.current)))
+    msg=defined?($game_message) && $game_message
+    return yield unless msg && msg.respond_to?(:fusion157_all_text)
+    return yield if (msg.respond_to?(:choice?) && msg.choice?) || (msg.respond_to?(:num_input?) && msg.num_input?) || (msg.respond_to?(:item_choice?) && msg.item_choice?) || (msg.respond_to?(:scroll_mode) && msg.scroll_mode)
+    return yield if defined?($game_party) && $game_party && $game_party.respond_to?(:in_battle) && $game_party.in_battle
+    raw=msg.fusion157_all_text; source=capture(raw); return yield unless source
+    @opening_source=source; @visible_message=[window,msg,raw.dup,source]
+    @page_finished=nil; @page_swapped=false
+    target=@cache[source] || @cache[raw] || paragraph_translation(source)
+    skip=(@confirm_frames && @confirm_frames>=24) || (@mouse_frames && @mouse_frames>=24) || opening_skip_mode?(window,msg)
+    if skip
+      cached=target && target!=source
+      @opening_pages << {'result'=>cached ? 'skipTranslated' : 'skipOriginal','ms'=>0,'text'=>source} if @opening_pages.size<512
+      if cached
+        @opening_pair=[raw,target]; @page_swapped=true
+        window.instance_variable_set(:@line_show_fast,true)
+      end
+    end
+    value=yield
+    @page_finished=Time.now
+    @opening_pages << {'result'=>'observedFinish','text'=>source,'ready'=>!!(target && target!=source)} if !@page_swapped && @opening_pages.size<512
+    replay(window.contents,true) if !@page_swapped && window.respond_to?(:contents) && @owners[window.contents.object_id]
+    value
+  ensure
+    if source then @opening_source=nil; @opening_pair=nil; end
+  end
+  # The native message fiber can return from process_all_text before the player
+  # dismisses the page. Keep identity only while the same window owns that text.
+  def self.visible_message
+    return @opening_source if @opening_source
+    layer,msg,raw,source=@visible_message
+    return nil unless layer
+    if !@enabled || (layer.respond_to?(:disposed?) && layer.disposed?) || (layer.respond_to?(:visible) && !layer.visible) || (layer.respond_to?(:openness) && layer.openness==0) || !defined?($game_message) || !$game_message.equal?(msg) || msg.fusion157_all_text!=raw
+      @visible_message=nil
+      return nil
+    end
+    source
+  end
+  def self.message_value(raw)
+    @opening_pair && @opening_pair[0]==raw ? @opening_pair[1] : raw
+  end
   def self.capture(s)
     return nil if @stopped
     t=utf8(s); return nil unless t && t.unpack('U*').size>1 && t.size<=24000 && t.unpack('U*').any? { |c| c>=128 || (c>=65 && c<=90) || (c>=97 && c<=122) }
@@ -454,33 +547,102 @@ module FusionRgss157
   def self.text(s)
     source=capture(s); source && @enabled && @cache[source] ? @cache[source] : s
   end
-  # Compare complete display paragraphs across uniform color decoration. Do not
-  # strip inline formatting, variables, event commands, pictures or timing tags.
+  # Source identity remains verbatim; these projections are only used for a
+  # complete formatted paragraph that has actually been drawn.
+  PAINT_CODE=/\\\\|[\\\e](?:[a-z]+(?:\[[^\]\r\n]*\]|<[^>\r\n]*>)?|[.!|><^{}$])|<\/?[a-z][^>\r\n]{0,160}>/i
+  def self.paint_key(s)
+    s.unpack('U*').reject { |c| (9..13).include?(c) || [32,160,0x1680,0x2028,0x2029,0x202f,0x205f,0x3000,0xfeff].include?(c) || (0x2000..0x200a).include?(c) }.pack('U*')
+  end
+  def self.paint_value(token)
+    t=token.sub(/\A\e/,'\\')
+    return '\\' if t=='\\\\'
+    return '' if t =~ /\A(?:\\(?:C|I|FS|OC|OW)\[\d+\]|\\[.!|><^{}$]|<\/?(?:WordWrap|br)>|<c(?:2|3)?=[0-9a-f,# ]+>|<\/c(?:2|3)?>)\z/i
+    if t =~ /\A\\([NVP])\[(\d+)\]\z/i
+      kind=$1.upcase; id=$2.to_i
+      case kind
+      when 'V' then v=defined?($game_variables) && $game_variables ? $game_variables[id] : nil; return v.nil? ? nil : v.to_s
+      when 'N' then actor=defined?($game_actors) && $game_actors ? $game_actors[id] : nil
+      when 'P' then actor=defined?($game_party) && $game_party && $game_party.respond_to?(:members) && id>0 ? $game_party.members[id-1] : nil
+      end
+      return actor && actor.respond_to?(:name) ? actor.name.to_s : nil
+    end
+    return Vocab.currency_unit.to_s if t =~ /\A\\G\z/i && defined?(Vocab) && Vocab.respond_to?(:currency_unit)
+    nil
+  rescue StandardError
+    nil
+  end
+  def self.paint_parts(s)
+    pieces=['']; tokens=[]
+    s.split(/(#{PAINT_CODE.source})/i,-1).each_with_index do |part,i|
+      if i%2==0 then pieces[-1]+=part
+      else
+        value=paint_value(part)
+        if value.nil? then pieces << ''; tokens << part
+        else pieces[-1]+=value
+        end
+      end
+    end
+    [pieces,tokens]
+  end
   def self.paragraph(s)
     t=utf8(s); return nil unless t
-    t=t.sub(/\A(?:(?:\\[cC]|\e[cC])\[[0-9]+\]|<c(?:2|3)?=[0-9a-fA-F,# ]+>)+/,'')
-    t=t.sub(/(?:<\/c(?:2|3)?>)+\z/,'')
-    return nil if t =~ /[\\<>\x00-\x08\x0b-\x1f]/
-    t=t.gsub(/[ \t\r\n]+/,' ').strip
-    t.empty? ? nil : t
+    pieces,tokens=paint_parts(t)
+    return nil unless tokens.empty?
+    visible=pieces[0].gsub(/[ \t\r\n]+/,' ').strip
+    visible.empty? ? nil : visible
   end
   def self.cache_pair(source,target)
     @changed[source]=true if @cache[source]!=target
     @cache[source]=target
-    plain=paragraph(source); translated=paragraph(target)
-    return unless plain && translated
-    previous=@formatted_alias[plain]
-    # Conflicting decorated entries must not choose a translation arbitrarily.
-    if previous==false || (previous && previous[0]!=source && previous[1]!=translated)
-      @formatted_alias[plain]=false
-    else @formatted_alias[plain]=[source,translated]
+    @paint_results={}
+    runtime_code=lambda { |s| (s.scan(PAINT_CODE)).any? { |t| t =~ /\A[\\\e](?:[NPV]\[|G\z)/i || paint_value(t).nil? } }
+    if runtime_code.call(source) || runtime_code.call(target)
+      @paint_forms[source]=target
+      @paint_dynamic_changed=true
+    else
+      rendered=paragraph(source)
+      if rendered
+        k=paint_key(rendered); previous=@formatted_alias[k]
+        @formatted_alias[k]=previous && previous!=source || previous==false ? false : source
+        @changed[k]=true
+      end
     end
-    @changed[plain]=true if previous!=@formatted_alias[plain]
+  end
+  def self.paint_captures(pieces,tokens,visible)
+    keys=pieces.collect { |p| paint_key(p) }; key=paint_key(visible)
+    return keys[0]==key ? {} : nil if tokens.empty?
+    return nil if keys[-1].empty? || key[0,keys[0].size]!=keys[0]
+    pos=keys[0].size; values={}
+    tokens.each_with_index do |token,i|
+      literal=keys[i+1]; return nil if literal.empty?
+      at=key.index(literal,pos); return nil unless at
+      return nil if key.index(literal,at+1)
+      # Reinsert the actual spaces inside a substituted name or variable.
+      glyphs=visible.unpack('U*'); offsets=[]
+      glyphs.each_with_index { |c,j| offsets << j unless paint_key([c].pack('U')).empty? }
+      values[token]=at>pos ? glyphs[offsets[pos]..offsets[at-1]].pack('U*') : ''
+      pos=at+literal.size
+    end
+    pos==key.size ? values : nil
   end
   def self.paragraph_translation(source)
-    direct=@cache[source]
-    return paragraph(direct) if direct
-    entry=@formatted_alias[source]; entry ? entry[1] : nil
+    return nil unless source
+    frame=defined?(Graphics) && Graphics.respond_to?(:frame_count) ? Graphics.frame_count : nil
+    if frame.nil? || frame!=@paint_frame then @paint_results={}; @paint_frame=frame; end
+    return @paint_results[source] if @paint_results.has_key?(source)
+    raw=@formatted_alias[paint_key(source)]
+    return nil if raw==false
+    target=raw ? paragraph(@cache[raw]) : nil
+    @paint_forms.each do |candidate,text|
+      pieces,tokens=paint_parts(candidate)
+      captures=paint_captures(pieces,tokens,source)
+      next unless captures
+      if raw && raw!=candidate then target=nil; break; end
+      raw=candidate
+      target=text.gsub(PAINT_CODE) { |code| paint_value(code) || captures[code] || '' }
+    end
+    @paint_results.clear if @paint_results.size>=256
+    @paint_results[source]=target
   end
   # Some RGSS message windows expand player names and line breaks before asking
   # the renderer to lay out glyphs. Apply an exact cached message at that boundary.
@@ -539,7 +701,7 @@ module FusionRgss157
     return chars if chars.any? { |ch| ch[0] =~ /[\x00-\x09\x0b-\x1f]/ }
     # A clipped measurement is not a complete paragraph; never fit undisplayed
     # source text into the visible prefix or drop it from the cache identity.
-    return chars unless chars.collect { |ch| ch[0] }.join.gsub(/\s/,'')==source.gsub(/\s/,'')
+    return chars unless paint_key(chars.collect { |ch| ch[0] }.join)==paint_key(source)
     lines=[]; by_y={}; width=0
     chars.each do |ch|
       next if ch[0] =~ /\A\s*\z/
@@ -561,32 +723,66 @@ module FusionRgss157
   rescue StandardError
     chars
   end
+  PAINT_OPEN=[40,91,123,0xff08,0xff3b,0xff5b,0x300c,0x300e,0x3010,0x3014,0x3008,0x300a,0xab,0x2039,0x201c,0x2018,0x201e,0x201a,0xbf,0xa1]
+  PAINT_CLOSE=[46,44,33,63,59,58,41,93,125,37,0x3001,0x3002,0xff0c,0xff01,0xff1f,0xff1b,0xff1a,0xff09,0xff3d,0xff5d,0x300d,0x300f,0x3011,0x3015,0x3009,0x300b,0x201d,0x2019,0xbb,0x203a,0x2026]
+  def self.paint_wrap(bitmap,target,width,slots)
+    units=[]; space=''; prefix=''; word=''
+    add=lambda { |chunk| units << [space,prefix+chunk]; space=''; prefix='' }
+    chars=target.unpack('U*'); german_quote=false
+    chars.each_with_index do |c,i|
+      ch=[c].pack('U')
+      if [39,0x2019,45].include?(c) && word!='' && i+1<chars.size && !paint_key([chars[i+1]].pack('U')).empty?
+        word+=ch; next
+      end
+      closing=PAINT_CLOSE.include?(c) || [34,39].include?(c) && space=='' && prefix=='' && (word!='' || !units.empty?) || (c==0x201c && german_quote)
+      if c==0x201e then german_quote=true; elsif c==0x201c && closing then german_quote=false; end
+      atomic=(0x3005..0x30ff).include?(c) || (0x3400..0x9fff).include?(c) || (0xf900..0xfaff).include?(c) || (0x20000..0x323af).include?(c)
+      white=paint_key(ch).empty?
+      if white || closing || PAINT_OPEN.include?(c) || [34,39].include?(c) || atomic
+        if word!='' then add.call(word); word=''; end
+        if white then if prefix=='' then space+=ch; else prefix+=ch; end
+        elsif closing && !units.empty? && prefix=='' then units[-1][1]+=space+ch; space=''
+        elsif atomic then add.call(ch)
+        else prefix+=ch
+        end
+      else word+=ch
+      end
+    end
+    add.call(word) unless word.empty? && prefix.empty?
+    fit=lambda do |limit|
+      lines=[]; line=''
+      units.each do |separator,unit|
+        combined=line.empty? ? unit : line+separator+unit
+        if !line.empty? && bitmap.text_size(combined).width>limit then lines << line; line=unit
+        else line=combined
+        end
+      end
+      lines << line unless line.empty?
+      lines
+    end
+    result=fit.call(width)
+    if result.size>slots
+      low=width; high=[width,bitmap.text_size(target).width.ceil].max
+      while high-low>1
+        mid=(low+high)/2
+        if fit.call(mid).size>slots then low=mid; else high=mid; end
+      end
+      result=fit.call(high)
+    end
+    result
+  end
   def self.paragraph_layout(bitmap,binding)
     return nil unless @enabled
     target=paragraph_translation(binding[0]); return nil unless target && target!=binding[0]
     cjk=target.unpack('U*').any? { |c| c>=128 }; return nil if cjk && !@font_name
     previous=binding[3]; return previous[1] if previous && previous[0]==target
-    letters=target.unpack('U*'); lines=binding[1]; total=lines.inject(0) { |n,line| n+line[3] }; used=0; start=0; segments=[]
-    # Match original display rows/pages without altering the engine's typewriter
-    # indices or page pauses. All cached text is apportioned once, before drawing.
-    lines.each_with_index do |line,index|
-      used+=line[3]; finish=index==lines.size-1 ? letters.size : (letters.size*used.to_f/total).round
-      segments << (letters[start...finish] || []).pack('U*')
-      start=finish
-    end
-    # Keep closing punctuation with the preceding text instead of placing a
-    # lone full stop on a later original row/page.
-    (1...segments.size).each do |index|
-      tail=segments[index].unpack('U*')
-      while !tail.empty? && [33,37,41,44,46,58,59,63,93,125,0x2026,0x3001,0x3002,0x300d,0x300f,0x3011,0xff01,0xff09,0xff0c,0xff1a,0xff1b,0xff1f].include?(tail[0])
-        segments[index-1] << [tail.shift].pack('U')
-      end
-      segments[index]=tail.pack('U*')
-    end
+    lines=binding[1]
+    width=lines.collect { |line| [binding[2]-(line[0]-lines[0][0])-4,1].max }.min
+    segments=paint_wrap(bitmap,target,width,lines.size)
     saved=font_copy(bitmap.font); result=[]
     begin
       lines.each_with_index do |line,index|
-        template=line[4].dup; template[0]=segments[index]; template[1]=line[0]; template[2]=line[1]; template[3]=[binding[2]-(line[0]-lines[0][0])-4,1].max
+        template=line[4].dup; template[0]=segments[index] || ''; template[1]=line[0]; template[2]=line[1]; template[3]=[binding[2]-(line[0]-lines[0][0])-4,1].max
         template[12]=(cjk || @custom_font) ? @font_name : template[12]; template[13]=[template[13],line[2]].min
         measure=font_copy(saved); measure.name=template[12]; measure.size=template[13]; measure.bold=template[6]; measure.italic=template[7]
         bitmap.font=measure; bitmap.font.name=measure.name
@@ -818,12 +1014,16 @@ module FusionRgss157
   end
   def self.replay(bitmap,translate)
     state=@owners[bitmap.object_id]; return unless state && state[1] && !bitmap.disposed?
+    translate=false if @opening_source && !@page_finished && !@page_swapped && @visible_message && @visible_message[0].respond_to?(:contents) && @visible_message[0].contents.equal?(bitmap)
     saved=font_copy(bitmap.font); was_busy=@busy; @busy=true
     begin
       bitmap.clear; bitmap.blt(0,0,state[1],Rect.new(0,0,bitmap.width,bitmap.height))
       state[8]={}
       stable=!@settling[bitmap.object_id] || Time.now-@settling[bitmap.object_id]>=0.12
-      draw_rows(bitmap,state[2],translate,stable) unless translate && role_replay(bitmap,state)
+      unless translate && role_replay(bitmap,state)
+        message_surface=visible_message && @visible_message && @visible_message[0].respond_to?(:contents) && @visible_message[0].contents.equal?(bitmap)
+        draw_rows(bitmap,state[2],translate && !message_surface,stable)
+      end
       state[7]=translate
     ensure bitmap.font=saved; @busy=was_busy
     end
@@ -911,7 +1111,7 @@ module FusionRgss157
   def self.fail_display(error,bitmap=nil)
     diagnostic(error) unless @failure
     @failure='A display operation could not be refreshed; original text is retained.'
-    @enabled=false; @cache={}; @formatted_alias={}; @epoch+=1; @dirty=@owners.keys
+    @visible_message=nil; @enabled=false; @cache={}; @formatted_alias={}; @paint_forms={}; @paint_results={}; @epoch+=1; @dirty=@owners.keys
     if bitmap
       begin replay(bitmap,false)
       rescue StandardError
@@ -1001,7 +1201,37 @@ module FusionRgss157
     if defined?(Game_Message) && Game_Message.method_defined?(:all_text) && !Game_Message.method_defined?(:fusion157_all_text)
       Game_Message.class_eval do
         alias_method :fusion157_all_text,:all_text
-        def all_text; value=fusion157_all_text; FusionRgss157.capture(value); value; end
+        def all_text; value=fusion157_all_text; FusionRgss157.capture(value); FusionRgss157.message_value(value); end
+      end
+    end
+    if defined?(Input) && defined?(Window_Message) && Window_Message.method_defined?(:fiber_main) && !Input.respond_to?(:fusion251_update)
+      class << Input
+        alias_method :fusion251_update,:update
+        def update
+          result=fusion251_update
+          FusionRgss157.sample_opening_input
+          result
+        end
+      end
+    end
+    if defined?(Window_Message) && Window_Message.method_defined?(:fiber_main) && !Window_Message.method_defined?(:fusion250_fiber_main)
+      Window_Message.class_eval do
+        alias_method :fusion250_fiber_main,:fiber_main
+        def fiber_main
+          previous=Thread.current[:fusion250_message_owner]
+          Thread.current[:fusion250_message_owner]=self
+          begin; fusion250_fiber_main
+          ensure; Thread.current[:fusion250_message_owner]=previous
+          end
+        end
+      end
+    end
+    if defined?(Window_Message) && Window_Message.method_defined?(:process_all_text) && !Window_Message.method_defined?(:fusion250_process_all_text)
+      Window_Message.class_eval do
+        alias_method :fusion250_process_all_text,:process_all_text
+        def process_all_text
+          FusionRgss157.open_dialogue(self) { fusion250_process_all_text }
+        end
       end
     end
     if defined?(Window_Message) && Window_Message.method_defined?(:convert_escape_characters) && !Window_Message.method_defined?(:fusion135_role_convert)
@@ -1027,8 +1257,8 @@ module FusionRgss157
       end
       if @enabled
         sources=plan(state[0])[2]
-        sources.each_key { |source| capture(source) unless @formatted_alias[source] }
-        replay(state[0],true) if role_live(@role_bindings[id]) || (@custom_font && @independent_font) || state[9] || sources.keys.any? { |source| @cache.has_key?(source) || (state[8] && paragraph_translation(source)) }
+        sources.each_key { |source| capture(source) unless paragraph_translation(source) }
+        replay(state[0],true) if (@visible_message && visible_message && @visible_message[0].respond_to?(:contents) && @visible_message[0].contents.equal?(state[0]) && @cache[@visible_message[3]]) || role_live(@role_bindings[id]) || (@custom_font && @independent_font) || state[9] || sources.keys.any? { |source| @cache.has_key?(source) || (state[8] && paragraph_translation(source)) }
       elsif (@custom_font && @independent_font) || state[9] || state[7] || state[2].any? { |row| row[3] }
         replay(state[0],false)
       end
@@ -1053,23 +1283,26 @@ module FusionRgss157
       result={'accepted'=>true,'mode'=>mode,'enabled'=>@enabled,'independent'=>@independent_font,'writebackPending'=>@enabled || @independent_font || previous_independent,'restorePending'=>(@enabled || @independent_font || previous_independent) && mode=='default','restartRequired'=>false}
     when 'speedEnable','speedDisable','gameSpeed' then result=speed_command(q)
     when 'translationPrepare'
-      @epoch+=1; @seen={}; unless q['preserveStartup'] then @cache={}; @formatted_alias={}; @enabled=false; end
+      @epoch+=1; @seen={}; unless q['preserveStartup'] then @cache={}; @formatted_alias={}; @paint_forms={}; @paint_results={}; @enabled=false; end
       role_reset(q['characterRuntimeContract']==@role_contract)
       @invalidate_all=true; result={'epoch'=>@epoch,'characterRuntimeContract'=>@role_enabled ? @role_contract : nil}
-    when 'translationEnable' then @enabled=true; @invalidate_all=true
+    when 'translationEnable'
+      @opening_keep=q['openingKeep']; @opening_health=q['liveFill']==false ? nil : q['openingHealthy']; @opening_until=Time.now+1.2
+      @enabled=true; @invalidate_all=true
     when 'translationDisable'
       role_reset(false)
-      if @enabled || !@cache.empty? then @enabled=false; @epoch+=1; @cache={}; @formatted_alias={}; @invalidate_all=true; end
-      result={'epoch'=>@epoch,'restored'=>@dirty.empty? && !@invalidate_all,'restorePending'=>@dirty.size+(@invalidate_all ? 1 : 0)}
+      if @enabled || !@cache.empty? then @enabled=false; @epoch+=1; @cache={}; @formatted_alias={}; @paint_forms={}; @paint_results={}; @invalidate_all=true; end
+      result={'revealReport'=>{'pages'=>@opening_pages.shift(@opening_pages.size)},'epoch'=>@epoch,'restored'=>@dirty.empty? && !@invalidate_all,'restorePending'=>@dirty.size+(@invalidate_all ? 1 : 0)}
     when 'translationPoll'
+      if q.has_key?('openingHealthy') then @opening_keep=q['openingKeep']; @opening_health=q['liveFill']==false ? nil : q['openingHealthy']; @opening_until=Time.now+1.2; end
       roles=role_poll(q)
       @role_bindings.each_value do |binding|
         if @role_enabled && !binding[4] && Time.now<=binding[5]
           @seen.delete(binding[2]['source']); @seen.delete(binding[6])
         end
       end
-      texts=@seen.keys[0,128]; texts.each { |t| @seen.delete(t) }
-      result={'epoch'=>@epoch,'enabled'=>@enabled,'activeTextLanguage'=>active_text_language,'texts'=>texts,'ahead'=>[],'writebacksConfirmed'=>@draws,'fontBlockedBindings'=>@font_blocked,'writebackPending'=>@dirty.size,'runtimeWarning'=>@failure || (@limited>0 ? 'Some drawing surfaces exceeded the refresh limit; original text is retained.' : '')}
+      texts=@seen.keys[0,128]; texts=([@opening_source]+texts).uniq[0,128] if @opening_source && @seen.has_key?(@opening_source); texts.each { |t| @seen.delete(t) }
+      result={'revealReport'=>{'pages'=>@opening_pages.shift(@opening_pages.size)},'currentMessage'=>visible_message,'epoch'=>@epoch,'enabled'=>@enabled,'activeTextLanguage'=>active_text_language,'texts'=>texts,'ahead'=>[],'writebacksConfirmed'=>@draws,'fontBlockedBindings'=>@font_blocked,'writebackPending'=>@dirty.size,'runtimeWarning'=>@failure || (@limited>0 ? 'Some drawing surfaces exceeded the refresh limit; original text is retained.' : '')}
       result.update(roles)
     when 'translationApply'
       stored=0
@@ -1095,14 +1328,14 @@ module FusionRgss157
       intent=read('restore-intent.json',2048)
       if intent && intent['secret']==@secret && intent['token'].is_a?(String) && intent['token']!=@last_restore_token
         @last_restore_token=intent['token']; @waiting_for_disable=true; restore_before_frame=true
-        role_reset(false); @enabled=false; @epoch+=1; @cache={}; @formatted_alias={}; @invalidate_all=true
+        role_reset(false); @enabled=false; @epoch+=1; @cache={}; @formatted_alias={}; @paint_forms={}; @paint_results={}; @invalidate_all=true
       end
     end
     q=nil; responded=false; sync { q=@pending }
     if q
       if q['op']=='stop'
         speed_disable
-        @enabled=false; @cache={}; @formatted_alias={}; @dirty=@owners.keys; @closing=true
+        @visible_message=nil; @enabled=false; @cache={}; @formatted_alias={}; @paint_forms={}; @paint_results={}; @dirty=@owners.keys; @closing=true
         sync { @pending=nil }
       else
         response=dispatch(q); sync { @reply=response; @pending=nil }; responded=true
@@ -1112,11 +1345,15 @@ module FusionRgss157
     if @invalidate_all
       @invalidate_all=false; queue_all
     end
-    changes=@changed; @changed={}
+    changes=@changed; @changed={}; dynamic=@paint_dynamic_changed; @paint_dynamic_changed=false
     unless changes.empty?
+      if visible_message && @visible_message && changes.has_key?(@visible_message[3]) && @visible_message[0].respond_to?(:contents)
+        surface=@visible_message[0].contents; id=surface.object_id
+        @dirty << id if @owners[id] && !@dirty.include?(id)
+      end
       @owners.each do |id,state|
         next if state[6] || (!state[4] && !state[8])
-        @dirty << id if !@dirty.include?(id) && changes.keys.any? { |source| state[5].has_key?(source) }
+        @dirty << id if !@dirty.include?(id) && state[5].keys.any? { |source| changes.has_key?(source) || changes.has_key?(paint_key(source)) || (dynamic && paragraph_translation(source)) }
       end
     end
     @settling.keys.each do |id|
@@ -1133,6 +1370,28 @@ module FusionRgss157
     if q && q['id'] && !responded
       sync { @reply={'secret'=>@secret,'id'=>q['id'],'ok'=>false,'result'=>{'message'=>'RGSS display refresh failed: '+error.class.to_s}}; @pending=nil }
     end
+  end
+  # Length-prefixed UTF-8 avoids a byte-by-byte JSON scan on Ruby 1.8.
+  def self.load_startup
+    data=@files.read('startup.bin',6291456)
+    return unless data && data.size>=72 && data[0,68]=='FRG2'+@secret
+    count=data[68,4].unpack('V')[0]; return if count>32768
+    offset=72; rows=[]
+    count.times do
+      return if offset+8>data.size
+      n,m=data[offset,8].unpack('VV'); offset+=8
+      return if n<1 || m<1 || n>24000 || m>24000 || offset+n+m>data.size
+      source=utf8(data[offset,n]); target=utf8(data[offset+n,m]); return unless source && target
+      rows << [source,target]; offset+=n+m
+    end
+    return unless offset==data.size
+    rows.each { |s,t| cache_pair(s,t) }
+    @dirty=@owners.keys
+    @files.consume_startup
+    count
+  rescue StandardError => error
+    diagnostic(error)
+    nil
   end
   def self.start
     return unless @secret =~ /\A[0-9A-Fa-f]{64}\z/ && @files.directory?
@@ -1164,13 +1423,9 @@ module FusionRgss157
         end
       end
     end
+    load_startup if @enabled
     Thread.new do
       begin
-      startup=read('startup.json',1024*1024)
-      if startup && startup['entries'].is_a?(Hash)
-        startup['entries'].each { |s,t| source=utf8(s); target=utf8(t); cache_pair(source,target) if source && target && @cache.size<2000 }
-        @dirty=@owners.keys
-      end
       hello={'secret'=>@secret,'protocol'=>157,'engine'=>'rgss','pid'=>Process.pid,'ruby'=>RUBY_VERSION,'font'=>@font_name.to_s}
       until @stopped
         write('hello.json',hello) unless @hello

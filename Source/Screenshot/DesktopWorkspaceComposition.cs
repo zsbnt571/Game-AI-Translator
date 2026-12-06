@@ -77,7 +77,61 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
     void IGameDetailsHost.NativeGameAction(ScreenshotTranslationUiTester.GameDetailAction action) => NativeGameAction(action);
     void IGameDetailsHost.NativeGameMenu(System.String menu, System.Windows.FrameworkElement anchor) => NativeGameMenu(menu, anchor);
     string IGameDetailsHost.NativeTranslationTarget => NativeTranslationTarget;
-    void IGameDetailsHost.RefreshNativeTranslationPreference()=>RefreshNativeTranslationPreference();
+    string IGameDetailsHost.ChoicePreviewIdentity=>_selectedGame is {} game&&_fusion!=null?game.ExePath+"|"+_fusion.GameProfileId(game.ExePath)+"|"+NativeTranslationTarget:"";
+    Task<ChoiceRetranslation?> IGameDetailsHost.ChoicePreview(CancellationToken token)
+    {
+        if(_selectedGame is not {} game)return Task.FromResult<ChoiceRetranslation?>(null);
+        var settings=TranslationPlayback(game).Settings;
+        return Task.Run(()=>ChoiceRetranslation.Read(game,settings,token),token);
+    }
+    async Task<bool> IGameDetailsHost.RetranslateChoiceGroups(ChoiceRetranslation preview)
+    {
+        if(_selectedGame is not {} game||!SameGame(game.ExePath,preview.Exe))return false;
+        var settings=TranslationPlayback(game).Settings;
+        if(!settings.ChoiceContextEnabled||FusionConfiguration.EditIdentity(settings)!=preview.SettingsIdentity)return false;
+        if(AppDialog.Show(this,"按上下文重翻选项",preview.Summary,AppDialogKind.Confirmation)!=DialogResult.Yes)return false;
+        try
+        {
+            var service=new TranslationService();
+            var result=await CatalogTranslationPreparation.PrepareWithChoiceRetryAsync(game.ExePath,preview.Catalog,settings,
+                async(text,profile,token)=>(await service.TranslatePlainAsync(text,profile,token)).Text,token:_desktopLifetime.Token,
+                selectedSourceHashes:preview.Hashes,retryChoices:true);
+            _gameSessions.Get(game).Feedback=result.Status;
+        }
+        catch(Exception error){_gameSessions.Get(game).Feedback=SafeDiagnosticOutput.ExceptionSummary(error);}
+        RefreshNativeTranslationPreference();return true;
+    }
+    bool IGameDetailsHost.ManagementHelp=>_fusion?.State.TranslationHelpExpanded==true;
+    void IGameDetailsHost.SetManagementHelp(bool open)=>_fusion?.SetTranslationHelpExpanded(open);
+    (bool?,bool) IGameDetailsHost.ManagementPreference(string id)
+    {
+        var settings=_fusion!.State.TranslationContent!;
+        var own=_fusion.GameOverrides(GamePathText);
+        return id switch
+        {
+            "gender"=>(own.Gender,settings.CharacterGenderEnhancementEnabled),
+            "choices"=>(own.Choices,settings.ChoiceContextEnabled),
+            _=>(GameNativeLocalization.FullOverride(GamePathText),settings.TranslateBundledByDefault)
+        };
+    }
+    async Task IGameDetailsHost.SetManagementPreference(string id,bool? value)
+    {
+        if(_selectedGame is not {} game||_fusion is null)return;
+        var path=game.ExePath;
+        try
+        {
+            if(id=="bundled")GameNativeLocalization.SetFullTranslation(path,value);
+            else
+            {
+                var own=_fusion.GameOverrides(path);
+                _fusion.SaveGameOverrides(path,id=="gender"?own with{Gender=value}:own with{Choices=value});
+                var message=await ApplyCharacterGenderEnhancementChangeAsync(_fusion.State.TranslationContent!.CharacterGenderEnhancementEnabled);
+                if(message.Length>0)if(_gameSessions.Find(path) is {} session)session.Feedback=message;
+            }
+        }
+        catch(Exception error){if(_gameSessions.Find(path) is {} session)session.Feedback=SafeDiagnosticOutput.ExceptionSummary(error);}
+        RefreshNativeTranslationPreference();
+    }
     System.String IGameDetailsHost.NativeGameProfileSummary { get => NativeGameProfileSummary; }
     System.Windows.FrameworkElement IGameDetailsHost.NativeRpgView { get => NativeRpgView; }
     System.Windows.Controls.ContentControl? IGameDetailsHost.NativeRpgCommonSpeedSlot => (nativeRpg ??= new(this)).CommonSpeedSlot;
@@ -153,7 +207,6 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
     void IDesktopSettingsHost.NativeOpenFolder(System.String path) => NativeOpenFolder(path);
     void IDesktopSettingsHost.NativeOpenGameDiagnostics() => NativeOpenGameDiagnostics();
     void IDesktopSettingsHost.NativeOpenModelManager() => NativeOpenModelManager();
-    void IDesktopSettingsHost.NativeOpenOcrComparison(System.Boolean experimental) => NativeOpenOcrComparison(experimental);
     void IDesktopSettingsHost.NativeResetLibraryAppearance() => NativeResetLibraryAppearance();
     int IDesktopSettingsHost.NativeReconnectSeconds=>NativeReconnectSeconds;
     void IDesktopSettingsHost.NativeSetReconnectSeconds(int seconds)=>NativeSetReconnectSeconds(seconds);

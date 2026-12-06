@@ -1,6 +1,6 @@
 namespace ScreenshotTranslationUiTester;
 
-internal enum GameDetailAction { Back, Rename, Cover, Folder, Launch, Return, Restart, Toggle, TranslateLaunch, Install, Retry, PrepareText, Manage, Diagnostics, Report, Keys, Screen, Profile, Files, TranslationTab, ModificationTab, CaptureCover, Exit, Font, NotesTab, Relink, Media, CompactTools, MissingText, TranslationEditions, MediaTab, FilesTab, ReportFolder, CharacterGender }
+internal enum GameDetailAction { Back, Rename, Cover, Folder, Launch, Return, Restart, Toggle, TranslateLaunch, Install, Retry, PrepareText, Manage, Diagnostics, Report, Keys, Screen, Profile, Files, TranslationTab, ModificationTab, CaptureCover, Exit, Font, NotesTab, Relink, Media, CompactTools, MissingText, TranslationEditions, MediaTab, FilesTab, ReportFolder, CharacterGender, ProblemRecords }
 
 public sealed partial class MainForm
 {
@@ -47,6 +47,7 @@ public sealed partial class MainForm
                 case GameDetailAction.TranslationEditions: if(_selectedGame is {} editionGame)OpenTranslationEditions(editionGame); break;
                 case GameDetailAction.Manage: OpenTranslationManager(); break;
                 case GameDetailAction.Diagnostics: ShowTranslationDiagnostics(); break;
+                case GameDetailAction.ProblemRecords: OpenProblemRecords(); break;
                 case GameDetailAction.Report: ShowGameDiagnosticReport(); break;
                 case GameDetailAction.Keys: OpenKeysSettings(); break;
                 case GameDetailAction.Screen: await RunGameActionAsync("screen"); break;
@@ -68,14 +69,14 @@ public sealed partial class MainForm
     {
         ShowSessionMenu(null,anchor);
     }
-    internal string NativeGameProfileSummary => _fusion is null ? "" : EmbeddedSettings.Model+" · "+TargetLanguageDisplay.DisplayFromCode(EmbeddedSettings.TargetLanguage);
+    internal string NativeGameProfileSummary => _fusion is null ? "" : EmbeddedSettings.Model+" · "+TargetLanguageDisplay.DisplayFromCode(EmbeddedSettings.TargetLanguage)+
+        (EmbeddedSettings.TranslationProviderKind==TranslationProviderKind.GoogleTranslate?"\n"+UiLanguage.Text("这是免费机翻，可在设置中换用语言模型。"):"");
     private void SetGameActionFeedback(string text)
     {
-        if(!WpfWorkspace.Enabled){_sessionActionFeedback.Text=text;return;}
         GameDetail.ActionFeedback.Text=text;GameDetail.ActionFeedback.Visible=text.Length>0;NotifyNativeGameDetailChanged();
     }
     private void SetGameTranslationFeedback(string text)
-    { if(!WpfWorkspace.Enabled)_sessionTranslationState.Text=text;else{GameDetail.TranslationStatus.Text=text;NotifyNativeGameDetailChanged();} }
+    { GameDetail.TranslationStatus.Text=text;NotifyNativeGameDetailChanged();}
 
     private void RenderNativeGameState()
     {

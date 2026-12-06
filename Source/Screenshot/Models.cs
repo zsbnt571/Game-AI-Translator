@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace ScreenshotTranslationUiTester;
 
-public enum PreviewMode { OcrOnly, OcrAndTranslate, OcrCompare }
+public enum PreviewMode { OcrOnly, OcrAndTranslate }
 public enum CaptureToolbarPlacement { SelectionEdge, NearPointer }
 public enum PreviewWindowSizingMode { CurrentAuto, FollowPrevious, Fixed }
 public enum UiFontMode { CurrentDefault, Custom }
@@ -28,9 +28,8 @@ public enum TranslationTextSource { Auto, Organized, Raw }
 // Existing numeric values are persisted in user profiles; never reorder them.
 public enum TranslationStyle { Natural = 0, Literal = 1, GameLocalization = 2, Custom = 3, CulturalLocalization = 4, Literary = 5 }
 internal enum TranslationRequestKind { PlainOrScreenshot, GameText, GameJson }
-public enum TranslationProviderKind { OpenAiCompatible }
+public enum TranslationProviderKind { OpenAiCompatible, GoogleTranslate, BingTranslator }
 public enum OcrEngineKind { Windows, Rapid, Paddle }
-public enum OcrComparisonMode { Standard, ExperimentalWindows }
 public enum VisualModelKind { Off, PPDocLayoutS, PPDocLayoutM, PPDocLayoutPlusL, PaddleOcrVl16, Qwen3Vl4BInstruct, Florence2BaseFt }
 public enum SourceLanguageMode { Auto, English, SimplifiedChinese, Japanese, Korean, Mixed }
 public enum OcrScriptKind { Latin, Cjk, Japanese, Digits, Symbols, Mixed, Unknown }
@@ -45,12 +44,29 @@ public sealed record CaptureResult(Bitmap Image, PreviewMode Mode)
 }
 public sealed record PreviewWindowPlacement(int X, int Y, int Width, int Height, bool Maximized);
 
+internal sealed class SavedOcrEngineConverter : JsonConverter<OcrEngineKind>
+{
+    public override OcrEngineKind Read(ref System.Text.Json.Utf8JsonReader reader, Type type, System.Text.Json.JsonSerializerOptions options)
+    {
+        if (reader.TokenType == System.Text.Json.JsonTokenType.Number && reader.TryGetInt32(out _) ||
+            reader.TokenType == System.Text.Json.JsonTokenType.String && Enum.TryParse<OcrEngineKind>(reader.GetString(), true, out _))
+            return OcrEngineKind.Rapid;
+        throw new System.Text.Json.JsonException("Invalid OCR engine.");
+    }
+
+    public override void Write(System.Text.Json.Utf8JsonWriter writer, OcrEngineKind value, System.Text.Json.JsonSerializerOptions options)
+        => System.Text.Json.JsonSerializer.Serialize(writer, value, options);
+}
+
 public sealed class ApiSettings
 {
     public int SettingsSchemaVersion { get; set; } = 10;
     public int TypographyConfigVersion { get; set; }
     public string ApiUrl { get; set; } = "https://api.deepseek.com/v1/chat/completions";
     public string ApiKey { get; set; } = "";
+    [JsonIgnore] internal Action<string,string>? OnStreamRow {get;set;}
+    [JsonIgnore] internal Action? OnStreamFallback {get;set;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public bool StreamBatches { get; set; }
     public bool AllowEmptyApiKey { get; set; }
     public string Model { get; set; } = "deepseek-v4-flash";
     public string RefusalModel { get; set; } = "";
@@ -58,12 +74,15 @@ public sealed class ApiSettings
     public string AdvancedApiParameters { get; set; } = "";
     public string TargetLanguage { get; set; } = "Simplified Chinese";
     public bool CharacterGenderEnhancementEnabled { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public bool ChoiceContextEnabled { get; set; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] public bool TranslateBundledByDefault { get; set; }
     internal CharacterGenderEnhancementPolicy.Epoch CharacterGenderEnhancementEpoch { get; set; } = CharacterGenderEnhancementPolicy.Current;
     public string OcrLanguage { get; set; } = "自动";
     public int FirstByteTimeoutSeconds { get; set; } = 30;
     [JsonPropertyName("CompleteRequestTimeoutSeconds")]
     public int RequestTimeoutSeconds { get; set; } = 90;
     public CleanupStrength CleanupStrength { get; set; } = CleanupStrength.Normal;
+    [JsonConverter(typeof(SavedOcrEngineConverter))]
     public OcrEngineKind OcrEngine { get; set; } = OcrEngineKind.Rapid;
     public VisualModelKind VisualModel { get; set; } = VisualModelKind.Off;
     public bool StructuredGroupingEnabled { get; set; } = true;
@@ -101,6 +120,8 @@ public sealed class ApiSettings
     internal TranslationRequestKind RequestKind { get; set; }
     internal string CatalogLanguageHint { get; set; } = "";
     // Immutable per-request evidence, never another persisted copy of user terms.
+    [JsonIgnore] internal IReadOnlyDictionary<string,string>? RequestActorNames { get; set; }
+    [JsonIgnore] internal IReadOnlyDictionary<string,string[]>? RequestControlCodes { get; set; }
     [JsonIgnore] internal IReadOnlyDictionary<string,string>? RequestTerms { get; set; }
     [JsonIgnore] internal IReadOnlySet<string>? NameTitleSources { get; set; }
     [JsonIgnore] internal WrongPersonReview? PersonReview { get; set; }
@@ -125,7 +146,9 @@ public sealed class ApiSettings
     public bool RememberLastPreviewSelection { get; set; }
     public PreviewChromeMode PreviewChromeMode { get; set; } = PreviewChromeMode.GameCompact;
     public bool PreviewAlwaysOnTop { get; set; }
+    public bool ProblemRecordsEnabled { get; set; } = true;
     public bool SmoothScrolling { get; set; } = true;
+    public bool ShowTruncatedTextOnHover { get; set; } = true;
     public bool HideMainWindowDuringCapture { get; set; } = true;
     public bool HidePreviewWindowsDuringCapture { get; set; } = true;
     public CaptureToolbarPlacement CaptureToolbarPlacement { get; set; } = CaptureToolbarPlacement.NearPointer;
@@ -181,28 +204,6 @@ public sealed class ApiSettings
     public int OverlayBackgroundOpacity { get; set; } = 105;
     [JsonExtensionData]
     public Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
-}
-
-public static class OcrEngineUiMapping
-{
-    public static readonly OcrEngineKind[] DisplayOrder =
-        [OcrEngineKind.Rapid, OcrEngineKind.Paddle, OcrEngineKind.Windows];
-
-    public static OcrEngineKind FromSelectedIndex(int index) => index switch
-    {
-        0 => OcrEngineKind.Rapid,
-        1 => OcrEngineKind.Paddle,
-        2 => OcrEngineKind.Windows,
-        _ => OcrEngineKind.Rapid
-    };
-
-    public static int ToSelectedIndex(OcrEngineKind engine) => engine switch
-    {
-        OcrEngineKind.Rapid => 0,
-        OcrEngineKind.Paddle => 1,
-        OcrEngineKind.Windows => 2,
-        _ => 0
-    };
 }
 
 public sealed class OcrEngineBlock

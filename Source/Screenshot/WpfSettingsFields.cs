@@ -96,7 +96,7 @@ internal sealed partial class WpfSettingsFields : IDisposable
     internal W.FrameworkElement Create(Control model)
     {
         W.FrameworkElement view;
-        if (RetainLayout && model is Panel and not ScreenshotRebuildPane) return NativeLayout(model);
+        if (RetainLayout && model is Panel) return NativeLayout(model);
         switch (model)
         {
             case WorkspaceTextField frame:
@@ -148,11 +148,10 @@ internal sealed partial class WpfSettingsFields : IDisposable
         view.Click += (_, _) => { if (view.IsEnabled) WpfSettingsModel.Raise(model, "OnClick"); Refresh(); };
         Watch(model, () =>
         {
-            bool primary = model is GameActionButton { Primary: true, TabStyle: false, NavigationStyle: false } or ScreenshotRebuildButton { Primary: true } || Equals(model.Tag, "settings-primary");
-            string? icon = model switch { GameActionButton a => a.IconKey, ScreenshotRebuildButton s => s.IconKey, _ => null };
+            bool primary = model is GameActionButton { Primary: true, TabStyle: false, NavigationStyle: false } || Equals(model.Tag, "settings-primary");
+            string? icon = model switch { GameActionButton a => a.IconKey, _ => null };
             if (string.IsNullOrWhiteSpace(icon)) icon = null;
-            WpfThemeResources.SetButton(view, model.Text, icon, primary, compact: model is ScreenshotRebuildButton { LogicalHeight: < 36 }, coverOverlay: model is GameActionButton { CoverOverlay: true });
-            if (model is ScreenshotRebuildButton shot) { view.MinHeight = shot.LogicalHeight; view.Padding = shot.LogicalHeight >= 36 ? new(10, 5, 10, 5) : new(6, 2, 6, 2); }
+            WpfThemeResources.SetButton(view, model.Text, icon, primary, coverOverlay: model is GameActionButton { CoverOverlay: true });
             if (UseModelDimensions && model is GameActionButton action) view.MinHeight = action.LogicalHeight;
             if (primary) view.Background = WpfDrawing.Brush(SettingsColors.PrimaryFill);
             if (model is GameActionButton { TabStyle: true } tab)

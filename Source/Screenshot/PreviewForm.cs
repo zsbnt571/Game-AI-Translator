@@ -14,7 +14,6 @@ namespace ScreenshotTranslationUiTester;
 
 public sealed partial class PreviewForm : DesktopForm
 {
-    internal override bool UsesNativePresentation=>true;
     internal int RecognitionRegionCountForSmoke => _recognitionV2?.Regions.Count ?? 0;
     internal int VisionWorkerPidForSmoke => _visionRuntimeManager.ActiveWorkerPid ?? 0;
     internal VisionRuntimeManager VisionRuntimeForSmoke => _visionRuntimeManager;
@@ -158,7 +157,6 @@ public sealed partial class PreviewForm : DesktopForm
     private readonly Action<PreviewWindowPlacement>? _saveWindowPlacement;
     private bool _isUserResize;
     private bool _isProgrammaticResize;
-    private readonly NativePreviewChoice _ocrEngineSelector = new(170);
     private NativeRpgButton? _moreButton;
     private NativeRpgButton? _textVisibilityButton;
     private readonly List<NativeRpgElement> _fullModeControls=[];
@@ -318,7 +316,18 @@ public sealed partial class PreviewForm : DesktopForm
     private DialogResult ShowPreviewDialog(Form dialog){FontManager.ApplyUi(dialog,_settings);return ModalSafety.Show(this,dialog);}
     private DialogResult ShowPreviewDialog(DesktopForm dialog){FontManager.ApplyUi(dialog,_settings);return ModalSafety.Show(this,dialog);}
     private DialogResult ShowPreviewDialog(CommonDialog dialog)=>ModalSafety.Run(this,()=>dialog.ShowDialog(this));
-    private void ShowAppearanceQuickDialog(){if(WpfWorkspace.Enabled){using var native=new NativeAppearanceDialog(_settings);if(native.ShowDialog(this)!=DialogResult.OK)return;ApplyPreviewWindowSettings(native.Value,true);ApplyAppearanceSettings(native.Value);AppearanceSettingsChanged?.Invoke(ApiSettingsSnapshot.Copy(native.Value));return;}using var dialog=new AppearanceSettingsDialog(_settings);if(ShowPreviewDialog(dialog)!=DialogResult.OK)return;ApplyPreviewWindowSettings(dialog.Value,true);ApplyAppearanceSettings(dialog.Value);AppearanceSettingsChanged?.Invoke(ApiSettingsSnapshot.Copy(dialog.Value));}
+    private void ShowAppearanceQuickDialog()
+    {
+        ApiSettings value;
+        {
+            using var dialog = new NativeAppearanceDialog(_settings);
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            value = dialog.Value;
+        }
+        ApplyPreviewWindowSettings(value, true);
+        ApplyAppearanceSettings(value);
+        AppearanceSettingsChanged?.Invoke(ApiSettingsSnapshot.Copy(value));
+    }
 
     private void ToggleChromeMode()
     {
@@ -430,13 +439,6 @@ public sealed partial class PreviewForm : DesktopForm
         runOcrPrefix.Stop();PostConfirmPerformanceTrace.Write("RunOcrSyncPrefix",new{RunOcrSyncPrefixMs=runOcrPrefix.Elapsed.TotalMilliseconds});
     }
 
-    private void HandleOcrEngineSelectionCommitted()
-    {
-        _settings.OcrEngine = OcrEngineUiMapping.FromSelectedIndex(_ocrEngineSelector.SelectedIndex);
-        RememberCurrentPreviewSelection();
-        StartOcr(false);
-    }
-
     private async Task RunOcrAsync(OcrEngineKind engine, string requestId, long generation,
         bool translateAfter, CancellationToken token, WallClockEndToEndTimer? timing,Bitmap image,SessionImageIdentity identity)
     {
@@ -448,8 +450,7 @@ public sealed partial class PreviewForm : DesktopForm
         SetStatus($"正在识别 {engine} {image.Width}×{image.Height} 原始截图…");RealExeE2ETrace.Mark("T7 OCRQueued");
         try
         {
-            var modelHint = engine switch { OcrEngineKind.Paddle => "PP-OCRv6_medium",
-                OcrEngineKind.Rapid => "RapidOCR-PP-OCRv6", _ => "Windows.Media.Ocr" };
+            var modelHint = engine == OcrEngineKind.Windows ? "Windows.Media.Ocr" : "RapidOCR-PP-OCRv6";
             var imageHash=await identity.GetHashAsync(token);
             PostConfirmPerformanceTrace.ImageHash(identity.Diagnostics);
             var cacheKey = SessionServices.CreateOcrKey(imageHash,engine,modelHint);
@@ -1095,11 +1096,7 @@ public sealed partial class PreviewForm : DesktopForm
 
     private void ShowTranslationSettings()
     {
-        if(WpfWorkspace.Enabled){using var native=new NativeTranslationSettingsDialog(_settings);if(native.ShowDialog(this)==DialogResult.OK)ApplyTranslationSettings(native.ResultSettings);return;}
-        using var dialog = new TranslationSettingsDialog(_settings);
-        if (ShowPreviewDialog(dialog) != DialogResult.OK) return;
-        ApplyTranslationSettings(dialog.ResultSettings);
-    }
+using var native=new NativeTranslationSettingsDialog(_settings);if(native.ShowDialog(this)==DialogResult.OK)ApplyTranslationSettings(native.ResultSettings);    }
 
     internal void ApplyTranslationSettings(ApiSettings updated)
     {
@@ -2314,18 +2311,6 @@ public sealed partial class PreviewForm : DesktopForm
             throw new InvalidOperationException($"Self-capture WDA restore failed: {allowance.RestoreError}");
         return bitmap;
     }
-    private void OpenOcrComparison()
-    {
-        if (_original.Width <= 0 || _original.Height <= 0)
-        {
-            SetStatus("当前原始图片不可用");
-            return;
-        }
-        var compare = new OcrComparisonForm(_ocrRuntimeManager, _original,
-            OcrComparisonMode.Standard, autoRunPrimary: true);
-        compare.Show();
-        compare.BringToFront();
-    }
     internal Bitmap CloneVisibleImageForTest() => new(CurrentImage);
     internal Bitmap CloneSourceImageForTest()=>new(_original);
     internal Bitmap CapturePictureSurfaceForSmoke()
@@ -2378,13 +2363,6 @@ public sealed partial class PreviewForm : DesktopForm
         if (!e.Control || e.KeyCode != Keys.C) return;
         if (_text.Focused) CopyText(); else CopyImage();
         e.Handled = e.SuppressKeyPress = true;
-    }
-    internal void SetOcrSelectorProgrammaticallyForSmoke(OcrEngineKind engine) =>
-        _ocrEngineSelector.SelectedIndex = OcrEngineUiMapping.ToSelectedIndex(engine);
-    internal void CommitOcrSelectorForSmoke(OcrEngineKind engine)
-    {
-        _ocrEngineSelector.SelectedIndex = OcrEngineUiMapping.ToSelectedIndex(engine);
-        HandleOcrEngineSelectionCommitted();
     }
     internal void StartOcrForSmoke() => StartOcr(false);
     internal Task PrepareAndStartOcrForSmokeAsync() => StartOcrWhenSnapshotReadyAsync(false);
@@ -2477,7 +2455,7 @@ public sealed partial class PreviewForm : DesktopForm
     internal bool ImageModePendingForSmoke=>_nativeImageNotice?.Visibility==System.Windows.Visibility.Visible;
     internal void SetPreviewSelectionForSmoke(OcrEngineKind engine, ImageViewMode image, TextViewMode text)
     {
-        _settings.OcrEngine = engine; _ocrEngineSelector.SelectedIndex = OcrEngineUiMapping.ToSelectedIndex(engine);
+        _settings.OcrEngine = OcrEngineKind.Rapid;
         SetPreferredImageMode(image,"SmokeSelection",true);SelectTextMode(text);RememberCurrentPreviewSelection();
     }
     internal void SetTranslatedDisplayForSmoke(Bitmap? bitmap,string reason="RendererCompleted"){_translatedDisplay?.Dispose();_translatedDisplay=bitmap is null?null:new Bitmap(bitmap);UpdateIndependentViews();LogPreviewMode(reason);}

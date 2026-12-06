@@ -7,6 +7,8 @@ internal sealed class TranslationContentSettings
 {
     public string TargetLanguage { get; set; } = "zh-CN";
     public bool CharacterGenderEnhancementEnabled { get; set; }
+    public bool ChoiceContextEnabled { get; set; }
+    public bool TranslateBundledByDefault { get; set; }
     public SourceLanguageMode SourceLanguage { get; set; } = SourceLanguageMode.Auto;
     public string[] SourceLanguages { get; set; } = ["en", "ja"];
     public TranslationStyle TranslationStyle { get; set; } = TranslationStyle.GameLocalization;
@@ -22,6 +24,7 @@ internal sealed class TranslationContentSettings
     {
         TargetLanguage=FusionConfiguration.NormalizeLanguage(s.TargetLanguage),
         CharacterGenderEnhancementEnabled=s.CharacterGenderEnhancementEnabled,
+        ChoiceContextEnabled=s.ChoiceContextEnabled,TranslateBundledByDefault=s.TranslateBundledByDefault,
         SourceLanguage=s.SourceLanguage,SourceLanguages=TranslationLanguagePolicy.Normalize(s.SourceLanguages),
         PromptPresetId=s.PromptPresetId,PromptPresetText=s.PromptPresetText,GlossaryPackIds=[..s.GlossaryPackIds],
         TranslationStyle=s.TranslationStyle,CustomTranslationPrompt=s.CustomTranslationPrompt,
@@ -32,6 +35,7 @@ internal sealed class TranslationContentSettings
         s.TargetLanguage=FusionConfiguration.NormalizeLanguage(TargetLanguage);
         s.CharacterGenderEnhancementEnabled=CharacterGenderEnhancementEnabled;
         s.CharacterGenderEnhancementEpoch=CharacterGenderEnhancementPolicy.Current;
+        s.ChoiceContextEnabled=ChoiceContextEnabled;s.TranslateBundledByDefault=TranslateBundledByDefault;
         s.SourceLanguage=SourceLanguage;s.SourceLanguages=TranslationLanguagePolicy.Normalize(SourceLanguages);
         s.PromptPresetId=PromptPresetId;s.PromptPresetText=PromptPresetText;s.GlossaryPackIds=[..(GlossaryPackIds??[])];
         s.LibraryPacks=TranslationLibrary.Resolve(s);

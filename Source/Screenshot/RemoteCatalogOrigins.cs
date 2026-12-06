@@ -10,6 +10,7 @@ internal sealed class RemoteCatalogOrigins
     internal sealed record Page(CatalogTextOrigin[] Origins,CatalogReadIssue[] Issues);
     private readonly CatalogOrigins origins=new();
     private readonly HashSet<CatalogReadIssue> issues=[];
+    internal CatalogReadIssue? FirstFailure=>issues.FirstOrDefault(i=>i.Kind==CatalogIssueKind.Failed);
     internal int IssueCount=>issues.Count;
     internal static Page Read(JsonElement page,JsonElement rows,string expectedEngine="")
     {

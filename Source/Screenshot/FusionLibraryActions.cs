@@ -45,9 +45,6 @@ public sealed partial class MainForm
         }
     }
 
-    private void ShowLibraryContextMenu(RecentGame game,Point point)
-        =>ShowLibraryGameContextMenu(game,point,_libraryGrid as Control,false,WpfWorkspace.Enabled?_libraryGrid.NativeView:null);
-
     private void ShowLibraryGameContextMenu(RecentGame game,Point point,Control? anchor,bool single,System.Windows.FrameworkElement? nativeAnchor=null)
     {
         _libraryContextMenu.ClearActions(); _libraryContextMenu.Font=Font;int capabilityEpoch=++_libraryCapabilityMenuEpoch;

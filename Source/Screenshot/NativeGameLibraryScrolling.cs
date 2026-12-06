@@ -44,7 +44,10 @@ internal sealed partial class NativeGameLibraryGrid
         resizeAnchor=null;pageHeaderResizeAnchor=null;pendingPageRestore=null;
         if (!animated) wpfCanvas?.StopWheelMotion();
         value=Math.Clamp(value,0,scrollMaximum);var next=ShelfMode?new Point(value,0):new Point(0,value);
-        if(next==scrollOffset)return;scrollOffset=next;Invalidate();NotifyPageScroll();RefreshPointerPosition();
+        if(next==scrollOffset)return;
+        scrollOffset=next;
+        if(selecting)UpdateBoxSelection(boxPointer);else Invalidate();
+        NotifyPageScroll();RefreshPointerPosition();
     }
     private void CaptureResizeAnchor()
     {

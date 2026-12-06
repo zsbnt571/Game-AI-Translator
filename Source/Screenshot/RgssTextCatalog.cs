@@ -50,7 +50,7 @@ internal static class RgssTextCatalog
                     if(texts.Contains(field.Text))
                     {
                         if(field.LanguageGroup.Length>0)languageBranches.Add(new(field.Text,name+"|"+field.LanguageGroup,field.Language));else ordinarySources.Add(field.Text);
-                        origins.Add(new(field.Text,name,field.Location,hash,"rgss-display-field",field.Encoding,archive??"",Language:field.Language));
+                        origins.Add(new(field.Text,name,field.Location,hash,"rgss-display-field",field.Encoding,archive??"",Language:field.Language){ChoicePrevious=field.ChoicePrevious});
                     }}
                 files++;
             }
@@ -129,10 +129,33 @@ internal static class RgssTextCatalog
     internal static IEnumerable<string> DisplayFields(RubyMarshalData.Node root,Action check)
         =>LocatedFields(root,check).Select(e=>e.Text);
     internal sealed record LocatedField(string Location,string Text,string Encoding)
-    {internal string Language {get;init;}="";internal string LanguageGroup {get;init;}="";}
+    {internal string Language {get;init;}="";internal string LanguageGroup {get;init;}="";internal string[]? ChoicePrevious {get;init;}}
     internal static IEnumerable<LocatedField> LocatedFields(RubyMarshalData.Node root,Action check,IReadOnlyList<RgssLanguageSwitch>? languageSwitches=null)
     {
         var branches=RgssLanguageBranches.Read(root,languageSwitches??[],check);
+        var choicePages=new Dictionary<RubyMarshalData.Node,string[]>(ReferenceEqualityComparer.Instance);
+        static string[] Prior(IReadOnlyList<RubyMarshalData.Node> commands,int index)
+        {
+            var pages=new List<string>();var lines=new List<string>();
+            var indent=commands[index].Fields.GetValueOrDefault("@indent")?.Number??0;
+            for(int i=index-1;i>=0&&index-i<=48&&pages.Count<3;i--)
+            {
+                var row=commands[i];
+                if(row.Name!="RPG::EventCommand"||(row.Fields.GetValueOrDefault("@indent")?.Number??0)!=indent||
+                    !row.Fields.TryGetValue("@code",out var code)||!row.Fields.TryGetValue("@parameters",out var args))break;
+                if(code.Number==401&&args.Items.FirstOrDefault() is {Kind:'"'} line)lines.Add(Decode(line));
+                else if(code.Number==101)
+                {
+                    if(args.Items.Count==1&&args.Items[0].Kind=='"')lines.Add(Decode(args.Items[0]));
+                    if(lines.Count==0)break;
+                    lines.Reverse();var page=string.Join("\n",lines);
+                    if(page.Length>600||pages.Sum(p=>p.Length)+page.Length>1200)break;
+                    pages.Add(page);lines.Clear();
+                }
+                else break;
+            }
+            pages.Reverse();return pages.ToArray();
+        }
         var stack=new Stack<(RubyMarshalData.Node Node,string Path)>();var visited=new HashSet<RubyMarshalData.Node>(ReferenceEqualityComparer.Instance);stack.Push((root,"$"));
         while(stack.Count>0)
         {
@@ -145,7 +168,7 @@ internal static class RgssTextCatalog
                     yield return Field(path+"/@parameters/0",first);
                 else if(code.Number==102&&parameters.Items.FirstOrDefault() is {} choices)
                 {
-                    for(int i=0;i<choices.Items.Count;i++)if(choices.Items[i].Kind=='"')yield return Field(path+"/@parameters/0/"+i,choices.Items[i]);
+                    for(int i=0;i<choices.Items.Count;i++)if(choices.Items[i].Kind=='"')yield return Field(path+"/@parameters/0/"+i,choices.Items[i]) with{ChoicePrevious=choicePages.GetValueOrDefault(n)};
                 }
                 else if(code.Number is 320 or 324 or 325&&parameters.Items.Count>1&&parameters.Items[1].Kind=='"')
                     yield return Field(path+"/@parameters/1",parameters.Items[1]);
@@ -159,7 +182,13 @@ internal static class RgssTextCatalog
                 {if(p.Value.Kind=='"')yield return new(path+"/"+p.Key,Decode(p.Value),p.Value.Encoding);else for(int i=0;i<p.Value.Items.Count;i++)if(p.Value.Items[i].Kind=='"')yield return new(path+"/"+p.Key+"/"+i,Decode(p.Value.Items[i]),p.Value.Items[i].Encoding);}
                 stack.Push((p.Value,path+"/"+p.Key));
             }
-            for(int i=n.Items.Count-1;i>=0;i--)stack.Push((n.Items[i],path+"/"+i));
+            for(int i=n.Items.Count-1;i>=0;i--)
+            {
+                var child=n.Items[i];
+                if(child.Name=="RPG::EventCommand"&&child.Fields.GetValueOrDefault("@code")?.Number==102)
+                    choicePages[child]=Prior(n.Items,i);
+                stack.Push((child,path+"/"+i));
+            }
         }
     }
     internal static string Decode(RubyMarshalData.Node node)

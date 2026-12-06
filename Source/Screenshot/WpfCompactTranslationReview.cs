@@ -77,7 +77,8 @@ internal sealed class WpfCompactTranslationReview : C.StackPanel
         lines=active.Concat(saved.Where(row=>!sources.Contains(row.Source))).ToArray();
         Filter(previousLine);
     }
-    private async Task LoadAsync()
+    private Task LoadAsync()=>DesktopActionErrors.Run(LoadCoreAsync);
+    private async Task LoadCoreAsync()
     {
         if(!open)return;
         int call=++revision;
@@ -111,7 +112,7 @@ internal sealed class WpfCompactTranslationReview : C.StackPanel
             if(!open||call!=revision)return;
             saved=loaded;loading=false;UpdateRuntime(force:true);
         }
-        catch(Exception ex){if(call==revision&&open){loading=false;position.Text=SafeDiagnosticOutput.ExceptionSummary(ex);}}
+        catch(Exception ex) when(DesktopActionErrors.Recoverable(ex)){DesktopActionErrors.Report(ex);if(call==revision&&open){loading=false;position.Text=SafeDiagnosticOutput.ExceptionSummary(ex);}}
     }
     private void Filter(string remember="")
     {

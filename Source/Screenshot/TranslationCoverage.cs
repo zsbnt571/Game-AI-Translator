@@ -19,9 +19,7 @@ internal sealed record TranslationCoverage(int Known,int Ready,int Prepare,int I
         return new(found,done,0,live-done,wait,other,unknown,skip);
     }
     internal int Remaining=>Prepare+InPlay+Wait+Unclassified;
-    internal string Summary=>Known==0?UiLanguage.Text("尚未读到原文。"):Remaining==0
-        ?UiLanguage.FormatTemplate("能读到的原文都翻好了，共 {0} 句。",Ready.ToString("N0"))
-        :UiLanguage.FormatTemplate("还有 {0} 句没翻，已翻 {1} 句。",Remaining.ToString("N0"),Ready.ToString("N0"));
+    internal string Summary=>UiLanguage.FormatTemplate("当前已发现的文字：{0} 句，已翻 {1} 句，待翻 {2} 句。",Known.ToString("N0"),Ready.ToString("N0"),Remaining.ToString("N0"));
     internal string Reasons=>string.Join(" · ",new[]{
         Wait>0?UiLanguage.FormatTemplate("有 {0} 句还不能确定是不是当前语言。确认游戏语言，或在游戏里看到原文后，就会开始翻译。",Wait.ToString("N0")):"",
         Reason("其他问题",Unclassified),Reason("其他语言，无需翻译",OtherLanguage),Reason("无需翻译或已跳过",Unneeded)

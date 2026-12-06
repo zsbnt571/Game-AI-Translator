@@ -16,25 +16,76 @@ function createFusionNovelTranslation(g, engine) {
     let nativeSpeakers=new WeakMap();
     function ordinary(source){return cache.has(key(source))?key(cache.get(key(source))):undefined;}
     function characterText(surface,source,identity){return characters?characters.render(surface,source,identity,()=>ordinary(source),()=>text(source)):text(source);}
+    let currentLayer=null;
+    function nativeLayer(owner){
+        const layer=owner.getMessageInnerLayer&&owner.getMessageInnerLayer();
+        const spans=layer&&layer.find&&layer.find('.current_span');
+        return spans&&(spans.last?spans.last()[0]:spans[spans.length-1]);
+    }
+    function inside(element,node){
+        if(element.contains)return element.contains(node);
+        for(let p=node;p;p=p.parentElement)if(p===element)return true;
+        return false;
+    }
+    function pageVisible(element,row){
+        const stat=row.kag.stat||{};
+        if(stat.is_hide_message||element.isConnected===false||nativeLayer(row.kag)!==element)return false;
+        for(let p=element;p;p=p.parentElement)if(p.hidden||p.style&&(p.style.display==='none'||p.style.visibility==='hidden'))return false;
+        return true;
+    }
+    function pageNodes(element){
+        const doc=element.ownerDocument||g.document;
+        if(!doc||!doc.createTreeWalker)return [];
+        const walk=doc.createTreeWalker(element,5),parts=[];
+        for(let n=walk.nextNode();n&&parts.length<12000;n=walk.nextNode()){
+            if(!inside(element,n))continue;
+            if(n.nodeType===1&&n.tagName==='BR')parts.push({br:true});
+            if(n.nodeType!==3)continue;
+            let ruby=false;
+            for(let p=n.parentElement;p&&p!==element;p=p.parentElement)if(p.tagName==='RT'||p.tagName==='RP')ruby=true;
+            parts.push({node:n,original:n.nodeValue,ruby});
+        }
+        return parts;
+    }
     function restoreCharacterNode(element,row){
-        if(row.owned&&element.childNodes.length===1&&element.firstChild===row.owned){element.removeChild(row.owned);for(const child of row.children)element.appendChild(child);}
-        row.owned=null;row.children=null;
+        if(row.edits)for(const edit of row.edits)if(edit.node.nodeValue===edit.value)edit.node.nodeValue=edit.original;
+        row.edits=null;
     }
     function refreshCharacters(){
         for(const [element,row] of characterNodes){
-            if(element.isConnected===false){characters.release(row.surface);characterNodes.delete(element);continue;}
-            const stat=row.kag.stat||{};if(stat.is_adding_text)continue;
-            if(row.owned&&(element.childNodes.length!==1||element.firstChild!==row.owned)){characters.release(row.surface);characterNodes.delete(element);continue;}
-            if(!row.owned&&element.textContent!==row.source){characters.release(row.surface);characterNodes.delete(element);continue;}
-            const wanted=characterText(row.surface,row.source,row.identity);
-            if(wanted===row.source){restoreCharacterNode(element,row);continue;}
-            if(!row.owned){
-                // Only plain glyph containers are replaced. Interactive/ruby/
-                // authored markup keeps the existing ordinary display path.
-                if(element.querySelector&&element.querySelector('a,button,input,ruby,img,svg,canvas'))continue;
-                row.children=Array.from(element.childNodes);for(const child of row.children)element.removeChild(child);
-                row.owned=element.ownerDocument.createTextNode(wanted);element.appendChild(row.owned);
-            }else row.owned.nodeValue=wanted;
+            if(!pageVisible(element,row)||element.textContent===""&&!(row.kag.stat||{}).is_adding_text){
+                if(characters)characters.release(row.surface);
+                restoreCharacterNode(element,row);characterNodes.delete(element);if(currentLayer===element)currentLayer=null;continue;
+            }
+            if(row.kag.stat&&row.kag.stat.is_adding_text)continue;
+            if(row.edits&&row.edits.some(edit=>!inside(element,edit.node)||edit.node.nodeValue!==edit.value)){
+                restoreCharacterNode(element,row);characterNodes.delete(element);if(currentLayer===element)currentLayer=null;continue;
+            }
+            const first=row.finished==null;if(first)row.finished=Date.now();
+            const wanted=row.identity?characterText(row.surface,row.source,row.identity):ordinary(row.source);
+            if(first&&pages.length<512)pages.push({result:'observedFinish',text:row.source,ready:wanted!==undefined&&wanted!==row.source});
+            if(wanted===undefined||row.shown===wanted)continue;
+            if(wanted===row.source){restoreCharacterNode(element,row);row.shown=row.source;continue;}
+            if(row.edits)restoreCharacterNode(element,row);
+            if(element.querySelector&&element.querySelector('a,button,input,img,svg,canvas'))continue;
+            const parts=pageNodes(element),lines=[[]];
+            for(const part of parts){if(part.br)lines.push([]);else lines[lines.length-1].push(part);}
+            const actual=lines.map(line=>line.filter(part=>!part.ruby).map(part=>part.original).join('')).join('\n');
+            if(actual!==row.source)continue;
+            const values=wanted.split('\n');
+            if(values.length>lines.length)values.splice(lines.length-1,Infinity,values.slice(lines.length-1).join('\n'));
+            if(lines.some((line,i)=>values[i]&&!line.some(part=>!part.ruby)))continue;
+            row.edits=[];
+            lines.forEach((line,i)=>{
+                let value=values[i]||'';
+                for(const part of line){
+                    const next=part.ruby?'':value;
+                    if(!part.ruby)value='';
+                    row.edits.push({node:part.node,original:part.original,value:next});
+                    if(part.original!==next)part.node.nodeValue=next;
+                }
+            });
+            row.shown=wanted;applied++;noteOpening(first?"readyAtFinish":"late",row.finished,false,row.source);
         }
     }
     customFont=typeof createFusionGameFontPolicy==='function'?createFusionGameFontPolicy(g,g.__fusionGameFontOptions,()=>{
@@ -98,6 +149,71 @@ function createFusionNovelTranslation(g, engine) {
         }else if(!field)args[index]=text(value);
         return original.apply(this,args);
     };}
+    let opening=null, openingHealth=null, openingKeep="", healthUntil=0, pages=[];
+    const heldOpeningInputs=new Map(), usedOpeningInputs=new Set(), carriedOpeningInputs=new Set();
+    let inputOwner=null, heldFrame=null;
+    function inputFrames(){
+        if(heldFrame!==null||!Array.from(heldOpeningInputs.values()).some(n=>n>=0))return;
+        const frame=g.requestAnimationFrame||((fn)=>g.setTimeout(fn,16));
+        heldFrame=frame.call(g,()=>{
+            heldFrame=null;
+            for(const [key,n] of heldOpeningInputs)if(n>=0)heldOpeningInputs.set(key,n+1);
+            if(opening)opening.check();
+            inputFrames();
+        });
+    }
+    function observeDialogueInput(event){
+        if(event.type==='blur'){heldOpeningInputs.clear();usedOpeningInputs.clear();carriedOpeningInputs.clear();return;}
+        const mouse=event.type!=='keydown'&&event.type!=='keyup';
+        const key=mouse?(event.button===2?'secondary':'pointer'):(event.code||event.key);
+        let confirm=key!=='Escape'&&key!=='secondary';
+        if(!mouse){
+            const kag=g.TYRANO&&g.TYRANO.kag, mapping=kag&&kag.key_mouse&&kag.key_mouse.map_key;
+            const configured=mapping&&(mapping[event.keyCode]||mapping[event.key]);
+            const action=typeof configured==='object'&&configured?configured.action:configured;
+            if(action)confirm=/^(?:ok|next)$/i.test(action);
+            if(action?!/^(?:ok|next|cancel|close)$/i.test(action):!['Enter','NumpadEnter','Space',' ','Escape'].includes(key))return;
+        }else if(event.button>0&&event.button!==2)return;
+        if(event.target&&event.target.closest&&event.target.closest('input,textarea,select,button,a,[role="button"],.button_menu,.glink_button,[contenteditable="true"]'))return;
+        const down=['keydown','mousedown','touchstart'].includes(event.type);
+        const click=event.type==='click'||event.type==='contextmenu';
+        if(down){
+            if(!heldOpeningInputs.has(key)&&!event.repeat){
+                usedOpeningInputs.delete(key);carriedOpeningInputs.delete(key);
+                heldOpeningInputs.set(key,confirm?0:-1);inputFrames();
+                if(opening){usedOpeningInputs.add(key);opening.check('newPress');}
+            }
+        }else if(!click)heldOpeningInputs.delete(key);
+        // The engine saw the original down. Let its release handlers clear native key/hold state.
+        if(!down&&!click&&carriedOpeningInputs.delete(key)&&event.type!=='touchend'){
+            if(!mouse)usedOpeningInputs.delete(key);
+            return;
+        }
+        if(usedOpeningInputs.has(key)){
+            event.preventDefault();event.stopImmediatePropagation();
+            if(click||(!mouse&&!down))usedOpeningInputs.delete(key);
+        }else if(click&&opening){
+            event.preventDefault();event.stopImmediatePropagation();opening.check('newPress');
+        }
+    }
+    const dialogueEvents=['keydown','keyup','mousedown','mouseup','click','contextmenu','touchstart','touchend','blur'];
+    function watchDialogueInput(enable){
+        if(enable&&!inputOwner&&typeof g.addEventListener==='function'){
+            inputOwner=g;
+            dialogueEvents.forEach(type=>g.addEventListener(type,observeDialogueInput,true));
+        }else if(!enable&&inputOwner){
+            dialogueEvents.forEach(type=>inputOwner.removeEventListener(type,observeDialogueInput,true));
+            inputOwner=null;heldOpeningInputs.clear();usedOpeningInputs.clear();carriedOpeningInputs.clear();
+        }
+    }
+    function noteOpening(result,since,inherited,source){
+        if(pages.length<512)pages.push({result,text:source,inherited:since!=null&&!!inherited,ms:since==null?-1:Math.round(Math.max(0,Date.now()-since))});
+    }
+    function skipDialogue(owner){
+        const stat=owner.stat||{};
+        return !!(stat.is_skip||stat.is_auto_skip||owner.key_mouse&&owner.key_mouse.is_holding_skip||
+            Array.from(heldOpeningInputs.values()).some(n=>n>=24));
+    }
     function tyrano(){
         const root=g.tyrano&&g.tyrano.plugin&&g.tyrano.plugin.kag;
         const live=g.TYRANO&&g.TYRANO.kag;
@@ -112,25 +228,41 @@ function createFusionNovelTranslation(g, engine) {
             for(const tag of [kag.tag&&kag.tag.text,tags&&tags.text])wrap(tag,'showMessage',original=>function(){
                 const owner=this.kag||kag,stat=owner.stat||{};
                 if(stat.is_script||stat.is_html)return original.apply(this,arguments);
-                const args=Array.prototype.slice.call(arguments),source=args[0];let identity=characters&&characters.active()&&valid(source)&&source.indexOf('<')<0?speakers.get(owner):null;
+                const args=Array.prototype.slice.call(arguments),native=args[0];
+                // Only the authored presentation tags have an unambiguous visible source.
+                const plain=typeof native==='string'?native.replace(/<r[tp]>[\s\S]*?<\/r[tp]>/gi,'').replace(/<br\s*\/?\s*>/gi,'\n').replace(/<\/?(?:ruby|rb)>/gi,''):native;
+                const source=typeof plain==='string'&&plain.indexOf('<')<0?plain:native;
+                if(currentLayer){const old=characterNodes.get(currentLayer);if(old){restoreCharacterNode(currentLayer,old);if(characters)characters.release(old.surface);}characterNodes.delete(currentLayer);currentLayer=null;}
+                let identity=characters&&characters.active()&&valid(source)&&source.indexOf('<')<0?speakers.get(owner):null;
                 if(identity){
                     const facts=characterFacts.get(identity.id)||[];identity=Object.assign({},identity,{evidence:facts.slice(-3)});
                     if(typeof source==='string'&&source.length<=600&&facts[facts.length-1]!==source&&(characterFacts.size<256||characterFacts.has(identity.id)))characterFacts.set(identity.id,facts.concat([source]).slice(-3));
                 }
+                const play=()=>{
                 const surface='tyrano-'+(++characterSerial);
-                if(identity)characterText(surface,source,identity);
-                args[0]=identity?source:text(source);const result=original.apply(this,args);
-                // The native layer owns the current message, so no display-name
-                // matching or global source lookup is used to attach its actor.
-                const layer=typeof owner.getMessageInnerLayer==='function'&&owner.getMessageInnerLayer();
-                const found=layer&&typeof layer.find==='function'&&layer.find('.current_span');
-                const element=found&&(typeof found.last==='function'?found.last()[0]:found[found.length-1]);
-                if(identity&&element&&typeof source==='string'&&source.indexOf('<')<0&&characterNodes.size<16){
-                    const old=characterNodes.get(element);if(old){restoreCharacterNode(element,old);characters.release(old.surface);}
-                    if(element.textContent===source||stat.is_adding_text&&source.startsWith(element.textContent))characterNodes.set(element,{surface,source,identity,kag:owner,owned:null,children:null});
-                    else if(characters){characters.release(surface);text(source);}
-                }else if(characters){characters.release(surface);if(identity)text(source);}
+                const shown=identity?characterText(surface,source,identity):text(source);
+                const plainBreaks=typeof native==='string'&&native.replace(/<br\s*\/?\s*>/gi,'\n')===source;
+                const skip=enabled&&skipDialogue(owner),cached=skip&&shown!==source&&plainBreaks&&!/[<>]/.test(shown);
+                if(skip)noteOpening(cached?'skipTranslated':'skipOriginal',null,false,source);
+                args[0]=cached?(source===native?shown:shown.replace(/\r?\n/g,'<br>')):native;
+                const result=original.apply(this,args);
+                const element=nativeLayer(owner);
+                if(element&&valid(source)&&source.indexOf('<')<0){
+                    characterNodes.set(element,{surface,source,identity,kag:owner,edits:null,shown:cached?shown:source,finished:null});currentLayer=element;
+                    refreshCharacters();
+                    if(!cached && owner.stat && owner.stat.is_adding_text && g.requestAnimationFrame){
+                        const row=characterNodes.get(element);
+                        const afterPaint=()=>{
+                            if(!enabled||!row||characterNodes.get(element)!==row)return;
+                            if(owner.stat.is_adding_text)g.requestAnimationFrame(afterPaint);
+                            else refreshCharacters();
+                        };
+                        g.requestAnimationFrame(afterPaint);
+                    }
+                }else if(characters)characters.release(surface);
                 return result;
+                };
+                return play();
             });
             for(const name of ['mtext','ptext','glink']){
                 const tag=tags&&tags[name]||kag.tag&&kag.tag[name];
@@ -280,7 +412,7 @@ function createFusionNovelTranslation(g, engine) {
         }
         return false;
     }
-    const eligible=node=>node&&node.nodeType===3&&eligibleElement(node.parentElement)&&!inputGlyph(node)&&!Array.from(characterNodes.keys()).some(element=>element.contains(node));
+    const eligible=node=>node&&node.nodeType===3&&eligibleElement(node.parentElement)&&!inputGlyph(node)&&!Array.from(characterNodes.keys()).some(element=>inside(element,node));
     function engineRevealing(node){
         const kag=g.TYRANO&&g.TYRANO.kag,stat=kag&&kag.stat,p=node.parentElement;
         return engine==='tyrano'&&stat&&stat.is_adding_text&&p&&p.closest&&p.closest('.current_span');
@@ -352,7 +484,7 @@ function createFusionNovelTranslation(g, engine) {
     }
     function pump(){
         if(!enabled&&!fontIndependent())return;
-        if(enabled&&characters)refreshCharacters();
+        if(enabled)refreshCharacters();
         for(const node of settling){const r=nodes.get(node);if(!r||node.isConnected===false){settling.delete(node);continue;}if(r.until<=Date.now())dirty.add(node);}
         let count=0;
         for(const node of dirty){dirty.delete(node);applyNode(node);if(++count>=256)break;}
@@ -364,13 +496,16 @@ function createFusionNovelTranslation(g, engine) {
     }
     function install(){
         if(!enabled&&!fontIndependent())return false;
+        if(engine==='tyrano'&&enabled)watchDialogueInput(true);
         const hooked=engine==='vnmaker'?vnmaker():engine==='tyrano'?tyrano():false;
         const page=(engine==='choicescript'||engine==='tyrano')&&dom();installed=!!(hooked||page);pump();return installed;
     }
     function restore(){
         enabled=false;
+        watchDialogueInput(false);
+        if(opening)opening.release(true);
         if(engine==='vnmaker')refreshVnmakerFonts();
-        for(const [element,row] of characterNodes)restoreCharacterNode(element,row);characterNodes.clear();characterFacts.clear();speakers=new WeakMap();nativeSpeakers=new WeakMap();if(characters)characters.reset(false);
+        for(const [element,row] of characterNodes)restoreCharacterNode(element,row);characterNodes.clear();currentLayer=null;characterFacts.clear();speakers=new WeakMap();nativeSpeakers=new WeakMap();if(characters)characters.reset(false);
         if(watchedFonts)watchedFonts.removeEventListener('loadingdone',refresh);watchedFonts=null;settling.clear();
         if(observer)observer.disconnect();observer=null;observedBody=null;walk=null;scanAgain=false;dirty.clear();installed=false;
         for(const [node,r] of nodes)if(node.nodeValue===r.shown&&r.source!==r.shown){node.nodeValue=r.source;r.shown=r.source;}
@@ -385,15 +520,18 @@ function createFusionNovelTranslation(g, engine) {
     }
     const status=()=>({enabled,epoch,engine,hooked:installed,live:nodes.size+attributes.size,applied,pending:pending.size});
     function command(q){
+        if(q.op==='translationEnable'||q.op==='translationPoll'){
+            openingKeep=q.openingKeep||'';if(typeof q.openingHealthy==='boolean'){openingHealth=q.liveFill===false?null:q.openingHealthy;healthUntil=Date.now()+1200;}
+        }
         if(q.op==='fontPreferences'){
             if(!customFont||!customFont.configure)throw Error('Font switching unavailable');
             if(engine==='vnmaker'&&q.mode==='custom'&&!(g.gs&&g.gs.Font&&g.gs.Font.prototype&&typeof g.gs.Font.prototype.set==='function'&&typeof g.gs.Font.prototype.toString==='function'))throw Error('Font switching unavailable');
             return customFont.configure(q).then(receipt=>Object.assign(receipt,{enabled,writebackPending:enabled||fontIndependent(),restorePending:(enabled||fontIndependent())&&q.mode==='default'}));
         }
-        if(q.op==='translationPrepare'){restore();epoch++;cache=new Map();outputs.clear();pending.clear();queue=[];retry.clear();refresh();return Object.assign(status(),{characterRuntimeContract:characters?characters.prepare(q):null});}
+        if(q.op==='translationPrepare'){openingHealth=null;restore();epoch++;cache=new Map();outputs.clear();pending.clear();queue=[];retry.clear();refresh();return Object.assign(status(),{characterRuntimeContract:characters?characters.prepare(q):null});}
         if(q.op==='translationEnable'){if(!q.prepared){restore();epoch++;cache.clear();outputs.clear();pending.clear();queue=[];retry.clear();}enabled=true;install();refresh();pump();return status();}
-        if(q.op==='translationDisable'){restore();epoch++;pending.clear();queue=[];return status();}
-        if(q.op==='translationPoll'){install();const role=characters?characters.poll(q,compatible):{};return Object.assign(status(),{texts:enabled?queue.splice(0,32):[]},role);}
+        if(q.op==='translationDisable'){restore();epoch++;pending.clear();queue=[];return Object.assign(status(),{revealReport:{pages:pages.splice(0)}});}
+        if(q.op==='translationPoll'){install();const role=characters?characters.poll(q,compatible):{};return Object.assign(status(),{revealReport:{pages:pages.splice(0)},currentMessage:opening?opening.source:currentLayer&&characterNodes.get(currentLayer)?.source||'',texts:enabled?queue.splice(0,32):[]},role);}
         if(q.op==='translationRetry'){if(q.epoch===epoch&&typeof q.source==='string'){pending.delete(key(q.source));retry.set(key(q.source),Date.now()+30000);if(retry.size>4096)retry.delete(retry.keys().next().value);}return {accepted:0};}
         if(q.op==='translationApply'){
             let accepted=0;const sources=[];

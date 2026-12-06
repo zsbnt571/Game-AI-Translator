@@ -13,7 +13,7 @@ namespace ScreenshotTranslationUiTester;
 // receive the existing, independently authenticated translation pipe identity.
 internal sealed class UnityLaunchBroker175 : IDisposable
 {
-    internal static readonly string[] Keys = ["FUSION_UNITY_PIPE", "FUSION_UNITY_SECRET", "FUSION_UNITY_TRANSLATION_START", "FUSION_UNITY_STARTUP_FILE", "FUSION_GAME_FONT_PATH", "FUSION_GAME_FONT_FAMILY", "FUSION_GAME_FONT_INDEPENDENT"];
+    internal static readonly string[] Keys = ["FUSION_UNITY_PIPE", "FUSION_UNITY_SECRET", "FUSION_UNITY_RESUME", "FUSION_UNITY_TRANSLATION_START", "FUSION_UNITY_STARTUP_FILE", "FUSION_GAME_FONT_PATH", "FUSION_GAME_FONT_FAMILY", "FUSION_GAME_FONT_INDEPENDENT"];
     internal static string NameFor(string exe) => "fusion-unity-launch-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(exe).ToUpperInvariant())));
     private readonly string executable;
     private readonly byte[] payload;

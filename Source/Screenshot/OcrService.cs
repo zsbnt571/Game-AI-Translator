@@ -22,6 +22,9 @@ public sealed class OcrService
 
     // A single local pass preserves individual on-screen lines for comparing a captured frame.
     internal async Task<string[]> ReadFrameLinesAsync(Bitmap frame, string preferredLanguage, CancellationToken token)
+        =>(await ReadFrameRegionsAsync(frame,preferredLanguage,token)).Select(line=>line.Text).ToArray();
+
+    internal async Task<(string Text,RectangleF Bounds)[]> ReadFrameRegionsAsync(Bitmap frame,string preferredLanguage,CancellationToken token)
     {
         var output = await RunHelperAsync(["--languages"], token);
         var available = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -32,7 +35,7 @@ public sealed class OcrService
         float scale = Math.Min(1F, 4000F / Math.Max(frame.Width, frame.Height));
         using var reduced = scale < 1 ? Resize(frame, scale) : null;
         var document = await RecognizeCandidateAsync(new("游戏画面", reduced ?? frame, scale), language, token);
-        return document.Regions.Select(line => line.Text).Where(line => !string.IsNullOrWhiteSpace(line)).ToArray();
+        return document.Regions.Where(line=>!string.IsNullOrWhiteSpace(line.Text)).Select(line=>(line.Text,line.Bounds)).ToArray();
     }
 
     public async Task<OcrDocument> RecognizeAsync(

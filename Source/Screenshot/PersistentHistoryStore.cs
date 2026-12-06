@@ -35,7 +35,7 @@ public sealed class PersistentHistoryStore
             var imageName = id + ".png";
             var thumbnailName = id + ".thumb.jpg";
             // Preserve the pixels used by OCR. Old JPEG entries remain untouched.
-            image.Save(Path.Combine(_root,imageName), ImageFormat.Png);
+            PortableDataStorage.WriteEncoded(Path.Combine(_root,imageName),stream=>image.Save(stream,ImageFormat.Png));
             var translatedName = translatedImage is null ? null : id + ".translated.jpg";
             if (translatedImage is not null) SaveJpeg(translatedImage, Path.Combine(_root, translatedName!), 92L);
             using var thumbnail = CreateThumbnail(image, 480, 300);
@@ -139,9 +139,7 @@ public sealed class PersistentHistoryStore
 
     private void SaveIndex()
     {
-        var temporary = _indexPath + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(_entries, new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(temporary, _indexPath, true);
+        TranslationStorage.WriteBytes(_indexPath,JsonSerializer.SerializeToUtf8Bytes(_entries,new JsonSerializerOptions { WriteIndented = true }));
     }
 
     private static void SaveJpeg(Bitmap bitmap, string path, long quality)
@@ -149,7 +147,7 @@ public sealed class PersistentHistoryStore
         var codec = ImageCodecInfo.GetImageEncoders().First(x => x.FormatID == ImageFormat.Jpeg.Guid);
         using var parameters = new EncoderParameters(1);
         parameters.Param[0] = new EncoderParameter(Encoder.Quality, quality);
-        bitmap.Save(path, codec, parameters);
+        PortableDataStorage.WriteEncoded(path,stream=>bitmap.Save(stream,codec,parameters));
     }
 
     private static Bitmap CreateThumbnail(Bitmap source, int maxWidth, int maxHeight)

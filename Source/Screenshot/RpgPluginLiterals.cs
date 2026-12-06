@@ -43,7 +43,7 @@ internal static partial class RpgPluginLiterals
         if(InternalField.IsMatch(field) || Regex.IsMatch(field,@"script|eval|formula|picture|パス|ファイル|画像|スクリプト|フォント|変数|開關|变量|文件|路徑|路径",RegexOptions.IgnoreCase))
             return false;
         bool display=Display.IsMatch(field)||Regex.IsMatch(field,@"台詞|台词|文章|本文|表示名|メッセージ|テキスト|説明|文本|標題|标题|選択肢|选项|説明文|libellé|texto|texte|beschriftung",RegexOptions.IgnoreCase);
-        return (display || Regex.IsMatch(value,@"\p{L}[^\r\n]{2,}[。！？!?](?:\s|$)|\p{L}{2,}\s+\p{L}{2,}\s+\p{L}{2,}")) && Readable(value,display);
+        return display && Readable(value,true);
     }
 
     private static bool Readable(string value, bool display)
@@ -85,6 +85,7 @@ internal static partial class RpgPluginLiterals
         }
         var languageMaps=new Dictionary<int,HashSet<string>>();
         var technical=TechnicalUses(tokens,pair,check);
+        var displayInputs=DisplayInputs(script,tokens,pair,check);
         for(int i=0;i<tokens.Count;i++)
         {
             if(tokens[i].Kind!='p'||At(i)!="{"||pair[i]<=i) continue;
@@ -241,7 +242,8 @@ internal static partial class RpgPluginLiterals
                 int variable=0;
                 value=Regex.Replace(value,"\u0001",_=>"%"+(++variable).ToString(CultureInfo.InvariantCulture));
             }
-            if(hasLiteral && !IsComparison(At(end+1)) && Readable(value,Display.IsMatch(slot)||Display.IsMatch(frame?.Function??"")))
+            if(hasLiteral && !IsComparison(At(end+1)) && Readable(value,Display.IsMatch(slot)||Display.IsMatch(frame?.Function??"")) &&
+               HasDisplayEvidence(script,tokens,pair,i,frame,slot,lang,displayInputs))
                 yield return new(value,token.Offset,lang,string.Join(',',predicates.Select(g=>g.Condition)));
             i=end;
         }
