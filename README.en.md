@@ -10,7 +10,7 @@ Fusion also includes game notes, tags, screenshots and recording. Import a game 
 
 **Current public version: Fusion 1.2 Beta · portable Windows x64 release**
 
-[Download for Windows](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.2.0-beta/Fusion-1.2.0-beta.zip) · [Release page](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.2.0-beta) · [Full release notes](docs/releases/1.2.0-beta/CUMULATIVE-CHANGES-1.2.0-beta.md#english)
+[Download for Windows](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.2.0-beta/Fusion-1.2.0-beta.zip) · [Release page](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.2.0-beta) · [Full release notes](docs/releases/1.2.0-beta/CUMULATIVE-CHANGES-1.2.0-beta.md#english) · [Join the Fusion Discord](https://discord.gg/2dKAa5Uyf)
 
 ## What you can do
 

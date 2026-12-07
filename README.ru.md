@@ -10,7 +10,7 @@ Fusion — приложение с открытым исходным кодом 
 
 **Текущая публичная версия: Fusion 1.2 Beta · портативная версия для Windows x64**
 
-[Скачать для Windows](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.2.0-beta/Fusion-1.2.0-beta.zip) · [Страница выпуска](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.2.0-beta) · [Полный список изменений](docs/releases/1.2.0-beta/CUMULATIVE-CHANGES-1.2.0-beta.md)
+[Скачать для Windows](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.2.0-beta/Fusion-1.2.0-beta.zip) · [Страница выпуска](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.2.0-beta) · [Полный список изменений](docs/releases/1.2.0-beta/CUMULATIVE-CHANGES-1.2.0-beta.md) · [Присоединиться к Fusion в Discord](https://discord.gg/2dKAa5Uyf)
 
 ## Основные возможности
 

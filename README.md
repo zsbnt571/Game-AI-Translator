@@ -10,7 +10,7 @@ Fusion 还提供游戏库、笔记、标签、截图和录像。导入游戏即�
 
 **当前公开版本：Fusion 1.2 Beta · Windows x64 便携测试版**
 
-[下载 Windows 软件包](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.2.0-beta/Fusion-1.2.0-beta.zip) · [查看发布页](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.2.0-beta) · [完整更新记录](docs/releases/1.2.0-beta/CUMULATIVE-CHANGES-1.2.0-beta.md)
+[下载 Windows 软件包](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.2.0-beta/Fusion-1.2.0-beta.zip) · [查看发布页](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.2.0-beta) · [完整更新记录](docs/releases/1.2.0-beta/CUMULATIVE-CHANGES-1.2.0-beta.md) · [加入 Fusion Discord 社区](https://discord.gg/2dKAa5Uyf)
 
 ## 主要功能
 
