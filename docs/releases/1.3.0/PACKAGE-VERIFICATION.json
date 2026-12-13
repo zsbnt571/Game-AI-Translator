@@ -1,0 +1,109 @@
+{
+ "product": "Fusion 1.3",
+ "version": "1.3.0",
+ "fileVersion": "1.3.0.0",
+ "sourceCommit": "4e1bb946df0ce9c6ba6e666d128a03cf2f62833e",
+ "prerelease": false,
+ "platform": "win-x64",
+ "archives": [
+  {
+   "name": "Fusion-1.3.0.zip",
+   "bytes": 785812335,
+   "sha256": "BF1299F7715E97F1AAD67EFEC7285EE7B0656AC92A0962C36EB711762181F8D8",
+   "files": 8768,
+   "extractedBytes": 1446501966,
+   "differences": 0,
+   "manifest": "manifests/Fusion-1.3.0.zip.files.json",
+   "manifestSha256": "55DA07E4C07CB89064AD4C7D3AF71CA10AC07F40CC4828014D528B1D0FF548F5"
+  },
+  {
+   "name": "Fusion-1.3.0.7z",
+   "bytes": 679694548,
+   "sha256": "730CF9B850AFDD7D9B6AD3E21DE7D1AF4FF8948528F51858BB26173D344DA2D3",
+   "files": 8768,
+   "extractedBytes": 1446501966,
+   "differences": 0,
+   "manifest": "manifests/Fusion-1.3.0.7z.files.json",
+   "manifestSha256": "55DA07E4C07CB89064AD4C7D3AF71CA10AC07F40CC4828014D528B1D0FF548F5"
+  },
+  {
+   "name": "Fusion-1.3.0-Source.zip",
+   "bytes": 213512088,
+   "sha256": "DFCEF983D4F1FCDA04F93EF1EC13D578B9B1A9C97CFEF33E433E5DD71765382B",
+   "files": 1975,
+   "extractedBytes": 319317352,
+   "differences": 0,
+   "manifest": "manifests/Fusion-1.3.0-Source.zip.files.json",
+   "manifestSha256": "75C74195988A72D89D6FA1300D18B450878E93DFB4344D8A7679B5D7EBB5DE87"
+  }
+ ],
+ "identicalProgramFiles": true,
+ "expandedSharedRuntimeFiles": 821,
+ "privacyMatches": {
+  "program": 0,
+  "sevenZip": 0,
+  "source": 0
+ },
+ "documentationVersionFindings": 0,
+ "headlessDataTests": {
+  "cleanInstall": true,
+  "1.1.241": true,
+  "1.2 Beta": true
+ },
+ "offlineBuild": {
+  "localCacheAndFeedRequired": true,
+  "exit": 0,
+  "host": true,
+  "helpers": [
+   "cover-capture",
+   "unity-schema",
+   "unreal-catalog"
+  ]
+ },
+ "ui": {
+  "languages": 10,
+  "pagesPerLanguage": 126,
+  "overflow": 0,
+  "untranslatedUI": 0,
+  "drawnTextSamples": 3550,
+  "extraScenes": 180,
+  "enginePlaceholderStates": 3
+ },
+ "tests": {
+  "quick": 99,
+  "full": 149,
+  "translationsReplayed": 467736,
+  "changes": 0,
+  "missing": 0,
+  "recognitionChanges": 0
+ },
+ "debugMetadataChecks": {
+  "zip": {
+   "standalone": 0,
+   "embedded": 24,
+   "records": 2072,
+   "docs": 2153,
+   "paths": 0,
+   "names": 0,
+   "unsupported": 0
+  },
+  "7z": {
+   "standalone": 0,
+   "embedded": 24,
+   "records": 2072,
+   "docs": 2153,
+   "paths": 0,
+   "names": 0,
+   "unsupported": 0
+  },
+  "source": {
+   "standalone": 0,
+   "embedded": 21,
+   "records": 646,
+   "docs": 2020,
+   "paths": 0,
+   "names": 0,
+   "unsupported": 0
+  }
+ }
+}
