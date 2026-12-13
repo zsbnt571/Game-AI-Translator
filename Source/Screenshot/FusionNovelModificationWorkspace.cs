@@ -1,0 +1,138 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+namespace ScreenshotTranslationUiTester;
+
+public sealed partial class MainForm
+{
+    private bool _novelBusy;private string? _novelPath;private int _novelGeneration;private JsonElement[] _novelRows=[];
+    private readonly Dictionary<string,Dictionary<string,string>> _wolfNumericNames=new(StringComparer.OrdinalIgnoreCase);
+    private static bool NovelModification(GameInfo? game)=>game?.AdapterId is "web-tyrano" or "web-vnmaker" or "web-choicescript" or "yukar-bakin" or "wolf";
+    private GameDataSession? NovelSession()=>_selectedGame is {} g?_embeddedTranslationSessions.GetValueOrDefault(g.ExePath):null;
+    private static string NovelValue(JsonElement value)=>value.ValueKind==JsonValueKind.String?value.GetString()??"":value.GetRawText();
+    private void FilterNovelRows()
+    {
+FilterNativeNovelRows();    }
+    private void RenderNovelModificationState()
+    {
+RenderNativeNovelState();    }
+    private static JsonElement AnnotateNovelRows(JsonElement source,Dictionary<string,string>? names)
+    {
+        var annotated=JsonNode.Parse(source.GetRawText())!;
+        foreach(var row in annotated["rows"]!.AsArray())
+        {
+            if(row is null)continue;
+            if(names is not null&&names.TryGetValue(row["id"]!.GetValue<string>(),out var label))row["name"]=label;
+            string name=row["name"]?.GetValue<string>()??"";
+            row["commonLabel"]=ModificationCommonCandidates.Label(name);row["inventoryScope"]=ModificationCommonCandidates.InventoryScope(name);
+        }
+        return JsonSerializer.SerializeToElement(annotated);
+    }
+    private async Task SelectNativeWolfMapVariables(int? map,int eventId,string[] ids)
+    {
+        if(_selectedGame?.AdapterId!="wolf")return;
+        _wolfMapId=map??-1;NativeNovel.Scope="all";_wolfEventVariables=ids.ToHashSet(StringComparer.Ordinal);
+        if(map is {} id)for(int i=0;i<10;i++)_wolfEventVariables.Add($"map:{id}:{eventId}:{i}");
+        NativeNovel.Search="";FilterNativeNovelRows();
+        NovelDataFeedback="已筛选事件相关变量；开启修改并刷新后可编辑。输入搜索文字可恢复全部变量。";
+        if(NovelSession()?.Enabled==true)await NovelCommandAsync("refresh");
+    }
+    private async Task NovelCommandAsync(string operation)
+    {
+        if(_selectedGame is not {} game||!NovelModification(game))return;
+        if(operation=="start"&&!CanStartNovelModification(game,NovelSession()?.Connection.Connected==true))return;
+        EnsureNovelSessionView(game);
+        if((operation is "maps" or "events")&&game.AdapterId=="wolf")
+        {
+RememberNovelSelection();NativeNovel.Scope=operation;_novelRefreshPending=false;RenderNativeNovelState();return;        }
+        var snapshotRequest=NovelSnapshotRequest(game);string requestKey=snapshotRequest.ToJsonString();string signature=NativeNovel.Scope+"|"+requestKey;
+        if(_novelBusy){if(operation is "navigate" or "refresh"&&signature!=_novelRequestKey){_novelRefreshPending=true;RenderNovelModificationState();}return;}
+        if(operation=="navigate"&&_novelRowsKey==signature&&NovelSession() is {} existing&&ReferenceEquals(_novelSnapshotConnection,existing.Connection)&&_novelSnapshotsCache.TryGet(game.ExePath,existing.Connection,snapshotRequest,out _,out bool recent)&&recent)return;
+        var session=NovelSession();var selection=NovelSelectedRow;int operationId=++_novelOperation;
+        string viewScope=NativeNovel.Scope;bool revalidate=false;
+        _novelRequestKey=signature;
+        _novelBusy=true;RenderNovelModificationState();
+        bool Current()=>!IsDisposed&&!Disposing&&SameGame(_selectedGame?.ExePath,game.ExePath)&&ReferenceEquals(session,_embeddedTranslationSessions.GetValueOrDefault(game.ExePath))&&operationId==_novelOperation;
+        try
+        {
+            if(operation=="start"&&(session is null||!session.Connection.Connected))
+            {await RunGameActionForAsync(game,"modify");session=_embeddedTranslationSessions.GetValueOrDefault(game.ExePath);if(session?.Connection.Connected!=true)return;EnsureNovelSessionView(game);operationId=++_novelOperation;_novelBusy=true;_novelRequestKey=signature;}
+            else if(operation=="start"&&session is not null)
+            {
+                bool next=!session.Enabled;
+                if(!next){session.Enabled=false;await RevokeModificationSpeedAsync(game);}
+                _novelSnapshotsCache.Invalidate(session.Connection);
+                await session.Connection.RequestAsync(new(){["op"]=next?"dataEnable":"dataDisable"});
+                session.Enabled=next;if(!next)ResetNovelSpeed(session.Connection);
+            }
+            if(session?.Connection.Connected!=true)throw new IOException("游戏未连接。");
+            if(!session.Enabled){if(Current()){_novelRows=[];ClearNovelGrid();}return;}
+            if(game.AdapterId=="wolf")
+            {
+                await EnsureWolfNovelNamesAsync(game);
+                if(!Current()||viewScope!=NativeNovel.Scope)return;
+                snapshotRequest=NovelSnapshotRequest(game);requestKey=snapshotRequest.ToJsonString();signature=viewScope+"|"+requestKey;_novelRequestKey=signature;
+            }
+            if(operation.StartsWith("speed:",StringComparison.Ordinal))
+            {
+                var capability=game.AdapterId=="wolf"?ModificationSpeedState.ForWolf(NovelSpeed(session.Connection),true,false,session.Connection):ModificationSpeedState.Unavailable;
+                if(!capability.Supported)throw new IOException(capability.Reason);
+                if(!double.TryParse(operation[6..],System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out double rate)||!capability.Accepts(rate))throw new IOException("变速范围为 0.25 到 100 倍，请填写有效数字。");
+                if(!Current())return;
+                await SetIndependentGameSpeedAsync(rate);
+                return;
+            }
+            if(operation.StartsWith("data",StringComparison.Ordinal))
+            {
+                if(!ReferenceEquals(_novelSnapshotConnection,session.Connection)||!Current())throw new IOException("游戏连接已变化，请刷新数据后再修改。");
+                if((operation!="dataUndo")&&!NovelRowsReady)throw new IOException("正在切换分类，请等当前分类的数据读取完成后再修改。");
+                var request=new JsonObject{["op"]=operation,["generation"]=_novelGeneration};
+                if(operation!="dataUndo")
+                {
+                    if(selection is not {} selected)throw new IOException("请先选择一项变量。");
+                    request["entry"]=selected.GetProperty("id").GetString();request["expected"]=JsonNode.Parse(selected.GetProperty("value").GetRawText());
+                    if(operation!="dataUnlock")
+                    {
+                        request["value"]=NovelModificationWrites.Value(selected,NovelValueInput);
+                    }
+                }
+                _novelSnapshotsCache.Invalidate(session.Connection);
+                await session.Connection.RequestAsync(request);
+                if(Current())NovelDataFeedback=operation=="dataUndo"?"已撤销上次修改。":"操作完成，已重新读取当前值。";
+            }
+            JsonElement result;
+            if(operation=="navigate"&&_novelSnapshotsCache.TryGet(game.ExePath,session.Connection,snapshotRequest,out result,out bool fresh))revalidate=!fresh;
+            else result=await _novelSnapshotsCache.ReadAsync(game.ExePath,session.Connection,snapshotRequest,value=>AnnotateNovelSnapshotAsync(game,value));
+            if(!Current()||viewScope!=NativeNovel.Scope||requestKey!=NovelSnapshotRequest(game).ToJsonString())return;
+            var projection=await PrepareNovelSnapshotAsync(game,result);
+            if(!Current()||viewScope!=NativeNovel.Scope||requestKey!=NovelSnapshotRequest(game).ToJsonString())return;
+            RememberNovelSelection();_novelRowsKey=viewScope+"|"+requestKey;_novelSnapshotConnection=session.Connection;
+            NativeNovel.DatabaseAvailable=result.TryGetProperty("databaseAvailable",out var supportedDatabase)&&supportedDatabase.GetBoolean();
+            _novelGeneration=result.GetProperty("generation").GetInt32();_novelRows=projection.Raw;
+            if(_novelReturnViews.GetValue(session,_=>new()).Selections.TryGetValue(NovelSelectionKey(),out var selectedKey))
+                NativeNovel.Selected=projection.Rows.FirstOrDefault(row=>row.Source.GetProperty("id").GetString()==selectedKey);
+            FilterNovelRows();
+            if(operation is "start" or "refresh" or "navigate")NovelDataFeedback=result.GetProperty("truncated").GetBoolean()?"本次列出部分变量。可切换分类，或输入当前数值后刷新以查找更多。":$"已读取 {_novelRows.Length} 项变量。";
+            if(game.AdapterId=="wolf"&&_wolfNameWarnings.TryGetValue(game.ExePath,out var nameWarning))
+                NovelDataFeedback+=" "+UiLanguage.Text("部分字段名称未能读取，常用分类可能不完整。")+" "+nameWarning;
+            if(game.AdapterId=="wolf"&&_wolfCategoryEntries.TryGetValue(game.ExePath,out var categoryEntries)&&categoryEntries.TryGetValue(viewScope,out var classified)&&classified.Length>20000)
+                NovelDataFeedback+=" "+UiLanguage.Format($"此分类识别到 {classified.Length} 项，本次最多读取 20000 项。");
+            if(game.AdapterId=="wolf"&&NativeNovel.Scope=="db"&&result.TryGetProperty("databaseAvailable",out var database)&&!database.GetBoolean())
+                NovelDataFeedback="当前版本的可变数据库尚未识别；仍可查看已读取的普通变量。";
+            if(game.AdapterId=="wolf"&&_wolfMapId>=0&&result.TryGetProperty("mapAvailable",out var available)&&!available.GetBoolean())
+                NovelDataFeedback="游戏尚未提供所选地图的 Self 变量；可继续查看事件和已读取的普通变量。";
+        }
+        catch(Exception ex){if(Current())NovelDataFeedback=SafeDiagnosticOutput.ExceptionSummary(ex);}
+        finally
+        {
+            if(operationId==_novelOperation)
+            {
+                _novelBusy=false;if(!IsDisposed)RenderNovelModificationState();
+                if(Current()&&NativeNovel.Scope is not ("maps" or "events")&&(_novelRefreshPending||revalidate))
+                {
+                    bool pending=_novelRefreshPending;_novelRefreshPending=false;
+                    BeginInvoke(()=>{if(Current())_=NovelCommandAsync(pending?"navigate":"refresh");});
+                }
+            }
+        }
+    }
+}

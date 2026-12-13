@@ -1,0 +1,12 @@
+{
+ "schema": "fusion.package-info.v1",
+ "product": "Fusion 1.3",
+ "displayVersion": "1.3.0",
+ "fileVersion": "1.3.0.0",
+ "assemblyInformationalVersion": "1.3.0",
+ "sourceCommit": "4e1bb946df0ce9c6ba6e666d128a03cf2f62833e",
+ "platform": "win-x64",
+ "kind": "source",
+ "selfContained": false,
+ "includesPersonalConfiguration": false
+}
