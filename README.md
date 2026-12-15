@@ -10,7 +10,7 @@
 
 ![日文视觉小说的对白与菜单切换为简体中文](assets/fusion-cover-zh.gif)
 
-**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [源码包](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [发布说明](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [英文演示](https://youtu.be/R-d78IMemcA)
+**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [源码包](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [发布说明](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [多语言演示（英文）](https://youtu.be/U2oFn84pZU8)
 
 Fusion 1.3.0 正式版。动图采用原创场景、示例译文和 Fusion 界面局部，操作过程经过剪辑。
 

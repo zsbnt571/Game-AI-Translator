@@ -10,7 +10,7 @@
 
 ![Диалог и меню в демонстрационной сцене меняются с японского на русский](assets/fusion-cover-ru.gif)
 
-**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [Исходный код](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [Описание выпуска](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [Видео на английском](https://youtu.be/R-d78IMemcA)
+**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [Исходный код](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [Описание выпуска](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [Видео с примерами на разных языках](https://youtu.be/U2oFn84pZU8)
 
 Fusion 1.3.0 · Стабильная версия. В анимациях использованы специально созданные сцены, примеры перевода и фрагменты интерфейса Fusion. Время показа сокращено.
 

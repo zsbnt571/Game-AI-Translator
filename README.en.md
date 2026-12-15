@@ -10,7 +10,7 @@ Translate dialogue before you play, or let Fusion translate it inside a supporte
 
 ![Fusion switches a Japanese scene to English, including the dialogue and menu](assets/fusion-cover-en.gif)
 
-**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [Source](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [Release notes](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [Video demo](https://youtu.be/R-d78IMemcA)
+**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [Source](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [Release notes](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [Multilingual video demo](https://youtu.be/U2oFn84pZU8)
 
 Fusion 1.3.0 · Stable. The demos use original scenes, sample translations and cropped Fusion controls. Timing is condensed.
 
