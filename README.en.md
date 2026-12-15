@@ -2,13 +2,23 @@
 
 [简体中文](README.md) · [English](README.en.md) · [Русский](README.ru.md)
 
-Translate dialogue before you play, or let Fusion translate it inside a supported game. New lines on screen get priority. For text in an image, select the part you want to read.
+Translate dialogue before you play, or let Fusion translate it inside a supported game. New lines on screen get priority. For text in an image, select the part you want to read. **You can also [preview pronoun changes](#character-gender-and-pronouns) before updating a character’s lines.**
 
 ![Fusion switches a Japanese scene to English, including the dialogue and menu](assets/fusion-cover-en.gif)
 
 **[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [Source](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [Release notes](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [Video demo](https://youtu.be/R-d78IMemcA)
 
 Fusion 1.3.0 · Stable. The demos use original scenes, sample translations and cropped Fusion controls. Timing is condensed.
+
+## Character gender and pronouns
+
+The Japanese line 「アキは切符を落とした。」 doesn’t tell you whether Aki dropped **his** ticket or **her** ticket. In Polish, even “I saw the train” changes with the speaker’s gender — **Widziałem** pociąg or **Widziałam** pociąg.
+
+![After you change Aki’s gender, the saved line stays in place until you retranslate. Two lines then change from his to her.](assets/fusion-gender-en.gif)
+
+- **Give the model context.** Open **Game details → Character gender**. A manual choice applies across target languages, even with automatic detection off. Use **Set as protagonist** to help with first-person lines that have no speaker label.
+- **Compare before saving.** Choose **Try this character (no save)** to compare two gender settings side by side. Saved translations stay intact. A paid provider may charge when you press **Start test**.
+- **Update only the affected lines.** After choosing a gender, select **Retranslate with the new gender**. Fusion keeps your manual edits.
 
 ## Start playing
 
@@ -94,7 +104,7 @@ Online services receive the text you send. Free services may limit requests. Pai
 
 - **Interface** — The redesigned library and settings are now standard. Switch between covers and lists, or search from the settings sidebar.
 - **Languages** — Choose Polish independently for the interface and the translation target. A Polish system locale is recognized on first launch.
-- **Characters** — After changing a character’s gender, retranslate just the relevant lines. Try a translation first without overwriting saved text. Paid providers can still charge for previews.
+- **Characters** — [Compare two translations](#character-gender-and-pronouns) before updating a character’s lines.
 - **Game text** — Improved handling of words mixed with numbers. Unreal interaction prompts can detect an action beside a name that is already translated. Unity offline translation reads more dialogue fields. WOLF RPG handles some one-line hints with trailing blank rows.
 
 **After selecting Polish, never open the same data with 1.2 Beta or an earlier build.** Older builds treat Polish as Chinese and can mix translations. To roll back, use a separate backup from before the upgrade.
