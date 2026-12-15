@@ -1,6 +1,10 @@
-# Fusion · Free and open-source game translator for Windows
+<p align="center">
+  <a href="README.md" title="简体中文"><img src="assets/lang/zh.svg" alt="简体中文"></a>
+  <a href="#fusion--free-and-open-source-game-translator-for-windows" title="Back to top"><img src="assets/lang/en-active.svg" alt="English (current language)"></a>
+  <a href="README.ru.md" title="Русский"><img src="assets/lang/ru.svg" alt="Русский"></a>
+</p>
 
-[简体中文](README.md) · [English](README.en.md) · [Русский](README.ru.md)
+# Fusion · Free and open-source game translator for Windows
 
 Translate dialogue before you play, or let Fusion translate it inside a supported game. New lines on screen get priority. For text in an image, select the part you want to read. **You can also [preview pronoun changes](#character-gender-and-pronouns) before updating a character’s lines.**
 
@@ -117,3 +121,11 @@ Online services receive the text you send. Free services may limit requests. Pai
 - Some Unity Mono games may report an error on exit. We saw no damage to saved translations or game saves in testing. Save before quitting. Unsaved progress is at risk.
 - Some text drawn on images in WOLF RPG cannot be translated. A help box may have to wait for the game to redraw it.
 - Engine detection does not guarantee coverage of every screen. Fonts, image text, protected resources and custom rendering can limit what appears.
+
+---
+
+<p align="center">
+  <a href="README.md" title="简体中文"><img src="assets/lang/zh.svg" alt="简体中文"></a>
+  <a href="#fusion--free-and-open-source-game-translator-for-windows" title="Back to top"><img src="assets/lang/en-active.svg" alt="English (current language)"></a>
+  <a href="README.ru.md" title="Русский"><img src="assets/lang/ru.svg" alt="Русский"></a>
+</p>
