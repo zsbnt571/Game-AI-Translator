@@ -1,18 +1,96 @@
-# Game AI Translator · Fusion 1.3
+# Fusion · Free and open-source game translator for Windows
 
 [简体中文](README.md) · [English](README.en.md) · [Русский](README.ru.md)
 
-[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip) · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [Source](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip)
+Translate dialogue before you play, or let Fusion translate it inside a supported game. New lines on screen get priority. For text in an image, select the part you want to read.
 
-Current release · Fusion 1.3 · Stable
+![Fusion switches a Japanese scene to English, including the dialogue and menu](assets/fusion-cover-en.gif)
 
-Fusion is a Windows game library with in-game translation and screenshot OCR.
+**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [Source](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [Release notes](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [Video demo](https://youtu.be/R-d78IMemcA)
 
-## Get started
+Fusion 1.3.0 · Stable. The demos use original scenes, sample translations and cropped Fusion controls. Timing is condensed.
 
-1. Extract either Windows package to a new directory. Run `GameTranslator.exe`.
-2. Choose the interface language, configure a translation profile and select the target language. Review costs and data handling before using an online service.
-3. Add a game and check supported features, or start with a screenshot.
+## Start playing
+
+1. Extract the ZIP or 7z archive to a new folder and run **GameTranslator.exe**. If you are upgrading, [back up your data first](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0#user-content-upgrade-en).
+2. Choose your target language. Google Translate and Bing work without an API key. You can also set up your own API or a local model in **Settings → Translation profiles**.
+3. Drag the game executable into the library. Open its translation page and choose **Translate & launch** if available. You can also prepare dialogue first.
+
+## How Fusion handles dialogue
+
+At the station, the destination is already in the script. Fusion can translate it ahead of time. The warning about a dropped ticket only appears while playing. If the integration can read it, Fusion translates that line as it appears.
+
+![Saved station dialogue followed by a new line translated during play](assets/fusion-overview-en.gif)
+
+Support includes Ren’Py, RPG Maker, Unity, Unreal Engine, Godot, GameMaker, WOLF RPG Editor and other engines. Features depend on each game. If text is baked into a sign or menu, try screenshot translation.
+
+## Make it your own
+
+Set a different translation profile for each game. Choose prompts, combine glossaries and preview a name change before updating dialogue. **Per-game terms take priority over glossary packs.** You can also export a translation and share it with another player.
+
+The interface and translation target can use different languages. Keep your games, notes, screenshots and saved translations in one library.
+
+Online services receive the text you send. Free services may limit requests. Paid providers set their own prices. Local translation needs a running compatible model server.
+
+## See it in action
+
+<details>
+<summary>Import a game</summary>
+
+![Import a game](assets/fusion-import-en.gif)
+
+</details>
+
+<details>
+<summary>Translate & launch, then read a new line in game</summary>
+
+![Translate & launch, then read a new line in game](assets/fusion-launch-en.gif)
+
+</details>
+
+<details>
+<summary>Prepare dialogue and reuse it in game</summary>
+
+![Prepare dialogue and reuse it in game](assets/fusion-prepare-en.gif)
+
+</details>
+
+<details>
+<summary>Translate part of a screenshot</summary>
+
+![Translate part of a screenshot](assets/fusion-ocr-en.gif)
+
+</details>
+
+<details>
+<summary>Choose a free service, your own API or a local model</summary>
+
+![Choose a free service, your own API or a local model](assets/fusion-models-en.gif)
+
+</details>
+
+<details>
+<summary>Preview a per-game name change</summary>
+
+![Preview a per-game name change](assets/fusion-terms-en.gif)
+
+</details>
+
+<details>
+<summary>Use multiple glossaries together</summary>
+
+![Use multiple glossaries together](assets/fusion-packs-en.gif)
+
+</details>
+
+<details>
+<summary>Choose the interface and target languages separately</summary>
+
+![Choose the interface and target languages separately](assets/fusion-languages-en.gif)
+
+</details>
+
+## What changed in 1.3 and how to upgrade
 
 - **Interface** — The redesigned library and settings are now standard. Switch between covers and lists, or search from the settings sidebar.
 - **Languages** — Choose Polish independently for the interface and the translation target. A Polish system locale is recognized on first launch.
@@ -21,7 +99,7 @@ Fusion is a Windows game library with in-game translation and screenshot OCR.
 
 **After selecting Polish, never open the same data with 1.2 Beta or an earlier build.** Older builds treat Polish as Chinese and can mix translations. To roll back, use a separate backup from before the upgrade.
 
-[Upgrade instructions and testing scope](docs/releases/1.3.0/RELEASE-NOTES-1.3.0.md) · [Build](docs/releases/1.3.0/BUILD.en.md) · [License](LICENSE)
+[Upgrade instructions and testing scope](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.3.0/RELEASE-NOTES-1.3.0.md) · [Build](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.3.0/BUILD.en.md) · [License](https://github.com/zsbnt571/Game-AI-Translator/blob/main/LICENSE)
 
 ## Known limitations
 
