@@ -6,6 +6,10 @@
 
 # Fusion · Free and open-source game translator for Windows
 
+<p align="center">
+  <a href="https://discord.gg/vZXQ5SYyQW"><img src="assets/discord-en.svg" alt="Join Fusion on Discord" width="274" height="48"></a>
+</p>
+
 Translate dialogue before you play, or let Fusion translate it inside a supported game. New lines on screen get priority. For text in an image, select the part you want to read. **You can also [preview pronoun changes](#character-gender-and-pronouns) before updating a character’s lines.**
 
 ![Fusion switches a Japanese scene to English, including the dialogue and menu](assets/fusion-cover-en.gif)
@@ -121,6 +125,8 @@ Online services receive the text you send. Free services may limit requests. Pai
 - Some Unity Mono games may report an error on exit. We saw no damage to saved translations or game saves in testing. Save before quitting. Unsaved progress is at risk.
 - Some text drawn on images in WOLF RPG cannot be translated. A help box may have to wait for the game to redraw it.
 - Engine detection does not guarantee coverage of every screen. Fonts, image text, protected resources and custom rendering can limit what appears.
+
+[Join us on Discord](https://discord.gg/vZXQ5SYyQW) to share translation settings, report compatibility issues, or suggest improvements.
 
 ---
 
