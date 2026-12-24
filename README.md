@@ -14,13 +14,13 @@
 
 ![日文视觉小说的对白与菜单切换为简体中文](assets/fusion-cover-zh.gif)
 
-**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [源码包](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [发布说明](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [多语言演示（英文）](https://youtu.be/U2oFn84pZU8)
+**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.5.3/Fusion-1.5.3.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.5.3/Fusion-1.5.3.7z) · [源码包](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.5.3/Fusion-1.5.3-Source.zip) · [发布说明](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.5.3) · [多语言演示（英文）](https://youtu.be/U2oFn84pZU8)
 
-Fusion 1.3.0 正式版。动图采用原创场景、示例译文和 Fusion 界面局部，操作过程经过剪辑。
+Fusion 1.5.3 正式版。动图采用原创场景、示例译文和 Fusion 界面局部，操作过程经过剪辑。
 
 ## 第一次使用
 
-1. ZIP 和 7z 任选一份，完整解压到新文件夹，运行 **GameTranslator.exe**。旧版用户先阅读[升级步骤](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.3.0/RELEASE-NOTES-1.3.0.md)并备份数据。
+1. ZIP 和 7z 任选一份，完整解压到新文件夹，运行 **GameTranslator.exe**。旧版用户先阅读[升级步骤](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.5.3/RELEASE-NOTES-1.5.3.md)并备份数据。
 2. 选择目标语言。谷歌和必应的免费翻译无需密钥，也可以在「设置 → 翻译方案」里接入自己的 API 或本地模型。
 3. 把游戏主程序拖进游戏库，打开游戏翻译页。支持的游戏可以点击「翻译并启动」，也可以先准备译文。
 
@@ -98,16 +98,18 @@ Fusion 1.3.0 正式版。动图采用原创场景、示例译文和 Fusion 界�
 
 </details>
 
-## 1.3 更新与升级说明
+## Fusion 1.5.3 更新与升级说明
 
-- **界面**　新的游戏库和设置界面正式启用。可以在库中切换封面和列表视图，从设置侧栏搜索选项。
-- **语言**　界面和翻译目标都能选择波兰语，两项可以分别设置。首次启动也能跟随波兰语系统。
-- **角色**　调整角色性别后，可以只重翻相关句子。也可以先试翻，比较不同表达，试翻结果不会覆盖已保存的译文。使用收费方案试翻仍可能计费。
-- **游戏文字**　改进数字与单词混排的识别。Unreal 交互提示中，已翻译的名字旁边仍可识别动作文字。Unity 离线预译可读到更多对白字段。WOLF RPG 能处理末尾带空行的部分单行提示。
+- **通过 Steam 翻译启动。** 支持的 Steam 安装版游戏会显示独立按钮。保留原有本地启动方式，跨盘安装也能识别。
+- **减少对白漏句。** 修复部分短句被跳过和单句写入失败影响后续对白的问题。可以在游戏运行时切换翻译服务。
+- **常用界面词本地翻译。** 新增 485 条英语和 310 条日语游戏界面词条，目标语言为简体中文。可以对比词库，并查看哪个译法优先。
+- **搬家后沿用原记录。** 从导入菜单批量重新定位游戏。新版游戏可以接回原记录，沿用封面、设置和匹配的译文。游戏存档请单独备份。
+
+升级前退出游戏和 Fusion，备份原数据。解压到新目录，首次启动前把原数据复制到新版程序旁的 `data` 文件夹。
 
 **选过波兰语后，不要再用 1.2 Beta 或更早的版本打开同一份数据。** 旧版会把波兰语当成中文，导致两种译文混在一起。要回退，请使用升级前的独立备份。
 
-[升级步骤与实测范围](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.3.0/RELEASE-NOTES-1.3.0.md) · [编译说明](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.3.0/BUILD.md) · [许可](https://github.com/zsbnt571/Game-AI-Translator/blob/main/LICENSE)
+[升级步骤与实测范围](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.5.3/RELEASE-NOTES-1.5.3.md) · [编译说明](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.5.3/BUILD.md) · [许可](https://github.com/zsbnt571/Game-AI-Translator/blob/main/LICENSE)
 
 ## 已知限制
 

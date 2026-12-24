@@ -1,0 +1,26 @@
+{
+  "version": "1.5.3",
+  "source": "b756a940c29b08e3491044a3e818e9841750d709",
+  "platform": "win-x64",
+  "files": {
+    "Fusion-1.5.3-Source.zip": {
+      "size": 213813311,
+      "sha256": "DA29979AFA0398E48D195064994B5727EED64FC9E7A9CB020CA9326DD9318261",
+      "members": 2039
+    },
+    "Fusion-1.5.3.7z": {
+      "size": 679930774,
+      "sha256": "77698C3E65F8338E338620A7555692A3A8B04861E9BB6439FF0BB747ABFF522A",
+      "members": 8767
+    },
+    "Fusion-1.5.3.zip": {
+      "size": 786134435,
+      "sha256": "9685336A7562F604638F267A7ED477EE777307055402AD95F15940D698B64605",
+      "members": 8767
+    }
+  },
+  "binaryArchivesHaveIdenticalFiles": true,
+  "credentialsDetected": 0,
+  "sourceBuild": "passed",
+  "desktopStartup": "passed"
+}

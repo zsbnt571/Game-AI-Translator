@@ -14,9 +14,9 @@ Translate dialogue before you play, or let Fusion translate it inside a supporte
 
 ![Fusion switches a Japanese scene to English, including the dialogue and menu](assets/fusion-cover-en.gif)
 
-**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0.7z) · [Source](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.3.0/Fusion-1.3.0-Source.zip) · [Release notes](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0) · [Multilingual video demo](https://youtu.be/U2oFn84pZU8)
+**[Windows x64 · ZIP](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.5.3/Fusion-1.5.3.zip)** · [7z](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.5.3/Fusion-1.5.3.7z) · [Source](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.5.3/Fusion-1.5.3-Source.zip) · [Release notes](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.5.3) · [Multilingual video demo](https://youtu.be/U2oFn84pZU8)
 
-Fusion 1.3.0 · Stable. The demos use original scenes, sample translations and cropped Fusion controls. Timing is condensed.
+Fusion 1.5.3 · Stable. The demos use original scenes, sample translations and cropped Fusion controls. Timing is condensed.
 
 ## Character gender and pronouns
 
@@ -30,7 +30,7 @@ The Japanese line 「アキは切符を落とした。」 doesn’t tell you whe
 
 ## Start playing
 
-1. Extract the ZIP or 7z archive to a new folder and run **GameTranslator.exe**. If you are upgrading, [back up your data first](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.3.0#user-content-upgrade-en).
+1. Extract the ZIP or 7z archive to a new folder and run **GameTranslator.exe**. If you are upgrading, [back up your data first](https://github.com/zsbnt571/Game-AI-Translator/releases/tag/v1.5.3#user-content-upgrade-en).
 2. Choose your target language. Google Translate and Bing work without an API key. You can also set up your own API or a local model in **Settings → Translation profiles**.
 3. Drag the game executable into the library. Open its translation page and choose **Translate & launch** if available. You can also prepare dialogue first.
 
@@ -108,16 +108,18 @@ Online services receive the text you send. Free services may limit requests. Pai
 
 </details>
 
-## What changed in 1.3 and how to upgrade
+## What changed in Fusion 1.5.3
 
-- **Interface** — The redesigned library and settings are now standard. Switch between covers and lists, or search from the settings sidebar.
-- **Languages** — Choose Polish independently for the interface and the translation target. A Polish system locale is recognized on first launch.
-- **Characters** — [Compare two translations](#character-gender-and-pronouns) before updating a character’s lines.
-- **Game text** — Improved handling of words mixed with numbers. Unreal interaction prompts can detect an action beside a name that is already translated. Unity offline translation reads more dialogue fields. WOLF RPG handles some one-line hints with trailing blank rows.
+- **Launch through Steam.** Supported installations get a separate button. Local launch options remain available, even if Steam and the library are on different drives.
+- **Fewer missing lines.** Fixed cases where short dialogue was skipped or one rejected line held up others. Switch providers during play.
+- **Compare glossaries.** Check conflicts and priorities locally. Two optional packs translate 485 English and 310 Japanese interface labels into simplified Chinese.
+- **Relocate games in batches.** Reconnect an update to an existing entry to keep its cover, settings and matching translations. Move game saves separately.
+
+Before upgrading, close Fusion and your games and back up your data. Extract the new build separately. Copy the contents of the old data folder into `data` beside the new executable before starting it.
 
 **After selecting Polish, never open the same data with 1.2 Beta or an earlier build.** Older builds treat Polish as Chinese and can mix translations. To roll back, use a separate backup from before the upgrade.
 
-[Upgrade instructions and testing scope](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.3.0/RELEASE-NOTES-1.3.0.md) · [Build](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.3.0/BUILD.en.md) · [License](https://github.com/zsbnt571/Game-AI-Translator/blob/main/LICENSE)
+[Upgrade instructions and testing scope](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.5.3/RELEASE-NOTES-1.5.3.md) · [Build](https://github.com/zsbnt571/Game-AI-Translator/blob/main/docs/releases/1.5.3/BUILD.en.md) · [License](https://github.com/zsbnt571/Game-AI-Translator/blob/main/LICENSE)
 
 ## Known limitations
 
