@@ -1,0 +1,8 @@
+Source: https://github.com/notofonts/noto-cjk/tree/Sans2.004
+NotoSansCJKsc-Regular.otf SHA256: 2C76254F6FC379FDDFCE0A7E84FB5385BB135D3E399294F6EEB6680D0365B74B
+Derived asset name: Fusion Cloud Fallback. Glyph atlas generated at build time; only missing glyph fallback pages are loaded at runtime.
+
+Page 31 uses additional Noto Sans Regular outlines (SIL OFL 1.1).
+https://github.com/notofonts/noto-fonts/blob/main/hinted/ttf/NotoSans/NotoSans-Regular.ttf
+SHA-256 B85C38ECEA8A7CFB39C24E395A4007474FA5A4FC864F6EE33309EB4948D232D5
+Copyright 2015-2021 Google LLC. Copyright 2018 The Noto Project Authors.

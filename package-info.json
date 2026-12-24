@@ -1,0 +1,13 @@
+{
+  "schema": "fusion.package-info.v1",
+  "product": "Fusion 1.5.3",
+  "displayVersion": "1.5.3",
+  "fileVersion": "1.5.3.0",
+  "assemblyInformationalVersion": "1.5.3",
+  "sourceCommit": "",
+  "platform": "win-x64",
+  "kind": "source",
+  "selfContained": false,
+  "includesPersonalConfiguration": false,
+  "publicRelease": true
+}
