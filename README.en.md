@@ -115,7 +115,7 @@ Online services receive the text you send. Free services may limit requests. Pai
 - **Compare glossaries.** Check conflicts and priorities locally. Two optional packs translate 485 English and 310 Japanese interface labels into simplified Chinese.
 - **Relocate games in batches.** Reconnect an update to an existing entry to keep its cover, settings and matching translations. Move game saves separately.
 
-Before upgrading, close Fusion and your games and back up your data. Extract the new build separately. Copy the contents of the old data folder into `data` beside the new executable before starting it.
+**Before upgrading, back up both `data` and `译文`.** Check the actual data location in Settings, then close Fusion and your games. Extract the new version separately. Before the first launch, copy the contents of the old data folder into the new `data` folder. If the old `译文` folder exists, copy it alongside `data` and keep its original name.
 
 **After selecting Polish, never open the same data with 1.2 Beta or an earlier build.** Older builds treat Polish as Chinese and can mix translations. To roll back, use a separate backup from before the upgrade.
 
