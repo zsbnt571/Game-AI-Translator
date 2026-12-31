@@ -1,0 +1,16 @@
+{
+  "Id": "racing-br",
+  "Name": "Race menus",
+  "Description": "Four English menu labels in Brazilian Portuguese",
+  "SourceLanguage": "en",
+  "TargetLanguage": "pt-BR",
+  "Terms": {
+    "Continue": "Continuar",
+    "New Game": "Novo jogo",
+    "Settings": "Configurações",
+    "Exit Game": "Sair do jogo"
+  },
+  "Source": "My glossary",
+  "SourceUrl": "",
+  "Scope": "label"
+}
