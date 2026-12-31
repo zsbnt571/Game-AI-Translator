@@ -9,7 +9,30 @@ internal sealed record NativeTableEntry(string Locale,string Key,string Text);
 internal static class GameNativeLocalization
 {
     internal const string Message = "游戏自带中文，可在游戏内选择中文，已跳过自动翻译。";
-    private static readonly ConcurrentDictionary<string,(long At,string Path)> evidence = new(StringComparer.OrdinalIgnoreCase);
+    // Each executable owns its tables, even when several games share a parent
+    // directory. A page refresh must never enumerate folders or read bundles.
+    private sealed record Result(long At,DateTime Version,string Path);
+    private sealed class Probe
+    {
+        internal Result? Last;
+        internal int Running;
+        internal long NextAttempt;
+    }
+    private static readonly ConcurrentDictionary<string,Probe> evidence=new(StringComparer.OrdinalIgnoreCase);
+    private static string Key(string exe,string locale)=>Path.GetFullPath(exe)+"|"+locale;
+    private static bool Current(Result? value)=>value is not null&&Environment.TickCount64-value.At<300000;
+    private static DateTime Version(string exe)
+    {
+        try{return File.GetLastWriteTimeUtc(exe);}
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException){return default;}
+    }
+    internal static void Invalidate(string exe)
+    {
+        if(string.IsNullOrWhiteSpace(exe))return;
+        string prefix=Key(exe,"");
+        foreach(string key in evidence.Keys)
+            if(key.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))evidence.TryRemove(key,out _);
+    }
     internal const string PauseNotice = "游戏自带目标语言，已暂停自动预译。可以手动继续。";
     internal static string Locale(string name)
     {
@@ -26,18 +49,16 @@ internal static class GameNativeLocalization
     }
     internal static void Observe(string exe,string locale,string resource)
     {
-        string? root=Path.GetDirectoryName(exe);
-        if(!string.IsNullOrEmpty(root)&&locale!="und-declared")
-            evidence[Path.Combine(root,locale)]=(Environment.TickCount64,resource);
+        if(string.IsNullOrWhiteSpace(exe)||locale is "" or "und-declared"||string.IsNullOrWhiteSpace(resource))return;
+        var slot=evidence.GetOrAdd(Key(exe,locale),_=>new());
+        var prior=Volatile.Read(ref slot.Last);
+        if(Current(prior)&&prior!.Path==resource)return;
+        Volatile.Write(ref slot.Last,new(Environment.TickCount64,Version(exe),resource));
     }
-    internal static string Find(string exe,string target)
+    private static string FindPackage(string exe,string locale)
     {
         string? root = Path.GetDirectoryName(exe);
         if (string.IsNullOrEmpty(root)) return "";
-        long now = Environment.TickCount64;
-        string locale=Locale(target);if(locale is "" or "und-declared")return "";
-        string identity=Path.Combine(root,locale);
-        if (evidence.TryGetValue(identity,out var cached) && now-cached.At < 60000) return cached.Path;
         string found = "";
         try
         {
@@ -82,35 +103,60 @@ internal static class GameNativeLocalization
             }
         }
         catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){}
-        evidence[identity]=(now,found);return found;
+        return found;
     }
     private static string Preference(string exe)=>Path.Combine(TranslationRoute.DataRoot(exe),"translate-bundled-language.json");
     internal static volatile bool DefaultFullTranslation;
     internal static bool? FullOverride(string exe)=>string.IsNullOrWhiteSpace(exe)?null:CatalogPersistence182.Read<bool?>(Preference(exe));
     internal static bool FullTranslation(string exe)=>FullOverride(exe)??DefaultFullTranslation;
     internal static void SetFullTranslation(string exe,bool? enabled)=>CatalogPersistence182.Write(Preference(exe),enabled);
-    // The inexpensive package test is also used during WPF layout. File-content
-    // indexing only runs on a translation/scan worker, once per installation.
-    private static readonly ConcurrentDictionary<string,Lazy<string>> content = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string,Task> pageScans=new(StringComparer.OrdinalIgnoreCase);
     internal static string FindForPage(string exe,string target)
     {
-        string known=Find(exe,target);
-        if(known.Length==0&&!string.IsNullOrWhiteSpace(exe))pageScans.GetOrAdd(exe+"|"+Locale(target),_=>Task.Run(()=>
+        string locale=Locale(target);
+        if(string.IsNullOrWhiteSpace(exe)||locale is "" or "und-declared")return "";
+        var slot=evidence.GetOrAdd(Key(exe,locale),_=>new());
+        var known=Volatile.Read(ref slot.Last);
+        if(Current(known))return known!.Path;
+        if(Environment.TickCount64>=Volatile.Read(ref slot.NextAttempt)&&Interlocked.CompareExchange(ref slot.Running,1,0)==0)
         {
-            try{FindContent(exe,target);}catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException){AppLog.Write("native-language",SafeDiagnosticOutput.ExceptionSummary(e));}
-        }));
-        return known;
+            _=Task.Run(()=>
+            {
+                try{Read(slot,exe,locale);}
+                catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+                {
+                    AppLog.Write("native-language",SafeDiagnosticOutput.ExceptionSummary(e));
+                    // Pause only automatic page probes. A failed read is not
+                    // evidence that the game lacks the target language.
+                    Volatile.Write(ref slot.NextAttempt,Environment.TickCount64+30000);
+                }
+                finally{Volatile.Write(ref slot.Running,0);}
+            });
+        }
+        return "";
     }
     internal static string FindContent(string exe,string target)
     {
-        string known=Find(exe,target),locale=Locale(target);
-        string? root=Path.GetDirectoryName(exe);
-        if(known.Length>0 || string.IsNullOrEmpty(root) || !File.Exists(exe) || locale is "" or "und-declared")return known;
-        string id=Path.Combine(root,locale);
-        string value=content.GetOrAdd(id,_=>new(()=>NativeLocalizationContent.Find(exe,locale))).Value;
-        if(value.Length>0)Observe(exe,locale,value);
-        return value;
+        string locale=Locale(target);
+        if(string.IsNullOrWhiteSpace(exe)||locale is "" or "und-declared")return "";
+        return Read(evidence.GetOrAdd(Key(exe,locale),_=>new()),exe,locale);
+    }
+    private static string Read(Probe slot,string exe,string locale)
+    {
+        // Page warm-up and session start share one read. Failed reads cannot
+        // leave a faulted task or an exception-caching Lazy in a static map.
+        lock(slot)
+        {
+            var prior=Volatile.Read(ref slot.Last);
+            var version=Version(exe);
+            if(Current(prior)&&prior!.Version==version)return prior.Path;
+            string value=FindPackage(exe,locale);
+            if(value.Length==0&&File.Exists(exe))value=NativeLocalizationContent.Find(exe,locale);
+            var result=new Result(Environment.TickCount64,version,value);
+            // A concurrent successful catalogue observation takes precedence.
+            if(Interlocked.CompareExchange(ref slot.Last,result,prior)!=prior)
+                return Volatile.Read(ref slot.Last)?.Path??value;
+            return value;
+        }
     }
     internal static bool OnlyVisible(string exe,ApiSettings settings,RpgTextCatalogResult? catalog=null,string? activeLocale=null)
     {

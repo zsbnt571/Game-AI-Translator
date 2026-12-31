@@ -142,7 +142,10 @@ internal sealed class DialoguePageEvidence
                     if(!pages.TryGetValue(key,out var page)){if(pages.Count>=128)pages.Remove(pages.Keys.First());pages[key]=page=new(){Seen=at};}
                     page.Text=text;Note(at,kind,text);
                     if(e.TryGetProperty("speaker",out var sp)&&sp.ValueKind==JsonValueKind.String)page.Speaker=sp.GetString()??"";
-                    if(e.TryGetProperty("ticket",out var predicted)&&predicted.ValueKind==JsonValueKind.Number&&predicted.TryGetInt64(out long ticket)&&ticket>0&&future.Remove(ticket)){
+                    // A plugin may replace the selected text between prediction
+                    // and display. A matching event index alone is not a hit.
+                    if(kind=="seen"&&e.TryGetProperty("ticket",out var predicted)&&predicted.ValueKind==JsonValueKind.Number&&
+                        predicted.TryGetInt64(out long ticket)&&ticket>0&&future.TryGetValue(ticket,out var expected)&&expected==text&&future.Remove(ticket)){
                         aheadHits.Add(text);used++;revision++;
                     }
                     if(kind=="finish"&&page.Finish==0){
@@ -172,11 +175,15 @@ internal sealed class DialoguePageEvidence
             if(now-lastSave>=15000)Save();
         }
     }
+    internal Totals Snapshot()
+    {
+        lock(this)return new(total,prepared,cached,ahead,live,waits,sum,max,used,future.Count);
+    }
     internal void Save()
     {
         lock(this){
             if(saved==revision)return;saved=revision;lastSave=Now();
-            var v=new Totals(total,prepared,cached,ahead,live,waits,sum,max,used,future.Count);
+            var v=Snapshot();
             var when=started;
             save=save.ContinueWith(_=>{
                 try{string path=Path.Combine(AppDataPaths.Root,"diagnostics","page-statistics",game,when+"-"+session+".json");

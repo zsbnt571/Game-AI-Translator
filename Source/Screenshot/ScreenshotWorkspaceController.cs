@@ -258,7 +258,7 @@ internal sealed class ScreenshotWorkspaceController : IDisposable
         string sourceText = Full(item.SourceText, item.SourceSummary), translatedText = Full(item.TranslationText, item.TranslationSummary);
         foreach (var pane in new[] { Left, Right })
         {
-            pane.SetMetadata("原文", UiTargetLanguageDisplay.DisplayFromCode(item.TargetLanguage));
+            pane.SetMetadata("原文", UiTargetLanguageDisplay.LocalizedName(item.TargetLanguage));
             pane.SetContent(null, null, sourceText, translatedText, false); pane.SetLoading(true);
         }
         Bitmap? source = null, result = null;

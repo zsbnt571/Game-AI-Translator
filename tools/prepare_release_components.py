@@ -15,6 +15,7 @@ NATIVE = (
     "WolfBridge/Payload/FusionWolfLaunch.exe",
 )
 MANAGED = (
+    "Plugin/UnityEmbedded/Resources/UnityEmbeddedIl2Cpp32.zip",
     "Plugin/UnityEmbedded/Resources/UnityEmbeddedIl2Cpp64.zip",
     "Plugin/UnityEmbedded/Resources/UnityEmbeddedMono6.zip",
 )
@@ -146,6 +147,9 @@ REFERENCE_PATHS = ("AssetRipper.CIL.dll", "AssetRipper.Primitives.dll")
 REFERENCE_DIRECTORY = "UnitySchema/References/"
 RUNTIME_PAYLOADS = {
     "UnrealBridge/UnrealRuntime.zip": {"FusionSlate.dll": False},
+    "Plugin/UnityEmbedded/Resources/UnityEmbeddedIl2Cpp32.zip": {
+        name: True for name in REFERENCE_PATHS
+    },
     "Plugin/UnityEmbedded/Resources/UnityEmbeddedIl2Cpp64.zip": {
         name: True for name in REFERENCE_PATHS
     },

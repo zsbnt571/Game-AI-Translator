@@ -86,7 +86,7 @@ internal sealed partial class NativeGameLibraryGrid
                 if (grid.scrollHover && (point is null || !grid.ScrollTrack.Contains(point.Value)))
                 {
                     grid.scrollHover=false;
-                    grid.Invalidate();
+                    DrawScrollBar();
                 }
                 return;
             }

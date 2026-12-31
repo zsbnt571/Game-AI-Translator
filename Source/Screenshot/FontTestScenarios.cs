@@ -18,6 +18,7 @@ internal static class FontTestScenarios
             "es" => "Ha dejado de llover. Si seguimos este camino, llegaremos a casa antes de que anochezca.",
             "fr" => "La pluie a cessé. En suivant ce chemin, nous arriverons à la maison avant la nuit.",
             "de" => "Der Regen hat aufgehört. Auf diesem Weg kommen wir noch vor Einbruch der Dunkelheit nach Hause.",
+            "pt-BR" or "pt" => "A chuva parou. Se seguirmos por aqui, chegaremos em casa antes de escurecer.",
             "pl" => "Deszcz ustał. Jeśli pójdziemy tą drogą, wrócimy do domu przed zmrokiem.",
             "ru" => "Дождь закончился. Если пойдём по этой дороге, доберёмся домой до наступления темноты.",
             _ => "The rain has stopped. If we follow this path, we can get home before dark."

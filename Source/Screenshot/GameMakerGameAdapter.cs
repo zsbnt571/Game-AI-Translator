@@ -6,12 +6,13 @@ using System.Text.Json.Nodes;
 
 namespace ScreenshotTranslationUiTester;
 
-internal sealed record GameMakerEngine(string Resource, string Version, bool Candidate, byte Bytecode, bool HasVmCode);
+internal sealed record GameMakerEngine(string Resource, string Version, bool Candidate, byte Bytecode, bool HasVmCode, bool CustomDrawing=false);
 
 internal static class GameMakerGameAdapter
 {
+    internal const string CustomDrawing="没有检测到标准文字绘制调用，可使用屏幕翻译。";
     internal const string Patched=".fusion-gamemaker.win";
-    internal const string CatalogBoundary = "仅收录可追踪到文字绘制的原文。动态拼接、语言选择、自定义绘制和图片中的文字可能仍需在游戏中读取。";
+    internal const string CatalogBoundary = "收录可追踪到文字绘制的原文和游戏引用的多语言表。动态拼接、自定义绘制和图片文字可能仍需在游玩时识别。";
     private static readonly string[] Owned=[Patched,".fusion-gamemaker/bridge-font.otf",".fusion-gamemaker/catalog.json"];
     private sealed record Ledger(string Exe,string SourceHash,string ExeHash,string BridgeHash,Dictionary<string,string> Files,string? SaveName=null);
     internal static string ToolRoot=>Path.Combine(AppContext.BaseDirectory,"adapters","gamemaker");
@@ -64,6 +65,7 @@ internal static class GameMakerGameAdapter
             reader.ReadUInt32() != 0x4D524F46 || reader.ReadUInt32() + 8L != stream.Length)
             throw new InvalidDataException(invalid);
 
+        (long Start,uint Length) functions=default,heap=default;
         bool general = false, strings = false, code = false, sequence = false, curves = false;
         byte bytecode = 0;
         uint major = 0, minor = 0, release = 0, build = 0;
@@ -89,7 +91,8 @@ internal static class GameMakerGameAdapter
                     release = reader.ReadUInt32();
                     build = reader.ReadUInt32();
                     break;
-                case 0x47525453 when size >= 4: strings = true; break; // STRG
+                case 0x47525453 when size >= 4: strings = true; heap=(start,size); break; // STRG
+                case 0x434E5546 when size >= 4: functions=(start,size); break; // FUNC
                 case 0x45444F43 when size >= 4: code = reader.ReadUInt32() > 0; break; // CODE
                 case 0x4E514553: sequence = true; break; // SEQN
                 case 0x56524341: curves = true; break; // ACRV
@@ -102,7 +105,42 @@ internal static class GameMakerGameAdapter
         // the newer resource layout, which the full reader checks again.
         bool modern = major == 2 && (minor >= 3 || sequence && curves) || major is >= 2022 and <= 2026;
         string version = major == 2 && minor < 3 && modern ? "2.3+（资源结构）" : $"{major}.{minor}.{release}.{build}";
-        return new(path, version, code && bytecode == 17 && modern, bytecode, code);
+        bool candidate=code&&bytecode==17&&modern;
+        bool custom=candidate&&OnlyCustomDrawing(reader,functions,heap);
+        return new(path,version,candidate&&!custom,bytecode,code,custom);
+    }
+
+    // FUNC stores an absolute STRG pointer followed by the use count and
+    // first site. Only exclude a VM after validating the whole table. Unknown
+    // shapes and unusually large tables still go through the full reader.
+    private static bool OnlyCustomDrawing(BinaryReader reader,(long Start,uint Length) functions,(long Start,uint Length) heap)
+    {
+        if(functions.Length<16||heap.Length is <12 or >4194304)return false;
+        reader.BaseStream.Position=functions.Start;
+        int n=reader.ReadInt32();
+        if(n is <=0 or >32768||4+12*n>functions.Length)return false;
+        var data=reader.ReadBytes(n*12);
+        if(data.Length!=12*n)return false;
+        reader.BaseStream.Position=heap.Start;
+        var names=reader.ReadBytes((int)heap.Length);
+        if(names.Length!=heap.Length)return false;
+        int count=BitConverter.ToInt32(names);
+        if(count is <1 or >400000||count*4+4>names.Length)return false;
+        bool image=false;
+        for(int i=0;i<n;i++)
+        {
+            long at=BitConverter.ToUInt32(data,i*12)-heap.Start;
+            if(at<count*4+8||at>=names.Length)return false;
+            int pos=(int)at,len=BitConverter.ToInt32(names,pos-4);
+            if(len is <1 or >4096||pos+len>=names.Length||names[pos+len]!=0)return false;
+            int uses=BitConverter.ToInt32(data,i*12+4);
+            if(uses<0)return false;
+            if(uses==0)continue;
+            var name=names.AsSpan(pos,len);
+            if(name.StartsWith("draw_text"u8))return false;
+            image|=name.StartsWith("draw_sprite"u8)||name.SequenceEqual("draw_self"u8)||name.StartsWith("draw_surface"u8);
+        }
+        return image;
     }
     private static void Stopped(string exe)
     {
@@ -233,6 +271,7 @@ internal static class GameMakerGameAdapter
     internal static void Install(string exe)
     {
         Stopped(exe);var engine=Detect(exe)??throw new IOException("未识别 GameMaker 资源。");
+        if(engine.CustomDrawing)throw new EmbeddedCompatibilityException(CustomDrawing);
         if(!engine.Candidate)throw new EmbeddedCompatibilityException("此 GameMaker 编译格式尚未接入；当前候选支持 2.3+ 的 VM 脚本格式。");
         string bridge=Path.Combine(ToolRoot,"GameMakerTranslationBridge.gml"),font=Path.Combine(ToolRoot,"bridge-font.otf");
         GameFontCoverage.RequireChinesePayload(font);
@@ -343,7 +382,7 @@ internal static class GameMakerGameAdapter
         };
     }
 
-    internal static RpgTextCatalogResult ReadOfflineCatalog(string exe, CancellationToken token)
+    internal static RpgTextCatalogResult ReadOfflineCatalog(string exe, CancellationToken token, ApiSettings? settings=null)
     {
         token.ThrowIfCancellationRequested();
         if(GameMakerEventText.Detect(exe))
@@ -357,6 +396,13 @@ internal static class GameMakerGameAdapter
         // writes/replacement until the data and its provenance have been read.
         using var original = File.OpenRead(resource);
         string hash = CatalogHash(original, token);
+        if(capability.Format==GameMakerLocaleJson.Format)
+        {
+            var external=GameMakerLanguageTables.WithTables(new RpgTextCatalogResult([],1,[]){ReadCompleted=false},
+                resource,hash,original,settings??new ApiSettings(),token);
+            return external with{ReadCompleted=false,
+                Report=new(false,[..external.Report?.Issues??[],new(CatalogIssueKind.Incomplete,"GameMaker",CatalogBoundary)])};
+        }
         string stage = Path.Combine(Storage(exe), "read-" + Guid.NewGuid().ToString("N"));
         string catalog = Path.Combine(stage, "catalog.json");
         Directory.CreateDirectory(stage);
@@ -398,6 +444,7 @@ internal static class GameMakerGameAdapter
             }
             using var doc = OpenCatalog(catalog);
             var result = ReadDisplayCatalog(doc.RootElement, resource, hash, token);
+            result=GameMakerLanguageTables.WithTables(result,resource,hash,original,settings??new ApiSettings(),token);
             if (scan is not null)
             {
                 scan.Completed++;
@@ -414,11 +461,13 @@ internal static class GameMakerGameAdapter
 
     internal static void RequireCurrentCatalog(string exe, ExperimentalRpgCatalog.Result catalog, CancellationToken token)
     {
-        if (catalog.Engine != "GameMaker" ||
-            catalog.SourceCatalog?.Origins?.FirstOrDefault(o => o.Kind == "gamemaker-display") is not { } origin)
-            return;
+        if (catalog.Engine != "GameMaker" || catalog.SourceCatalog?.Origins is not {} origins)return;
+        GameMakerLanguageTables.Validate(exe,origins,token);
+        var expected=origins.FirstOrDefault(o=>o.Kind=="gamemaker-display")?.ContentHash
+            ??origins.FirstOrDefault(o=>o.Kind is GameMakerLanguageTables.Kind or GameMakerLocaleJson.Kind or GameMakerDialogueBundle.Kind)?.SchemaHash;
+        if(expected==null)return;
         using var resource = File.OpenRead(InGame(exe, "data.win"));
-        if (!string.Equals(CatalogHash(resource, token), origin.ContentHash, StringComparison.Ordinal))
+        if (!string.Equals(CatalogHash(resource, token), expected, StringComparison.Ordinal))
             throw new IOException("GameMaker 主资源已更新，请重新读取原文。");
     }
 
@@ -478,6 +527,14 @@ internal static class GameMakerGameAdapter
 
 internal sealed class GameMakerTranslationConnection : IResumableTranslationMailbox
 {
+    // The runner reads these local JSON files as UTF-8 buffers. Some older
+    // json_parse implementations reject escaped Chinese even while ASCII
+    // polls work. Keep Unicode literal, with JSON quotes and controls escaped.
+    private static readonly JsonSerializerOptions FileJson=new()
+    {
+        Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+    internal static string EncodeCommand(JsonObject command)=>command.ToJsonString(FileJson);
     public TranslationMailbox Mailbox { get; }
     public void Remember(GameInfo game)
     {
@@ -492,6 +549,7 @@ internal sealed class GameMakerTranslationConnection : IResumableTranslationMail
         Mailbox=resume??new TranslationMailbox();
         if(resume!=null)
         {
+            mayHaveRunner=true;
             secret=resume.ResumeRecord.Secret;
             id=resume.FirstId;
         }
@@ -507,16 +565,26 @@ internal sealed class GameMakerTranslationConnection : IResumableTranslationMail
     }
     // GML serializes whole numbers as 130.0; expose the integral protocol fields
     // in the same form as the other engine transports, without rounding fractions.
-    private static JsonElement NormalizeNumbers(JsonElement value){
-        JsonNode? ConvertNode(JsonElement v)=>v.ValueKind switch{
-            JsonValueKind.Object=>new JsonObject(v.EnumerateObject().Select(p=>new KeyValuePair<string,JsonNode?>(p.Name,ConvertNode(p.Value)))),
-            JsonValueKind.Array=>new JsonArray(v.EnumerateArray().Select(ConvertNode).ToArray()),
+    // Older runners serialize true/false as 1.0/0.0. Only coerce flags
+    // from the protocol envelope. Epochs, counters and user entries stay numeric.
+    internal static JsonElement NormalizeNumbers(JsonElement value)
+    {
+        static bool IsFlag(int scope,string key)=>scope==0?key=="ok":scope==1&&key is
+            "enabled" or "stale" or "fieldFormats" or "numericFieldsOnly" or "accepted" or
+            "independent" or "writebackPending" or "restorePending" or "restartRequired" or "customFont";
+        static JsonNode? ConvertNode(JsonElement v,int scope=-1,bool flag=false)=>v.ValueKind switch
+        {
+            JsonValueKind.Object=>new JsonObject(v.EnumerateObject().Select(p=>new KeyValuePair<string,JsonNode?>(p.Name,
+                ConvertNode(p.Value,scope==0&&p.Name=="result"?1:-1,IsFlag(scope,p.Name))))),
+            JsonValueKind.Array=>new JsonArray(v.EnumerateArray().Select(e=>ConvertNode(e)).ToArray()),
+            JsonValueKind.Number when flag&&v.TryGetDecimal(out var bit)&&bit is 0m or 1m=>JsonValue.Create(bit==1m),
             JsonValueKind.Number when v.TryGetDecimal(out var n)&&n==decimal.Truncate(n)&&n>=long.MinValue&&n<=long.MaxValue=>JsonValue.Create((long)n),
-            _=>JsonNode.Parse(v.GetRawText())};
-        return JsonSerializer.SerializeToElement(ConvertNode(value));
+            _=>JsonNode.Parse(v.GetRawText())
+        };
+        return JsonSerializer.SerializeToElement(ConvertNode(value,0));
     }
     internal bool SteamLaunch {get;set;}
-    private bool ownsTicket;
+    private bool ownsTicket,mayHaveRunner,ownsStartupFont;
     private void RemoveStartup()
     {
         try
@@ -525,13 +593,18 @@ internal sealed class GameMakerTranslationConnection : IResumableTranslationMail
             if(ownsTicket){File.Delete(Path.Combine(folder,"steam.json"));ownsTicket=false;}
             File.Delete(Path.Combine(folder,"startup.json"));
         }
-        catch(IOException){}catch(UnauthorizedAccessException){}
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException){}
     }
     public async Task<Process> LaunchAsync(bool translationAtStartup=true,CancellationToken cancellation=default)
     {
         cancellation.ThrowIfCancellationRequested();
         var start=StartInfo(translationAtStartup);
-        if(!translationAtStartup||!SteamLaunch)return Process.Start(start)??throw new IOException("未能启动游戏。");
+        if(!translationAtStartup||!SteamLaunch)
+        {
+            var process=Process.Start(start)??throw new IOException("未能启动游戏。");
+            mayHaveRunner=true;
+            return process;
+        }
         string app=NativeGameSessionFiles.SteamAppIdFor(exe)??throw new IOException("无法通过 Steam 启动游戏。请确认 Steam 已安装并登录，然后重试。");
         if(!GameMakerGameAdapter.CurrentBridge(exe))throw new IOException("翻译资源不完整或游戏已更新，请重新应用翻译。");
         try
@@ -543,7 +616,7 @@ internal sealed class GameMakerTranslationConnection : IResumableTranslationMail
                 JsonSerializer.Serialize(ticket,new{session=sessionId,secret,independent=start.Environment.TryGetValue("FUSION_GAME_FONT_INDEPENDENT",out var mode)&&mode=="1"});
             }
             return await UnitySteamLaunch175.LaunchAsync(exe,app,cancellation,
-                _=>SteamTranslationLaunch.LaunchGameMaker(app,exe,sessionId)).ConfigureAwait(false);
+                _=>{mayHaveRunner=true;SteamTranslationLaunch.LaunchGameMaker(app,exe,sessionId);}).ConfigureAwait(false);
         }
         catch{RemoveStartup();throw;}
     }
@@ -553,7 +626,7 @@ internal sealed class GameMakerTranslationConnection : IResumableTranslationMail
         var overflow=new List<string>();
         var accepted=new Dictionary<string,string>(StringComparer.Ordinal);long bytes=1024;
         foreach(var p in entries){if(p.Key.Length is <1 or >6000||p.Value.Length is <1 or >12000||p.Key.Contains('\0')||p.Value.Contains('\0'))continue;long cost=Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(p))+64;if(bytes+cost>30L*1024*1024||accepted.Count>=100000){overflow.Add(p.Key);continue;}accepted[p.Key]=p.Value;bytes+=cost;}
-        File.WriteAllText(Path.Combine(folder,"startup.json"),JsonSerializer.Serialize(new{secret,entries=accepted,numericRows=NumericBridgeRules.Startup(exe,NumericSettings,accepted)}),new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(folder,"startup.json"),JsonSerializer.Serialize(new{secret,entries=accepted,numericRows=NumericBridgeRules.Startup(exe,NumericSettings,accepted)},FileJson),new UTF8Encoding(false));
         EmbeddedStartupTail.For(this).Set(accepted.Count,overflow);
     }
     public ProcessStartInfo StartInfo(bool translationAtStartup=true){
@@ -570,7 +643,8 @@ internal sealed class GameMakerTranslationConnection : IResumableTranslationMail
             {
                 var font=GameMakerFontPolicy.Stage(exe,io,new JsonObject{["mode"]="custom",["path"]=customPath,["independent"]=true});
                 font["secret"]=secret;
-                File.WriteAllText(Path.Combine(io,"font-startup.json"),font.ToJsonString(),new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(io,"font-startup.json"),EncodeCommand(font),new UTF8Encoding(false));
+                ownsStartupFont=true;
             }
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
             {
@@ -582,7 +656,7 @@ internal sealed class GameMakerTranslationConnection : IResumableTranslationMail
         }
         return info;
     }
-    public void Launched(int pid){peer=Process.GetProcessById(pid);}
+    public void Launched(int pid){mayHaveRunner=true;peer=Process.GetProcessById(pid);}
     public async Task AcceptAsync(CancellationToken cancellation=default){
         using var ct=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);ct.CancelAfter(60000);
         while(true){ct.Token.ThrowIfCancellationRequested();if(peer?.HasExited!=false)throw new IOException("游戏已退出。");
@@ -598,7 +672,7 @@ internal sealed class GameMakerTranslationConnection : IResumableTranslationMail
         bool fontRequest=request["op"]?.GetValue<string>()=="fontPreferences";
         try{if(!Connected)throw new IOException("游戏连接已关闭。");
             if(fontRequest)request=GameMakerFontPolicy.Stage(exe,io,request);
-            ct.Token.ThrowIfCancellationRequested();int current=Mailbox.Advance(ref id);request["id"]=current;request["secret"]=secret;string text=request.ToJsonString();if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
+            ct.Token.ThrowIfCancellationRequested();int current=Mailbox.Advance(ref id);request["id"]=current;request["secret"]=secret;string text=EncodeCommand(request);if(Encoding.UTF8.GetByteCount(text)>262144)throw new IOException("翻译请求超过限制。");
             await GodotFileTransport.PublishAsync(Path.Combine(io,"request.json"),text,ct.Token);
             string response=Path.Combine(io,"response-"+current+".json");
             while(true){ct.Token.ThrowIfCancellationRequested();if(!Connected)throw new IOException("游戏连接已关闭。");if(await GodotFileTransport.ReadJsonAsync(response,ct.Token) is {} raw){var r=NormalizeNumbers(raw);if(r.GetProperty("id").GetInt32()==current){if(r.GetProperty("secret").GetString()!=secret)throw TranslationRequestReceipt.Transport("gamemaker",request,r,false);try{File.Delete(response);}catch(IOException){}if(!r.GetProperty("ok").GetBoolean()){var refusal=TranslationRequestReceipt.Transport("gamemaker",request,r);throw new GameDataOperationException(r.TryGetProperty("error",out var error)&&error.ValueKind==JsonValueKind.String?error.GetString()!:refusal.Message);}return r.GetProperty("result").Clone();}}await Task.Delay(20,ct.Token);}
@@ -609,5 +683,31 @@ internal sealed class GameMakerTranslationConnection : IResumableTranslationMail
             gate.Release();
         }
     }
-    public void Dispose(){if(disposed)return;disposed=true;if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(io,"stop"),secret);}catch(IOException){}catch(UnauthorizedAccessException){}RemoveStartup();Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();}
+    public void Dispose()
+    {
+        if(disposed)return;
+        disposed=true;
+        RemoveStartup();
+        if(!Mailbox.KeepPeer)try
+        {
+            AppDataPaths.RejectReparsePoints(io);
+            // A preflight or a cancelled launch can create a session without
+            // starting a runner. Never leave a stop token for a nonexistent
+            // process. A Steam handoff may already be live without a PID.
+            if(mayHaveRunner)
+            {
+                using var marker=new FileStream(Path.Combine(io,"stop"),FileMode.CreateNew,FileAccess.Write,FileShare.Read);
+                marker.Write(Encoding.UTF8.GetBytes(secret));
+            }
+            else
+            {
+                if(ownsStartupFont)File.Delete(Path.Combine(io,"font-startup.json"));
+                if(Directory.Exists(io)&&!Directory.EnumerateFileSystemEntries(io).Any())Directory.Delete(io);
+                AppDataPaths.RejectReparsePoints(folder);
+                if(Directory.Exists(folder)&&!Directory.EnumerateFileSystemEntries(folder).Any())Directory.Delete(folder);
+            }
+        }
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException){}
+        Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();
+    }
 }

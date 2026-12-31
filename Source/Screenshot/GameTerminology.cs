@@ -28,13 +28,15 @@ internal sealed class GameTerminology
     private sealed class RequestState
     {
         internal readonly HashSet<string> Attempted=new(StringComparer.Ordinal);
-        internal readonly Dictionary<string,int> Failures=new(StringComparer.Ordinal);
+        internal int TransientFailures;
         internal readonly Dictionary<string,int> OwnedSources=new(StringComparer.Ordinal);
         internal readonly HashSet<string> InFlight=new(StringComparer.Ordinal);
         internal readonly Dictionary<string,(string Text,string Stamp)> Prepared=new(StringComparer.Ordinal);
         internal int Owners;
         internal DateTime RetryAfter;
-        internal bool AuthenticationBlocked;
+        internal int BlockedStatus;
+        internal bool Blocked(DateTime now)=>BlockedStatus!=0||now<RetryAfter;
+        internal void ResetFailures(){TransientFailures=0;RetryAfter=default;BlockedStatus=0;}
         internal long Generation;
     }
     private readonly Dictionary<string,RequestState> requests=new(StringComparer.Ordinal);
@@ -60,7 +62,7 @@ internal sealed class GameTerminology
     internal HashSet<string> SkippedSources()
     {lock(gate)return ignored.Concat(store.Snapshot().RemovedNames.Keys).ToHashSet(StringComparer.Ordinal);}
     internal void RetryPending()
-    {lock(gate)foreach(var state in requests.Values){state.Attempted.Clear();state.Failures.Clear();state.Prepared.Clear();state.RetryAfter=DateTime.MinValue;state.AuthenticationBlocked=false;state.Generation++;}}
+    {lock(gate)foreach(var state in requests.Values){state.Attempted.Clear();state.Prepared.Clear();state.ResetFailures();state.Generation++;}}
     // One session owns the exact sources it already translates. A dedicated
     // name request may still prepare a name found only inside another sentence.
     // Counts keep one session's disposal from releasing another session's work.
@@ -112,7 +114,43 @@ internal sealed class GameTerminology
     internal static GameTerminology For(TranslationWorkspaceStore store)=>instances.GetOrAdd(store.FilePath,_=>new(store));
     internal bool HasPending(ApiSettings settings)
     {
-        var state=State(settings);var doc=store.Snapshot();lock(gate)return !state.AuthenticationBlocked&&DateTime.UtcNow>=state.RetryAfter&&names.Values.Any(n=>!ignored.Contains(n.Source)&&!doc.RemovedNames.ContainsKey(n.Source)&&!state.OwnedSources.ContainsKey(n.Source)&&!state.InFlight.Contains(n.Source)&&!state.Attempted.Contains(n.Source)&&!doc.Terms.ContainsKey(n.Source)&&!doc.Manual.ContainsKey(n.Source)&&!doc.Requests.ContainsKey(n.Source)&&TranslationLanguagePolicy.ShouldTranslate(n.Source,settings));
+        var state=State(settings);var doc=store.Snapshot();lock(gate)return !state.Blocked(DateTime.UtcNow)&&names.Values.Any(n=>!ignored.Contains(n.Source)&&!doc.RemovedNames.ContainsKey(n.Source)&&!state.OwnedSources.ContainsKey(n.Source)&&!state.InFlight.Contains(n.Source)&&!state.Attempted.Contains(n.Source)&&!doc.Terms.ContainsKey(n.Source)&&!doc.Manual.ContainsKey(n.Source)&&!doc.Requests.ContainsKey(n.Source)&&TranslationLanguagePolicy.ShouldTranslate(n.Source,settings));
+    }
+    // This gate belongs to one game's automatic name review and one complete
+    // request profile. A failed glossary must never stop a visible dialogue.
+    internal string PreparationWarning(ApiSettings settings)
+    {
+        var state=State(settings);
+        lock(gate)
+        {
+            if(state.BlockedStatus!=0)
+                return UiLanguage.Text("统一译名已暂停。请检查方案，再到“译文与术语” → “更多”重试待准备名称。")+$" (HTTP {state.BlockedStatus})";
+            return DateTime.UtcNow<state.RetryAfter?UiLanguage.Text("统一译名暂未完成，稍后自动重试。"):"";
+        }
+    }
+    internal static DateTime NameRetryTime(DateTime now,int failures,DateTime providerDue)
+    {
+        var due=now.AddSeconds(Math.Min(120,10*(1<<Math.Clamp(failures-1,0,4))));
+        return providerDue>due?providerDue:due;
+    }
+    private void FailedReview(RequestState state,long generation,ApiSettings settings,Exception error)
+    {
+        int status=error switch
+        {
+            TranslationHttpException e=>e.StatusCode,
+            System.Net.Http.HttpRequestException { StatusCode:{} code }=>(int)code,
+            _=>0
+        };
+        lock(gate)
+        {
+            if(state.Generation!=generation)return;
+            if(status is >=400 and <500 and not (408 or 409 or 423 or 425 or 429) &&
+               !TranslationProviderPause.Transient(TranslationAttemptStatus.Http(status,settings)))
+                state.BlockedStatus=status;
+            else
+                state.RetryAfter=NameRetryTime(DateTime.UtcNow,++state.TransientFailures,
+                    error is TranslationHttpException provider?provider.RetryAt:default);
+        }
     }
     internal int PendingCount(ApiSettings settings)
     {var doc=store.Snapshot();lock(gate)return names.Values.Count(n=>!ignored.Contains(n.Source)&&!doc.RemovedNames.ContainsKey(n.Source)&&!doc.Terms.ContainsKey(n.Source)&&TranslationLanguagePolicy.ShouldTranslate(n.Source,settings));}
@@ -156,6 +194,7 @@ internal sealed class GameTerminology
             if(GameResourcePath.IsFile(sentence))continue;
             foreach(var place in CatalogueNameReview.PlaceNames(sentence))Add(place,"地点",sentence,"对白中的地点");
             foreach(var speaker in CatalogueNameReview.SpeakerNames(sentence))Add(speaker,"人物",sentence,"说话人行");
+            foreach(var person in GameTerminologyClassification.RelatedNames(sentence))Add(person,"人物",sentence,"对白中的姓名与称谓");
             foreach (var sender in DisplayNameEvidence.Senders(sentence)) Add(sender,"人物",sentence,"发件人显示名");
             foreach(Match match in Regex.Matches(GameTranslationLiterals.Visible(sentence,EmbeddedTextSyntax.Generic),@"(?<name>[\u30a1-\u30fa\u30fc\uff66-\uff9d]{2,24}(?:[・･][\u30a1-\u30fa\u30fc\uff66-\uff9d]{2,24})?)(?:さん|ちゃん|さま|様|君|くん|殿)",RegexOptions.CultureInvariant))
                 Add(match.Groups["name"].Value,"人物",sentence,"对白中的姓名与称谓");
@@ -165,7 +204,12 @@ internal sealed class GameTerminology
     internal void Observe(IEnumerable<string> sources,IEnumerable<CatalogTextOrigin>? origins=null)
     {
         if(!readable)return;
-        var additions=Discover(sources,origins);if(additions.Length==0)return;
+        ObserveDiscovered(Discover(sources,origins));
+    }
+
+    internal void ObserveDiscovered(Name[] additions)
+    {
+        if(!readable||additions.Length==0)return;
         lock(gate)
         {
             bool changed=false;
@@ -387,48 +431,74 @@ internal sealed class GameTerminology
             &&AutomaticTranslationQuality.Valid(source,text,settings,previous.Terms,syntax)&&AutomaticTranslationQuality.Valid(source,text,settings,current.Terms,syntax);
     }
     internal async Task PrepareAsync(string exe,EmbeddedTextSyntax syntax,ApiSettings settings,
-        Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token)
+        Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token,PreparedNameReview.EmptyPages? pages=null,
+        bool automatic=true)
     {
         await preparation.WaitAsync(token);
         try
         {
             var state=State(settings);
-            var doc=store.Snapshot(true);
-            string[] pending;
-            lock(gate)pending=names.Keys.Where(n=>!ignored.Contains(n)&&!state.Attempted.Contains(n)&&!state.OwnedSources.ContainsKey(n)
-                &&!doc.Terms.ContainsKey(n)&&!doc.Manual.ContainsKey(n)&&!doc.Requests.ContainsKey(n)).ToArray();
-            if(pending.Length==0)return;
-            var translations=RpgTranslationCache.Effective(exe,settings,syntax);
-            if(CatalogTranslationPreparation.Read(exe,settings) is { } prepared)
-                foreach(var pair in prepared.Entries)translations.TryAdd(pair.Key,pair.Value.Translation);
-            foreach(var pair in doc.Manual)translations[pair.Key]=pair.Value;
-            var majority=GameNameConsistency.MajorityNames(doc,translations);
-            if(majority.Count>0)
+            long generation;
+            lock(gate)
             {
-                store.ReviewAutomaticNames(majority,majority.Keys.ToDictionary(k=>k,k=>(string?)null),"按说话人行沿用多数译名");
-                doc=store.Snapshot(true);pending=pending.Where(n=>!doc.Terms.ContainsKey(n)).ToArray();
-                if(pending.Length==0)return;
+                // A dirty catalogue can schedule a review without HasPending.
+                // Re-check after the semaphore, including already queued work.
+                if(automatic&&state.Blocked(DateTime.UtcNow))return;
+                generation=state.Generation;
             }
+            try { await ReviewNamesAsync(exe,syntax,settings,translate,token,pages,state,generation); }
+            catch(Exception ex) when(!token.IsCancellationRequested)
             {
-                var requested=pending.ToDictionary(n=>n,_=>"",StringComparer.Ordinal);
-                CatalogTextOrigin[] actors;
-                lock(gate)actors=pending.Where(k=>names[k].Examples.Any(e=>e.Location.Contains("character-roster",StringComparison.Ordinal)))
-                    .Select(k=>new CatalogTextOrigin(k,"","character-roster","","speaker")).ToArray();
-                string[] examples;
-                lock(gate)examples=pending.SelectMany(k=>names[k].Examples.Select(e=>e.Sentence)).Distinct(StringComparer.Ordinal).ToArray();
-                bool firstGlossary=translations.Count==0;
-                var observed=await CatalogueNameReview.Review(examples.Concat(translations.Keys),actors,translations,doc.Terms,settings,translate,token,
-                    finishing:firstGlossary?null:requested,syntax:syntax,types:doc.NameKinds);
-                token.ThrowIfCancellationRequested();
-                var current=store.Snapshot(true);
-                if(current.Revision!=doc.Revision)return;
-                var safe=observed.Where(r=>requested.ContainsKey(r.Source)&&(firstGlossary||r.Variants.Contains(r.Chosen,StringComparer.Ordinal)||actors.Any(a=>a.Text==r.Source))).ToArray();
-                AdoptReviewed(safe);
-                if(safe.Length>0)await GameTermContextReview.ReviewSaved(exe,settings,syntax,translate,token);
+                if(automatic)FailedReview(state,generation,settings,ex);
+                throw;
             }
-            lock(gate)foreach(string n in pending)state.Attempted.Add(n);
         }
         finally{preparation.Release();}
+    }
+    private async Task ReviewNamesAsync(string exe,EmbeddedTextSyntax syntax,ApiSettings settings,
+        Func<string,ApiSettings,CancellationToken,Task<string>> translate,CancellationToken token,PreparedNameReview.EmptyPages? pages,
+        RequestState state,long generation)
+    {
+        var doc=store.Snapshot(true);
+        string[] pending;
+        lock(gate)pending=names.Keys.Where(n=>!ignored.Contains(n)&&!state.Attempted.Contains(n)&&!state.OwnedSources.ContainsKey(n)
+            &&!doc.Terms.ContainsKey(n)&&!doc.Manual.ContainsKey(n)&&!doc.Requests.ContainsKey(n)).ToArray();
+        if(pending.Length==0)return;
+        var translations=RpgTranslationCache.Effective(exe,settings,syntax);
+        if(CatalogTranslationPreparation.Read(exe,settings) is { } prepared)
+            foreach(var pair in prepared.Entries)translations.TryAdd(pair.Key,pair.Value.Translation);
+        foreach(var pair in doc.Manual)translations[pair.Key]=pair.Value;
+        var majority=GameNameConsistency.MajorityNames(doc,translations);
+        if(majority.Count>0)
+        {
+            store.ReviewAutomaticNames(majority,majority.Keys.ToDictionary(k=>k,k=>(string?)null),"按说话人行沿用多数译名");
+            doc=store.Snapshot(true);pending=pending.Where(n=>!doc.Terms.ContainsKey(n)).ToArray();
+            if(pending.Length==0)return;
+        }
+        {
+            var requested=pending.ToDictionary(n=>n,_=>"",StringComparer.Ordinal);
+            CatalogTextOrigin[] actors;
+            lock(gate)actors=pending.Where(k=>names[k].Examples.Any(e=>e.Location.Contains("character-roster",StringComparison.Ordinal)))
+                .Select(k=>new CatalogTextOrigin(k,"","character-roster","","speaker")).ToArray();
+            string[] examples;
+            lock(gate)examples=pending.SelectMany(k=>names[k].Examples.Select(e=>e.Sentence)).Distinct(StringComparer.Ordinal).ToArray();
+            bool firstGlossary=translations.Count==0;
+            var observed=await CatalogueNameReview.Review(examples.Concat(translations.Keys),actors,translations,doc.Terms,settings,translate,token,
+                finishing:firstGlossary?null:requested,syntax:syntax,types:doc.NameKinds,pages:pages,reviewDocument:doc);
+            token.ThrowIfCancellationRequested();
+            lock(gate)if(state.Generation!=generation)return;
+            var current=store.Snapshot(true);
+            if(current.Revision!=doc.Revision)return;
+            var safe=observed.Where(r=>requested.ContainsKey(r.Source)&&(firstGlossary||r.Variants.Contains(r.Chosen,StringComparer.Ordinal)||actors.Any(a=>a.Text==r.Source))).ToArray();
+            AdoptReviewed(safe);
+            if(safe.Length>0)await GameTermContextReview.ReviewSaved(exe,settings,syntax,translate,token);
+        }
+        lock(gate)
+        {
+            if(state.Generation!=generation)return;
+            state.ResetFailures();
+            foreach(string n in pending)state.Attempted.Add(n);
+        }
     }
     internal static void AlignAliases(Dictionary<string,string> accepted,Name[] evidence,IReadOnlyDictionary<string,string> existing)
     {

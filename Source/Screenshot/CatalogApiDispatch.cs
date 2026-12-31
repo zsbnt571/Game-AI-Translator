@@ -23,25 +23,39 @@ internal sealed class CatalogApiDispatch(bool free)
     private long nextSend, recoverAt;
     internal bool Slowed=>!free && width<3;
     internal int Width=>free || games.Values.Any(live=>live()) ? 1 : width;
-    internal void Slow()
+    internal void Slow(DateTime retryAt=default)
     {
         width=1;
         quietPeriods=Math.Min(5,quietPeriods+1);
-        nextSend=Environment.TickCount64+(1000L<<quietPeriods);
+        long header=(long)Math.Ceiling((retryAt-DateTime.UtcNow).TotalMilliseconds);
+        nextSend=Math.Max(nextSend,Environment.TickCount64+Math.Max(1000L<<quietPeriods,header));
         recoverAt=nextSend+4000;
     }
-    internal async Task Wait(CancellationToken token)
+    internal async Task Wait(CancellationToken token,bool selectedInGame=false)
     {
+        token.ThrowIfCancellationRequested();
         long delay=nextSend-Environment.TickCount64;
         if(delay>0)await Task.Delay(TimeSpan.FromMilliseconds(delay),token);
         if(free)return;
+        // An explicit in-game retry is interactive too. Give the current line
+        // a head start, without letting a hung request or a continuous line
+        // of new captions block the user's selection. Never shorten Retry-After.
+        long yieldUntil=Environment.TickCount64+2000;
         while(true)
         {
             Task? foreground;
             lock(priorityGate)foreground=idle?.Task;
             if(foreground==null)return;
-            await foreground.WaitAsync(token).ConfigureAwait(false);
+            if(!selectedInGame)await foreground.WaitAsync(token).ConfigureAwait(false);
+            else
+            {
+                long remaining=yieldUntil-Environment.TickCount64;
+                if(remaining<=0)break;
+                try{await foreground.WaitAsync(TimeSpan.FromMilliseconds(remaining),token).ConfigureAwait(false);}
+                catch(TimeoutException){break;}
+            }
         }
+        token.ThrowIfCancellationRequested();
     }
     internal void Success()
     {

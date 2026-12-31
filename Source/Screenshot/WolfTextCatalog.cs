@@ -141,7 +141,7 @@ internal static class WolfTextCatalog
             // comparisons, asset paths and scripts do not gain eligibility.
             var displaySelfs=new HashSet<int>();
             foreach(var text in displays)
-                foreach(Match match in Regex.Matches(text,@"\\cself\[(\d{1,2})\]",RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100)))
+                foreach(Match match in Regex.Matches(text,@"\\cself\[([0-9]{1,2})\]",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase,TimeSpan.FromMilliseconds(100)))
                     displaySelfs.Add(1600000+int.Parse(match.Groups[1].Value,System.Globalization.CultureInfo.InvariantCulture));
             var renderedColumns=databaseReads.Where(a=>displaySelfs.Contains(a[4]))
                 .Select(a=>(a[0],a[2],a[3]&0xf0000)).ToHashSet();

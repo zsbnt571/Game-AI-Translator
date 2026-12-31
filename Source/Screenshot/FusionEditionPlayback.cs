@@ -12,7 +12,10 @@ internal sealed record GamePlaybackPlan(ApiSettings Settings,EditionPlayback? Ed
         if(missing.Count>0&&text.TranslationEditionId.Length==0)
             throw new InvalidOperationException("翻译方案尚缺："+string.Join("、",missing));
         var edition=text.TranslationEditionId.Length==0?null:MixedGameTranslation.Find(game.ExePath,text.TranslationEditionId);
-        return new(text,edition==null?null:new(text,missing.Count==0,edition.Name,settings));
+        return new(text,edition==null?null:new(text,missing.Count==0,edition.Name,settings)
+        {
+            SameProfile=EditionPlayback.OwnsLabels(edition,text)
+        });
     }
 
     internal EmbeddedTranslationOptions Options(GameInfo game,GameDataSession data)=>

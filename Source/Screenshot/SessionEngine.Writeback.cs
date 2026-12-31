@@ -68,6 +68,7 @@ internal sealed partial class RpgTranslationSession
             var payload=request.DeepClone().AsObject();
             if(payload.ContainsKey("replaceExact"))payload["replaceExact"]=replace;
             payload["entries"]=part.Parent is null?part:part.DeepClone();
+            if(!prime)lineHistory.Delivery(part,LineState.Sent);
             string reason;
             try
             {
@@ -111,7 +112,8 @@ internal sealed partial class RpgTranslationSession
                 // entries cannot cancel the session or block a later good row.
                 string source=Source(part[0]);
                 refusedPairs[source]=new(epoch,Text(part[0]),reason);
-                presentation.Discard("bridgeRejected","");
+                lineHistory.Delivery(source,Text(part[0]),LineState.Rejected);
+                presentation.Discard("bridgeRejected",source);
                 AppLog.Write("translation",$"bridgeApply engine={EngineName} epoch={epoch} skipped=1 reason={reason}");
                 return true;
             }

@@ -19,7 +19,10 @@ internal static class WpfSearchInteraction
         clear.Padding = new(0);
         clear.BorderThickness = new(0);
         clear.Background = System.Windows.Media.Brushes.Transparent;
-        clear.ToolTip = UiLanguage.Text("清空搜索") + " (Esc)";
+        var hint = new WC.TextBlock();
+        hint.SetBinding(WC.TextBlock.TextProperty, new System.Windows.Data.Binding
+        { Source=clear, Path=new W.PropertyPath(W.Automation.AutomationProperties.NameProperty), StringFormat="{0} (Esc)" });
+        clear.ToolTip = hint;
         W.Automation.AutomationProperties.SetAcceleratorKey(clear, "Esc");
         WpfUiLanguage.Property(clear, W.Automation.AutomationProperties.NameProperty, "清空搜索");
         W.Automation.AutomationProperties.SetAutomationId(clear, W.Automation.AutomationProperties.GetAutomationId(input) + "Clear");

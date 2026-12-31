@@ -69,7 +69,9 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         var translated=Action(state.TranslateLaunch,"play",GameDetailAction.TranslateLaunch,"GameTranslateLaunch",true);
         var steam=Action(state.SteamTranslateLaunch,"play",GameDetailAction.SteamTranslateLaunch,"GameSteamTranslateLaunch");
         var screenLaunch=Action(state.ScreenTranslation,"translate",GameDetailAction.Screen,"GamePrimaryScreen");
-        var launches=Row(plain,
+        var steamPlain=Action(state.SteamLaunch,"play",GameDetailAction.SteamLaunch,"GameSteamLaunch");
+        WpfUiLanguage.Property(steamPlain,W.FrameworkElement.ToolTipProperty,"通过 Steam 启动游戏，不开启翻译。");
+        var launches=Row(plain,steamPlain,
             Action(state.Return,"play",GameDetailAction.Return,"GameReturn",true),Action(state.Restart,"refresh",GameDetailAction.Restart,"GameRestart"),
             Action(state.Exit,"close",GameDetailAction.Exit,"GameExit"),Action("游戏小窗","tool",GameDetailAction.CompactTools,"OpenCompactTools"),Menu("···",null,"more","GameMore"));
         Add(BalancedRow(launches,Row(Label(state.Status),Label(state.Badge))));
@@ -79,6 +81,7 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
             Visible(translated,translation&&!state.ScreenTranslationPrimary&&state.TranslateLaunch.Visible);
             Visible(screenLaunch,translation&&state.ScreenTranslationPrimary&&state.ScreenTranslation.Visible);
             Visible(plain,state.Launch.Visible);
+            Visible(steamPlain,state.SteamLaunch.Visible);
         });
         var missingPath=Row(Label(state.MissingPath),Action(state.Relink,"folder",GameDetailAction.Relink,"GameRelink"));
         Add(missingPath);bindings.Add(()=>Visible(missingPath,state.MissingPath.Visible));
@@ -90,6 +93,8 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         Add(sectionBar);
         notes=new(host);Add(notes);bindings.Add(()=>Visible(notes,state.Notes));
         var feedback=Label(state.ActionFeedback,hideEmpty:true);Add(feedback);
+        var logs=Action(state.LoaderFolder,"folder",GameDetailAction.Folder,"GameLoaderLogFolder");
+        logs.HorizontalAlignment=W.HorizontalAlignment.Left;Add(logs);
         bindings.Add(()=>{if(state.UnsupportedModification&&state.ActionFeedback.Text==host.NativeCommonModificationStatus)Visible(feedback,false);});
         var timing=Register("GameLaunchTiming",Label(state.LaunchTiming,hideEmpty:true));
         var columns=Register("GameTranslationColumns",new TranslationColumns());columns.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});columns.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});columns.RowDefinitions.Add(new(){Height=W.GridLength.Auto});columns.RowDefinitions.Add(new(){Height=W.GridLength.Auto});
@@ -102,7 +107,7 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         var summary=TextView("");bindings.Add(()=>summary.Text=UiLanguage.Text(host.NativeGameProfileSummary));left.Children.Add(summary);
         var recovery=Action(state.TranslateLaunch,"play",GameDetailAction.TranslateLaunch,"GameReconnect",true);
         var install=Action(state.Install,"refresh",GameDetailAction.Install,"GameInstall");
-        install.ToolTip=UiLanguage.Text("安装或更新这款游戏用来读取原文、显示译文的组件。");
+        WpfUiLanguage.Property(install,W.FrameworkElement.ToolTipProperty,"安装或更新这款游戏用来读取原文、显示译文的组件。");
         left.Children.Add(Row(translated,steam,screenLaunch,Action(state.ToggleTranslation,"translate",GameDetailAction.Toggle,"GameTranslationToggle",true),recovery));
         bindings.Add(()=>Visible(recovery,!state.Launch.Visible&&state.TranslateLaunch.Visible));
         left.Children.Add(Label(state.TranslationStatus,true));
@@ -121,10 +126,12 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
             Action(state.MissingText,"translate",GameDetailAction.MissingText,"GameMissingText"),
             Action("译文与术语","edit",GameDetailAction.Manage,"GameManage"),
             Action("角色性别","edit",GameDetailAction.CharacterGender,"OpenGameGender")];
+        if(FusionGameFolders.Enabled)
+            buttons=[..buttons,Action("打开 Fusion 资料夹","folder",GameDetailAction.FusionFolder,"GameFusionFolder")];
         WC.Button[] tools=[
             Action("翻译诊断","list",GameDetailAction.Diagnostics,"TranslationDiagnostics"),
             Action("问题报告","list",GameDetailAction.ProblemRecords,"ProblemRecords"),retry,install];
-        views["TranslationDiagnostics"].ToolTip=UiLanguage.Text("查看连接、取词进度和失败原因。");
+        WpfUiLanguage.Property(views["TranslationDiagnostics"],W.FrameworkElement.ToolTipProperty,"查看连接、取词进度和失败原因。");
         var manage=new WpfTranslationManagementCard(host,Heading("译文管理"),buttons,tools,Label(state.EntryCoverage,true),refreshQueue.Request);
         managementCard=manage;bindings.Add(()=>manage.Refresh(Section==1));
         var manageCard=Card(manage);
@@ -176,9 +183,13 @@ internal sealed class WpfGameSessionWorkspace : WC.ScrollViewer, IDisposable
         });
         var files=new WC.StackPanel();files.Children.Add(Heading("游戏文件与存档"));
         var pathRow=new WC.Grid();pathRow.ColumnDefinitions.Add(new(){Width=new(1,W.GridUnitType.Star)});pathRow.ColumnDefinitions.Add(new(){Width=W.GridLength.Auto});
-        Register("GamePath",path);WA.AutomationProperties.SetName(path,UiLanguage.Text("启动文件"));pathRow.Children.Add(path);
+        Register("GamePath",path);WpfUiLanguage.Property(path,WA.AutomationProperties.NameProperty,"启动文件");pathRow.Children.Add(path);
         var folder=Action(state.FolderOpen,"folder",GameDetailAction.Folder,"GameFolderOpen");folder.Margin=new(8,0,0,0);WC.Grid.SetColumn(folder,1);pathRow.Children.Add(folder);
-        files.Children.Add(pathRow);files.Children.Add(Text("存档位置识别尚未接入，可先打开游戏文件夹。"));
+        files.Children.Add(pathRow);
+        if(FusionGameFolders.Enabled)
+            files.Children.Add(Row(Action("打开 Fusion 资料夹","folder",GameDetailAction.FusionFolder,"GameFilesFusionFolder"),
+                Text("查看本游戏的设置、封面、译文、笔记和媒体。")));
+        files.Children.Add(Text("存档位置识别尚未接入，可先打开游戏文件夹。"));
         var details=new WC.StackPanel();foreach(var label in new[]{state.Info,state.Query,state.FileStatus,state.Media,state.CoverDetails,state.Feedback,state.Configuration,state.Hint})details.Children.Add(Label(label,true));
         var fileMore=new WC.Expander{Header=UiLanguage.Text("文件详情"),Content=details};bindings.Add(()=>fileMore.Header=UiLanguage.Text("文件详情"));files.Children.Add(fileMore);
         var info=new WC.StackPanel();info.Children.Add(Heading("游戏资料"));

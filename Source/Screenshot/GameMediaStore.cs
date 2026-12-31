@@ -17,9 +17,29 @@ internal sealed class GameMediaStore
     {
         if(!Guid.TryParseExact(gameId,"N",out var id))throw new ArgumentException("游戏标识无效。",nameof(gameId));
         var root=Path.GetFullPath(dataRoot??AppDataPaths.Root);
+        if(FusionGameFolders.ForId(gameId,root) is {} home)
+        {
+            legacyDirectory=Path.Combine(home,"media");CheckPath(legacyDirectory);
+            ScreenshotDirectory=OwnedFolder(home,"screenshots",gameId);
+            VideoDirectory=OwnedFolder(home,"videos",gameId);
+            return;
+        }
         legacyDirectory=Path.Combine(root,"game-media",id.ToString("N"));CheckPath(legacyDirectory);
         ScreenshotDirectory=GameFolder(root,"screenshot",id,gameName);
         VideoDirectory=GameFolder(root,"video",id,gameName);
+    }
+    private static string OwnedFolder(string home,string kind,string id)
+    {
+        var path=Path.Combine(home,kind);
+        var marker=Path.Combine(path,".fusion-game-id");
+        CheckPath(marker);Directory.CreateDirectory(path);
+        if(!File.Exists(marker))
+        {
+            if(Directory.EnumerateFileSystemEntries(path).Any())throw new IOException("游戏媒体目录归属不明，原文件已保留。");
+            TranslationStorage.WriteBytes(marker,System.Text.Encoding.UTF8.GetBytes(id),overwrite:false);
+        }
+        if(new FileInfo(marker).Length>128||File.ReadAllText(marker).Trim()!=id)throw new IOException("游戏媒体目录归属不符，原文件已保留。");
+        return path;
     }
     private static string GameFolder(string root,string kind,Guid id,string? gameName)
     {

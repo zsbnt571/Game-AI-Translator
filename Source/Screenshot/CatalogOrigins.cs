@@ -14,6 +14,10 @@ internal sealed record CatalogTextOrigin(string Text,string File,string Location
     public string[]? ChoicePrevious {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ChoiceLocation {get;init;}
+    // Distance to the preceding display command, verified against the
+    // complete event list before filtering away non-text commands.
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int DialogueStep {get;init;}
 }
 internal sealed class CatalogOrigins
 {
@@ -38,27 +42,42 @@ internal sealed class CatalogOrigins
     {
         int nodes=0;
         string Escape(string name)=>name.Replace("~","~0").Replace("/","~1");
-        void AddText(JsonElement value,string pointer,string kind,int depth=0,string[]? choicePrevious=null)
+        void AddText(JsonElement value,string pointer,string kind,int depth=0,string[]? choicePrevious=null,int step=0)
         {
             if(depth>48||++nodes>1000000){Truncated=true;return;}
-            if(value.ValueKind==JsonValueKind.String)Add(new(value.GetString()!,file,pointer,hash,kind,"json-unicode",container){ChoicePrevious=choicePrevious});
+            if(value.ValueKind==JsonValueKind.String)Add(new(value.GetString()!,file,pointer,hash,kind,"json-unicode",container){ChoicePrevious=choicePrevious,DialogueStep=step});
             else if(value.ValueKind==JsonValueKind.Array)
             {int i=0;foreach(var item in value.EnumerateArray())AddText(item,pointer+"/"+i++,kind,depth+1,choicePrevious);}
         }
-        void Walk(JsonElement node,string pointer,int depth=0,string[]? choicePrevious=null)
+        static int Number(JsonElement row,string name)=>row.ValueKind==JsonValueKind.Object&&row.TryGetProperty(name,out var value)&&
+            value.ValueKind==JsonValueKind.Number&&value.TryGetInt32(out int n)?n:-1;
+        void Walk(JsonElement node,string pointer,int depth=0,string[]? choicePrevious=null,int step=0)
         {
             if(Truncated)return;
             if(depth>48||++nodes>1000000){Truncated=true;return;}
             if(node.ValueKind==JsonValueKind.Array)
             {
-                int i=0;foreach(var child in node.EnumerateArray())
-                {if(child.ValueKind is JsonValueKind.Object or JsonValueKind.Array)Walk(child,pointer+"/"+i,depth+1,
-                    child.ValueKind==JsonValueKind.Object&&child.TryGetProperty("code",out var c)&&c.ValueKind==JsonValueKind.Number&&c.TryGetInt32(out int id)&&id==102?GameChoiceGroup.PreviousPages(node,i):null);i++;}return;
+                bool commands=pointer.EndsWith("/list",StringComparison.Ordinal);
+                int i=0,prior=-1,previous=-1,priorIndent=-1,previousIndent=-1;
+                foreach(var child in node.EnumerateArray())
+                {
+                    int id=Number(child,"code"),indent=commands?Number(child,"indent"):-1;
+                    int delta=0;
+                    if(indent>=0&&indent==previousIndent&&id is 401 or 405)
+                    {
+                        if(previous==id)delta=1;
+                        else if(prior==id&&priorIndent==indent&&previous==id-300)delta=2;
+                    }
+                    if(child.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                        Walk(child,pointer+"/"+i,depth+1,id==102?GameChoiceGroup.PreviousPages(node,i):null,delta);
+                    prior=previous;previous=id;priorIndent=previousIndent;previousIndent=indent;i++;
+                }
+                return;
             }
             if(node.ValueKind!=JsonValueKind.Object)return;
             if(node.TryGetProperty("code",out var code)&&code.ValueKind==JsonValueKind.Number&&code.TryGetInt32(out int command)&&node.TryGetProperty("parameters",out var args)&&args.ValueKind==JsonValueKind.Array)
             {
-                if(command is 401 or 405&&args.GetArrayLength()>0)AddText(args[0],pointer+"/parameters/0","dialogue");
+                if(command is 401 or 405&&args.GetArrayLength()>0)AddText(args[0],pointer+"/parameters/0","dialogue",step:step);
                 else if(command==102&&args.GetArrayLength()>0)AddText(args[0],pointer+"/parameters/0","choice",choicePrevious:choicePrevious);
                 else if(command is 320 or 324 or 325&&args.GetArrayLength()>1)AddText(args[1],pointer+"/parameters/1","display-name");
                 else if(command==101&&args.GetArrayLength()>4)AddText(args[4],pointer+"/parameters/4","speaker");

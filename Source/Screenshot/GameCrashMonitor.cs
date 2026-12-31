@@ -62,6 +62,7 @@ internal sealed class GameCrashMonitor : IDisposable
     {
         internal required GameInfo Game;internal required string Key;internal required string Id;
         internal GameLaunchMode Mode;internal DateTime StartedUtc,TrackedUtc;internal DateTime? QuietSince,DiscoveryEndUtc;
+        internal long NextPoll,FastPollUntil;
         internal string[]? Paths;internal bool Done,Expected,HadRuntime,ReadLimited,ComponentConnected;
         internal string ExpectedReason="",LastExitRequestReason="";internal DateTime? LastExitRequestUtc;
         internal GameCrashTranslationState State=new(false,false,"");
@@ -78,8 +79,12 @@ internal sealed class GameCrashMonitor : IDisposable
     private readonly CancellationTokenSource lifetime=new();
     private readonly Func<GameInfo,DateTime,DateTime,object?>? collectLogs;
     private readonly Task worker;
+    private readonly SemaphoreSlim wake=new(0,1);
     private bool disposed;
     private static readonly JsonSerializerOptions JsonOptions=new(){WriteIndented=true};
+    // Only a naturally completed watch can request a UI recheck. A launcher
+    // exiting mid-handoff or a watch canceled at shutdown is not a game exit.
+    internal Action<string>? RuntimeEnded { get; init; }
     internal static string ReportsRoot=>Path.Combine(AppDataPaths.Root,"diagnostics","game-exits");
     internal GameCrashMonitor(Func<GameInfo,DateTime,DateTime,object?>? collectLogs=null)
     {this.collectLogs=collectLogs;worker=Task.Run(RunAsync);}
@@ -110,6 +115,13 @@ internal sealed class GameCrashMonitor : IDisposable
                 else BoundDiscovery(session,older.StartedUtc);
             }
             sessions.Add(session);current[key]=session;
+            // NW.js can lose its renderer before a single 500 ms poll and
+            // still return zero from the parent. Only burst-sample this launch.
+            if(game.Engine is "RPG Maker MV" or "RPG Maker MZ")
+            {
+                session.FastPollUntil=Environment.TickCount64+2000;
+                if(wake.CurrentCount==0)wake.Release();
+            }
         }
     }
     internal void Update(string gamePath,GameCrashTranslationState state)
@@ -150,12 +162,23 @@ internal sealed class GameCrashMonitor : IDisposable
         {
             while(!lifetime.IsCancellationRequested)
             {
-                Session[] batch;lock(gate)batch=sessions.Where(s=>!s.Done).ToArray();
+                Session[] batch;lock(gate)
+                {
+                    long now=Environment.TickCount64;
+                    batch=sessions.Where(s=>!s.Done&&s.NextPoll<=now).ToArray();
+                }
                 foreach(var session in batch)
                     try{Poll(session);}catch(Exception ex)when(ex is not OutOfMemoryException)
                     {lock(gate)if(!session.Done&&!session.ReadLimited){session.ReadLimited=true;AddEvent(session,"监测读取受限",ex.GetType().Name);}}
-                lock(gate){sessions.RemoveAll(s=>s.Done);reports.RemoveAll(t=>t.IsCompleted);}
-                await Task.Delay(500,lifetime.Token).ConfigureAwait(false);
+                int delay=500;
+                lock(gate)
+                {
+                    sessions.RemoveAll(s=>s.Done);reports.RemoveAll(t=>t.IsCompleted);
+                    long now=Environment.TickCount64;
+                    foreach(var s in batch)s.NextPoll=now+(now<s.FastPollUntil?75:500);
+                    foreach(var s in sessions)delay=(int)Math.Clamp(s.NextPoll-now,0L,delay);
+                }
+                await wake.WaitAsync(delay,lifetime.Token).ConfigureAwait(false);
             }
         }
         catch(OperationCanceledException)when(lifetime.IsCancellationRequested){}
@@ -222,7 +245,12 @@ internal sealed class GameCrashMonitor : IDisposable
             if((DateTime.UtcNow-session.QuietSince.Value).TotalSeconds<grace)return;
             completed=Complete(session,false);
         }
-        if(completed is not null)QueueReport(session.Game,completed);
+        if(completed is null)return;
+        QueueReport(session.Game,completed);
+        if(RuntimeEnded is null||!completed.Processes.Any(p=>p.Runtime&&p.ExitObserved))return;
+        lock(gate)if(disposed||!current.TryGetValue(session.Key,out var active)||active!=session)return;
+        // Don't dispatch UI work under the process list lock.
+        RuntimeEnded(session.Game.ExePath);
     }
     private static void BoundDiscovery(Session session,DateTime cutoff)
     {

@@ -36,6 +36,42 @@ internal sealed class GameLaunchTiming(long start, GameLaunchMode mode,bool bare
     private static extern IntPtr SendMessageTimeout(IntPtr window,uint message,UIntPtr wParam,IntPtr lParam,
         uint flags,uint timeout,out UIntPtr value);
 
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
+    private static int Owner(IntPtr window)=>
+        GetWindowThreadProcessId(window,out uint pid)==0?0:unchecked((int)pid);
+    private static bool Responds(IntPtr window)=>
+        SendMessageTimeout(window,0,UIntPtr.Zero,IntPtr.Zero,2,60,out _)!=IntPtr.Zero;
+
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window,System.Text.StringBuilder name,int capacity);
+
+    // A Steam relay may own a perfectly responsive Windows dialog. A
+    // disabled main window might also be waiting for one. Let the user
+    // resolve it normally and keep looking for the playable window.
+    private static bool PlayerWindow(IntPtr window)
+    {
+        if(!IsWindowVisible(window)||!IsWindowEnabled(window))return false;
+        var name=new System.Text.StringBuilder(64);
+        return GetClassName(window,name,name.Capacity)>0&&name.ToString()!="#32770";
+    }
+
+    // The window can be replaced or disabled during the message round trip.
+    // Never hand a stale HWND to a provider, even if the first probe replied.
+    internal static bool Ready(IntPtr window,int pid,Func<IntPtr,int> owner,Func<IntPtr,bool> responds,
+        Func<IntPtr,bool>? eligible=null)=>
+        window!=IntPtr.Zero&&pid>0&&owner(window)==pid&&(eligible==null||eligible(window))&&
+        responds(window)&&owner(window)==pid&&(eligible==null||eligible(window));
+    internal static IntPtr ResponsiveWindow(Process process,bool requirePlayer=false)
+    {
+        process.Refresh();
+        if(process.HasExited)return IntPtr.Zero;
+        var window=process.MainWindowHandle;
+        return Ready(window,process.Id,Owner,Responds,requirePlayer?PlayerWindow:null)&&!process.HasExited
+            ?window:IntPtr.Zero;
+    }
+
     internal async Task ObserveWindow(int pid,CancellationToken cancellation)
     {
         if(pid<=0||pid==Environment.ProcessId)return;
@@ -46,9 +82,7 @@ internal sealed class GameLaunchTiming(long start, GameLaunchMode mode,bool bare
             while(!process.HasExited && watch.Elapsed<TimeSpan.FromSeconds(90))
             {
                 cancellation.ThrowIfCancellationRequested();
-                process.Refresh();
-                var handle=process.MainWindowHandle;
-                if(handle!=IntPtr.Zero&&SendMessageTimeout(handle,0,UIntPtr.Zero,IntPtr.Zero,2,60,out _)!=IntPtr.Zero)
+                if(ResponsiveWindow(process)!=IntPtr.Zero)
                     return (TimeSpan?)Stopwatch.GetElapsedTime(start);
                 await Task.Delay(250,cancellation).ConfigureAwait(false);
             }

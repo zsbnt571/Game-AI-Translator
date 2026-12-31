@@ -11,6 +11,13 @@ internal static class RpgTranslationText
     // Compact counters such as 7.3K are quantities, not foreign words. Keep
     // this whole-string rule narrow: names such as 2B, versions and sentences
     // containing a quantity still need normal language handling.
+    // A "v" on a complete build number or the "x" between resolution
+    // dimensions is not a word. Never drop an accompanying UI label.
+    private static readonly Regex NumericLabel=new(
+        @"\A(?:[vV][0-9]{1,6}(?:\.[0-9]{1,6}){2,4}|[1-9][0-9]{2,4}[ \t]*[xX×][ \t]*[1-9][0-9]{2,4})\z",
+        RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
+    internal static bool IsNumericLabel(string value)=>value.Length is >=5 and <=48&&NumericLabel.IsMatch(value.Trim());
+
     private static readonly Regex CompactQuantity = new(
         @"^[+\-−]?\s*\p{Sc}?\s*(?:\d+(?:[.,]\d+)?[kKmM]|\d+[.,]\d+[bBtT])\s*\p{Sc}?$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -41,7 +48,7 @@ internal static class RpgTranslationText
                 ||syntax==EmbeddedTextSyntax.Resource&&Regex.IsMatch(code,@"^(?:![A-Z][A-Z_0-9:]{0,63}!|%[A-Za-z][0-9]+)$")
                 ||Fusion.UnityEmbedded.DisplayTemplateTokens.IsSquareVariable(code)
                 ||Regex.IsMatch(code,@"^%\([A-Za-z_][A-Za-z_0-9]*\)"),
-            _=>Regex.IsMatch(code,@"^(?:\\|\x1b)[VN]\[\d+\]$",RegexOptions.IgnoreCase)
+            _=>Regex.IsMatch(code,@"^(?:(?:\\|\x1b)[VN]\[\d+\]|%[1-9][0-9]*)$",RegexOptions.IgnoreCase)
         };
         // Variables may move with the translated sentence; formatting/control
         // instructions must retain their relative order, including closing tags.
@@ -50,7 +57,8 @@ internal static class RpgTranslationText
     }
     internal static bool HasTranslatableText(string value,EmbeddedTextSyntax syntax)
     {
-        if(GameResourcePath.IsColorLiteral(value)||GameResourcePath.IsFile(value)||GameResourcePath.IsProgram(value))return false;
+        if(syntax==EmbeddedTextSyntax.Renpy&&RenpyTranslationText.IsDiagnostic(value))return false;
+        if(IsNumericLabel(value)||GameResourcePath.IsColorLiteral(value)||GameResourcePath.IsFile(value)||GameResourcePath.IsProgram(value))return false;
         var protectedText=syntax switch
         {
             EmbeddedTextSyntax.Renpy=>RenpyTranslationText.Protect(value).Text,
@@ -66,7 +74,12 @@ internal static class RpgTranslationText
     // Chinese words need no separating spaces. Unicode word boundaries treated
     // "BGM音量" as missing BGM, invalidating an otherwise reusable cached pair.
     // ASCII boundaries still avoid matching inside identifiers such as MAX_HP.
-    private static readonly Regex Codes=new(@"</?[A-Za-z][^>\r\n]{0,160}>|(?:\\|\x1b)(?:(?i:N(?:T|D)?(?:C|R|[1-5])?)<[^<>\r\n]{1,200}>|(?i:NAME)\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\]){1,200}\]|(?i:RESETSHAKE|SHAKE|WAVE|SLIDE|CIRCLE)(?:<[^>\r\n]{0,160}>)?|[A-Za-z]+(?:\[[^\]\r\n]*\])?|[.!|><^{}$\\])|(?<![A-Za-z0-9_])(?:BGM|BGS|ME|SE|HP|MP|TP|ATK|DEF|MAT|MDF|EXP|LV|FPS)(?![A-Za-z0-9_])",RegexOptions.Compiled);
+    // MV and MZ format positional parameters before rendering. They are
+    // indivisible variables, even adjacent to each other in a translation.
+    // Chinese status displays often join a stat abbreviation directly to
+    // its amount. Retain the same stat token without splitting identifiers
+    // such as MAX_HP, Player10HP or 10HPMax.
+    private static readonly Regex Codes=new(@"(?:(?<![0-9%])|(?<=%[1-9])|(?<=%[1-9][0-9]))%[1-9][0-9]*|</?[A-Za-z][^>\r\n]{0,160}>|(?:\\|\x1b)(?:(?i:N(?:T|D)?(?:C|R|[1-5])?)<[^<>\r\n]{1,200}>|(?i:NAME)\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\]){1,200}\]|(?i:RESETSHAKE|SHAKE|WAVE|SLIDE|CIRCLE)(?:<[^>\r\n]{0,160}>)?|[A-Za-z]+(?:\[[^\]\r\n]*\])?|[.!|><^{}$\\])|(?<![A-Za-z0-9_])(?:HP|MP|TP|ATK|DEF|MAT|MDF|EXP|FPS)(?=[0-9]{1,12}(?![A-Za-z0-9_]))|(?<=(?<![A-Za-z0-9_])[0-9]{1,12})(?:HP|MP|TP|ATK|DEF|MAT|MDF|EXP|FPS)(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?:BGM|BGS|ME|SE|HP|MP|TP|ATK|DEF|MAT|MDF|EXP|LV|FPS)(?![A-Za-z0-9_])",RegexOptions.Compiled);
     // An all-caps stat is a protected token. A menu written as "max hp" has no such
     // token, so its translation must not introduce one or it will fail validation.
     internal static string PreserveMenuAbbreviations(string label, string spelling, string translation)
@@ -92,7 +105,7 @@ internal static class RpgTranslationText
         foreach(Match m in Codes.Matches(matchText))
         {
             var matched=m.Value;
-            if((matched[0]=='\\'||matched[0]=='\u001b'||matched[0]=='<') && !value.AsSpan(m.Index,m.Length).SequenceEqual(matched)){
+            if((matched[0]=='\\'||matched[0]=='\u001b'||matched[0]=='<'||matched[0]=='%') && !value.AsSpan(m.Index,m.Length).SequenceEqual(matched)){
                 var actual=Codes.Match(value,m.Index);
                 if(!actual.Success||actual.Index!=m.Index)continue;
                 matched=actual.Value;

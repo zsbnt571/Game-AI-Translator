@@ -5,6 +5,8 @@ internal static class BatchRelocation
 {
     internal sealed record Row(RecentGame Game,string Path,string Status,string? EmptyId=null,string? Reason=null)
     {
+        internal LibraryRelocationTarget? Target{get;init;}
+        internal string? Engine{get;init;}
         internal bool Apply=>Status is "找到" or "合并空记录";
         public override string ToString()=>UiLanguage.Text(Status)+(Reason==null?"":" ("+Reason+")")+"   "+Game.Name+"\n"+Game.ExePath+"  →  "+Path;
     }
@@ -24,9 +26,11 @@ internal static class BatchRelocation
         var note=meta.Get(g.Id);
         if(meta.Notice.Length!=0||tags.Notice.Length!=0||g.TranslationOrigin!=null||g.FormerPaths!=null||
             g.IconManual||g.CoverManual||g.NameSource=="manual"||g.RecentAt!=null||note.Bookmark||note.Note.Length!=0||
+            g.Cover!=null||g.CoverPreference!=null||g.IconPreference!=null||g.CoverFrame!=null||g.CoverSourceUrl!=null||
+            g.ArtworkVersion!=0||note.ChineseNameSource=="manual"||note.LocalizedNames?.Values.Any(n=>n.Source=="manual")==true||
             note.Tags.Length!=0||File.Exists(new GameNotesStore().PathFor(g.Id))||
             tags.Snapshot.Games.TryGetValue(g.Id,out var groups)&&groups.Values.Any(a=>a.Length!=0))return false;
-        return MixedGameTranslation.Read(g.ExePath).Editions.Length==0 &&
+        return FusionGameFolders.AllowsEmptyMerge(g)&&MixedGameTranslation.Read(g.ExePath).Editions.Length==0 &&
             !Directory.Exists(Path.Combine(TranslationCacheReset.TextRoot(g.ExePath),"translation-workspace")) &&
             !Directory.Exists(TranslationCacheReset.DirectoryFor(g.ExePath));
     }
@@ -59,6 +63,7 @@ internal static class BatchRelocation
             string path=matches[0];
             try
             {
+                var snapshot=LibraryRelocationTarget.Capture(path);
                 var detected=GameDetector.Detect(path);
                 string expected=meta.Get(g.Id).Engine;
                 var occupied=all.FirstOrDefault(x=>Same.Equals(x.ExePath,path));
@@ -68,8 +73,8 @@ internal static class BatchRelocation
                     result.Add(new(g,path,"有冲突",Reason:!hasFolder&&(EngineStructureDetection.NeedsRefresh(expected)||expected=="游戏文件不可用")
                         ?UiLanguage.Text("没有足够的路径信息")
                         :UiLanguage.Text("引擎不同")+" "+UiLanguage.Text(expected)+" → "+UiLanguage.Text(detected.Engine)));
-                else if(occupied==null)result.Add(new(g,path,"找到"));
-                else if(Empty(occupied))result.Add(new(g,path,"合并空记录",occupied.Id));
+                else if(occupied==null)result.Add(new(g,path,"找到"){Target=snapshot,Engine=detected.Engine});
+                else if(Empty(occupied))result.Add(new(g,path,"合并空记录",occupied.Id){Target=snapshot,Engine=detected.Engine});
                 else result.Add(new(g,path,"新记录已有数据，跳过"));
             }
             catch{result.Add(new(g,path,"有冲突",Reason:UiLanguage.Text("识别失败")));}
@@ -82,10 +87,15 @@ internal static class BatchRelocation
         if(!row.Apply||File.Exists(row.Game.ExePath)||!File.Exists(row.Path)||
            jobs.Snapshot().Any(j=>Same.Equals(j.Game.ExePath,row.Path)))
             throw new IOException(UiLanguage.Text("有冲突"));
+        if(row.Target is not {} selected||!Same.Equals(selected.Exe,row.Path))
+            throw new IOException(UiLanguage.Text("程序或记录已变化，请重新查找。"));
+        selected.Verify();
         var detected=GameDetector.Detect(row.Path);
+        if(!Same.Equals(row.Engine,detected.Engine))
+            throw new IOException(UiLanguage.Text("程序或记录已变化，请重新查找。"));
         if(FusionAdapterInstaller.ProcessState(detected)!=FusionGameProcessState.Stopped)
             throw new IOException(UiLanguage.Text("请先退出此游戏目录中的所有程序。"));
-        return jobs.Move(row.Game,detected,()=>store.RelocateExisting(row.Game.Id,row.Path,row.EmptyId,row.Game.ExePath));
+        return jobs.Move(row.Game,detected,()=>store.RelocateExisting(row.Game.Id,row.Path,row.EmptyId,row.Game.ExePath,selected,true));
     }
 }
 

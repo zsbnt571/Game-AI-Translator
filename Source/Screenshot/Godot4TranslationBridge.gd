@@ -25,6 +25,9 @@ var activation_exact_bytes = 0
 var staged_exact_ready = false
 var preparing = false
 var pending = {}
+var menu_labels = {}
+var menu_seen = {}
+var menu_hits = []
 var entries = []
 var known = {}
 var catalog = []
@@ -893,7 +896,15 @@ func _program_text(value):
     return program_text_pattern.search(value) != null
 
 func _valid(value):
-    return typeof(value) == TYPE_STRING and value.strip_edges() != "" and value.length() <= 6000 and not value.is_valid_float() and not value.begins_with("res://") and not value.begins_with("user://")
+    if typeof(value) != TYPE_STRING or value.length() > 6000 or value.is_valid_float():
+        return false
+    var caption = value.strip_edges()
+    if caption == "" or caption.begins_with("res://") or caption.begins_with("user://") or caption.begins_with("file://"):
+        return false
+    # Absolute save paths are data, not dialogue.
+    if caption.length() >= 3 and caption.substr(1, 2) in [":/", ":\\"] and caption.substr(0, 1).to_lower() in "abcdefghijklmnopqrstuvwxyz":
+        return false
+    return not caption.begins_with("\\\\")
 
 func _warning(value):
     catalog_skipped += 1
@@ -1247,7 +1258,7 @@ func _extract_text(path):
         var kind = "script_tr"
         if path.get_extension().to_lower() == "tscn":
             kind = "scene"
-            expression.compile("(?m)^(?:text|bbcode_text|tooltip_text|hint_tooltip|placeholder_text)\\s*=\\s*(\"(?:[^\"\\\\]|\\\\.)*\")")
+            expression.compile("(?m)^(?:text|bbcode_text|tooltip_text|hint_tooltip|placeholder_text|dialog_text|window_title)\\s*=\\s*(\"(?:[^\"\\\\]|\\\\.)*\")")
         else:
             expression.compile("(?:tr|tr_n)\\s*\\(\\s*(\"(?:[^\"\\\\]|\\\\.)*\")")
         for found in expression.search_all(source):
@@ -1483,7 +1494,7 @@ func _script_metadata_literal(tokens, at, start):
                 depth -= 1
             elif value == "(" and before > 0:
                 var call_name = tokens[before - 1].value
-                return (call_name == "tr" and argument > 0) or (call_name == "tr_n" and argument > 1) or (call_name in ["get", "has", "set_item_text", "set_item_tooltip"] and argument == 0) or call_name in ["load", "preload", "get_node", "get_node_or_null"]
+                return (call_name == "tr" and argument > 0) or (call_name == "tr_n" and argument > 1) or (call_name in ["get", "has", "set_item_text", "set_item_tooltip", "set_tab_title", "set_tab_tooltip", "set_column_title"] and argument == 0) or call_name in ["load", "preload", "get_node", "get_node_or_null"]
             else:
                 return value == "[" and before > 0 and (tokens[before - 1].kind == "id" or tokens[before - 1].value in ["]", ")"])
         elif value == "," and depth == 0:
@@ -1542,14 +1553,18 @@ func _script_catalog(tokens, path):
                 sinks.append(span)
         elif token.kind == "id" and at + 1 < tokens.size() and tokens[at + 1].value == "(":
             var argument_count = 0
-            if token.value in ["tr", "set_text", "set_bbcode", "append_text", "add_text", "set_tooltip_text", "set_placeholder", "set_placeholder_text", "add_item", "add_check_item", "add_radio_check_item"]:
+            if token.value in ["tr", "set_text", "set_bbcode", "append_text", "add_text", "set_tooltip_text", "set_placeholder", "set_placeholder_text", "add_item", "add_check_item", "add_radio_check_item", "add_tab", "set_tooltip", "add_separator"]:
                 argument_count = 1
-            elif token.value in ["tr_n", "set_item_text", "set_item_tooltip"]:
+            elif token.value in ["tr_n", "set_item_text", "set_item_tooltip", "set_tab_title", "set_tab_tooltip", "set_column_title"]:
                 argument_count = 2
+            var drawing = token.value in ["draw_string", "draw_string_outline", "draw_multiline_string", "draw_multiline_string_outline"]
+            if drawing:
+                argument_count = 3
             var start = at + 2
             for ignored in range(argument_count):
                 var end = _script_expression_end(tokens, start)
-                sinks.append({"start":start,"end":end,"depth":0})
+                if not drawing or ignored == 2:
+                    sinks.append({"start":start,"end":end,"depth":0})
                 if end >= tokens.size() or tokens[end].value != ",":
                     break
                 start = end + 1
@@ -1600,7 +1615,7 @@ func _script_catalog(tokens, path):
 
 func _text_field(key):
     var lower = key.to_lower().replace("_", "")
-    return lower in ["text", "bbcodetext", "tooltiptext", "hinttooltip", "placeholdertext", "message", "messages", "dialog", "dialogue", "dialogtext", "dialoguetext", "caption", "description", "desc", "title", "body", "prompt", "choices", "options", "subtitle", "content", "sentence", "displayname"]
+    return lower in ["text", "bbcodetext", "tooltiptext", "hinttooltip", "placeholdertext", "message", "messages", "dialog", "dialogue", "dialogtext", "dialoguetext", "caption", "description", "desc", "questdescription", "itemdescription", "skilldescription", "objectivetext", "buttontext", "choicetext", "title", "body", "prompt", "choices", "options", "subtitle", "content", "sentence", "displayname"]
 
 # A quoted .tres/.tscn field may use C escapes in addition to JSON escapes.
 # Parse locally so a malformed field cannot flood the game log. Leave real
@@ -2027,8 +2042,10 @@ func _added(node):
         properties.append("text")
     elif node is RichTextLabel:
         properties.append("text")
-    elif node is LineEdit:
+    elif node is LineEdit or node is TextEdit:
         properties.append("placeholder_text")
+    elif node is AcceptDialog or node is GraphNode:
+        properties.append("title")
     if node is Control:
         properties.append("tooltip_text")
     if properties.size() == 0:
@@ -2078,20 +2095,52 @@ func _slot_added(node):
         node.theme_changed.connect(Callable(self, "_font_style_changed").bind(group))
 
 func _slot_read(node, row):
+    var tip = row.get("tip", false)
     if node is Tree:
+        if row.index >= node.columns:
+            return null
+        if row.has("heading"):
+            return node.get_column_title(row.index)
         var item = row.ref.get_ref()
-        return item.get_text(row.index) if item != null and row.index < node.columns else null
+        if item == null:
+            return null
+        if tip:
+            return item.get_tooltip_text(row.index)
+        # Range cells store comma-separated choices with game-defined IDs.
+        if not item.get_cell_mode(row.index) in [TreeItem.CELL_MODE_STRING, TreeItem.CELL_MODE_CHECK]:
+            return null
+        return item.get_text(row.index)
     if node is TabBar:
-        return node.get_tab_title(row.index) if row.index < node.tab_count else null
-    return node.get_item_text(row.index) if row.index < node.item_count else null
+        if row.index >= node.get_tab_count():
+            return null
+        if tip:
+            return node.get_tab_tooltip(row.index)
+        return node.get_tab_title(row.index)
+    if row.index >= node.get_item_count():
+        return null
+    if tip:
+        return node.get_item_tooltip(row.index)
+    return node.get_item_text(row.index)
 
 func _slot_write(node, row, text):
+    var tip = row.get("tip", false)
     if node is Tree:
+        if row.has("heading"):
+            node.set_column_title(row.index, text)
+            return
         var item = row.ref.get_ref()
         if item != null and row.index < node.columns:
-            item.set_text(row.index, text)
+            if tip:
+                item.set_tooltip_text(row.index, text)
+            else:
+                item.set_text(row.index, text)
     elif node is TabBar:
-        node.set_tab_title(row.index, text)
+        if tip:
+            node.set_tab_tooltip(row.index, text)
+        else:
+            node.set_tab_title(row.index, text)
+    elif tip:
+        node.set_item_tooltip(row.index, text)
     else:
         node.set_item_text(row.index, text)
 
@@ -2131,6 +2180,11 @@ func _slot_step(group, node):
     var row
     var key
     if node is Tree:
+        if node.are_column_titles_visible() and group.next < node.columns:
+            var column = group.next
+            group.next += 1
+            _slot_bind(group, node, "heading:" + str(column), {"index":column, "heading":true})
+            return
         var item = group.tree_ref.get_ref() if group.tree_ref != null else null
         if item == null:
             _slot_cycle(group, node)
@@ -2143,15 +2197,25 @@ func _slot_step(group, node):
             var next = item.get_next_in_tree()
             group.tree_ref = weakref(next) if next != null else null
     else:
-        var count = node.tab_count if node is TabBar else node.item_count
+        var count = node.get_tab_count() if node is TabBar else node.get_item_count()
         if group.next >= count:
             _slot_cycle(group, node)
             return
         key = group.next
         row = {"index":group.next}
         group.next += 1
+    _slot_bind(group, node, key, row)
+    if not is_instance_valid(node):
+        return
+    if node is TabBar and not (node.has_method("get_tab_tooltip") and node.has_method("set_tab_tooltip")):
+        return
+    var hover = row.duplicate()
+    hover.tip = true
+    _slot_bind(group, node, "tip:" + str(key), hover)
+
+func _slot_bind(group, node, key, row):
     var current = _slot_read(node, row)
-    if current == null:
+    if current == null or (current == "" and not group.rows.has(key)):
         return
     if not group.rows.has(key):
         if slot_rows >= 20000:
@@ -2168,9 +2232,9 @@ func _slot_step(group, node):
     var result = row.source
     if _valid(result):
         var localized = str(TranslationServer.translate(result))
-        var translated = _menu_lookup(localized)
+        var translated = _menu_lookup(localized, node if node is PopupMenu or node is OptionButton else null)
         if translated == null and localized != result:
-            translated = _menu_lookup(result)
+            translated = _menu_lookup(result, node if node is PopupMenu or node is OptionButton else null)
         if translated != null:
             result = translated
         elif pending.size() < 4096:
@@ -2179,7 +2243,7 @@ func _slot_step(group, node):
         result = row.source
     if result != current:
         _slot_write(node, row, result)
-        if _slot_read(node, row) != result:
+        if not is_instance_valid(node) or _slot_read(node, row) != result:
             return
         _redraw_viewport(node.get_viewport())
     row.last = result
@@ -2199,7 +2263,8 @@ func _slots_refresh():
                 var current = _slot_read(node, row)
                 if current != null and group.owned.has(current):
                     _slot_write(node, row, group.owned[current])
-            _font(node, group, "")
+            if is_instance_valid(node):
+                _font(node, group, "")
             slot_rows -= group.rows.size()
             group.rows.clear()
             group.owned.clear()
@@ -2208,7 +2273,8 @@ func _slots_refresh():
             group.cycle = 0
         return
     var count = 0
-    while not slot_groups.is_empty() and count < 128:
+    var finished = {}
+    while finished.size() < slot_groups.size() and not slot_groups.is_empty() and count < 128:
         slot_cursor %= slot_groups.size()
         var group = slot_groups[slot_cursor]
         var node = group.ref.get_ref()
@@ -2217,8 +2283,13 @@ func _slots_refresh():
             slot_known.erase(group.id)
             slot_groups.remove_at(slot_cursor)
         else:
-            if node.is_inside_tree() and node.get_viewport() != null:
+            if not finished.has(group.id) and node.is_inside_tree() and node.get_viewport() != null:
+                var before = group.cycle
                 _slot_step(group, node)
+                if group.cycle != before and before > 0:
+                    finished[group.id] = true
+            else:
+                finished[group.id] = true
             slot_cursor += 1
         count += 1
         if Time.get_ticks_usec() - began >= 2000:
@@ -4005,7 +4076,48 @@ func _menu_join(words, start, finish):
         parts.append(words[i].get_string())
     return " ".join(parts)
 
-func _menu_lookup(value):
+func _set_menu_labels(rows):
+    menu_labels.clear()
+    menu_hits.clear()
+    menu_seen.clear()
+    if typeof(rows) != TYPE_DICTIONARY:
+        return
+    for word in rows:
+        if menu_labels.size() >= 96:
+            break
+        if typeof(word) == TYPE_STRING and word.length() > 0 and word.length() <= 48 and typeof(rows[word]) == TYPE_STRING and rows[word].length() > 0 and rows[word].length() <= 64:
+            menu_labels[word] = rows[word]
+
+func _take_menu_hits():
+    var batch = menu_hits
+    menu_hits = []
+    return batch
+
+# Short homonyms need a menu container or a dedicated options control.
+# Do not treat ordinary lists, dialogue choices, or tooltips as commands.
+func _menu_context(node):
+    var certain = node is CheckBox or node is CheckButton or node is OptionButton or node is MenuButton or node is PopupMenu
+    var parent = node
+    for step in range(7):
+        if parent == null:
+            break
+        var kind = str(parent.name).to_lower()
+        if kind.find("choice") >= 0 or kind.find("dialogue") >= 0 or kind.find("answer") >= 0 or kind.find("response") >= 0:
+            return false
+        if kind.find("menu") >= 0 or kind.find("settings") >= 0 or kind.find("options") >= 0 or kind.find("preferences") >= 0 or parent is PopupMenu:
+            certain = true
+        parent = parent.get_parent()
+    return certain
+
+func _menu_lookup(value, control = null):
+    if control != null and menu_labels.size() > 0 and value.length() <= 128 and value.find("\n") < 0 and value.find("\r") < 0:
+        var label = value.strip_edges()
+        var local_caption = menu_labels.get(label.to_lower())
+        if local_caption != null and _menu_context(control):
+            if not menu_seen.has(value) and menu_seen.size() < 96:
+                menu_seen[value] = true
+                menu_hits.append(value)
+            return value.replace(label, local_caption)
     var dedicated = _lookup(value)
     if dedicated != null:
         return dedicated
@@ -4318,7 +4430,10 @@ func _refresh(all = false):
         # identity for re-entry, but do not lay out or draw without a viewport.
         if not node.is_inside_tree() or node.get_viewport() == null:
             continue
-        if not all and node is CanvasItem and not node.is_visible_in_tree():
+        # A full enabled refresh is still a display pass. Hidden save slots
+        # and pooled controls must not enter provider requests or count as
+        # visible. The disabled pass restores even controls hidden meanwhile.
+        if (enabled or not all) and node is CanvasItem and not node.is_visible_in_tree():
             continue
         var current = str(node.get(entry.property))
         if node is RichTextLabel and entry.property == "text":
@@ -4358,9 +4473,9 @@ func _refresh(all = false):
             var localized = str(TranslationServer.translate(result))
             var translated = entry.get("reveal_target", null)
             if translated == null:
-                translated = _menu_lookup(localized) if _menu_control(node) else _lookup(localized)
+                translated = _menu_lookup(localized, node if entry.property == "text" else null) if _menu_control(node) else _lookup(localized)
                 if translated == null and localized != result:
-                    translated = _menu_lookup(result) if _menu_control(node) else _lookup(result)
+                    translated = _menu_lookup(result, node if entry.property == "text" else null) if _menu_control(node) else _lookup(result)
             if (node is Label or node is RichTextLabel) and entry.property in ["text", "bbcode_text"]:
                 translated = _native_opening_text(node, entry, result, translated)
             if (node is Label or node is RichTextLabel) and entry.property in ["text", "bbcode_text"] and _wait_for_original(node, entry, result, translated != null, node.get_total_character_count()):
@@ -4726,6 +4841,12 @@ func _command(q):
         return _gallery_command(q)
     if q.get("op", "") in ["speedEnable", "speedDisable", "gameSpeed"]:
         return _speed_command(q)
+    if q.get("op", "") in ["translationPrepare", "translationDisable"]:
+        _set_menu_labels({})
+    if q.has("menuLabels") and q.get("op", "") in ["translationEnable", "translationPoll"] and int(q.get("epoch", epoch)) == epoch:
+        _set_menu_labels(q.menuLabels)
+        if enabled and q.get("op", "") == "translationPoll":
+            _refresh(true)
     if q.has("fieldFormats") and q.get("op", "") in ["translationEnable", "translationPoll"] and int(q.get("epoch", epoch)) == epoch:
         _field_set(q.fieldFormats, q.get("fieldPanels", {}), q.get("fieldWords", {}), q.get("fieldNames", {}))
     match q.get("op", ""):
@@ -4809,7 +4930,7 @@ func _command(q):
                     break
                 texts.append(text)
                 pending.erase(text)
-            return _character_poll(q, {"fieldHits":field_hits, "revealReport": _take_fragments(), "epoch": epoch, "texts": texts, "observedDisplay": _take_display_observations(), "ahead": [], "activeTextLanguage": active_pack_locale if selected_language == _locale_language(active_pack_locale) else "", "catalogRevision": language_revision, "catalogRebuilding": not scan_complete or built_language_revision != language_revision, "entryRefreshMaxMs":entry_refresh_max_ms, "slotBindings":slot_rows, "slotRefreshMaxMs":slot_max_ms, "runtimeWarning":"本次运行部分列表文字达到读取容量上限" if slot_limit_hits > 0 else ""})
+            return _character_poll(q, {"menuHits": _take_menu_hits(), "fieldHits":field_hits, "revealReport": _take_fragments(), "epoch": epoch, "texts": texts, "observedDisplay": _take_display_observations(), "ahead": [], "activeTextLanguage": active_pack_locale if selected_language == _locale_language(active_pack_locale) else "", "catalogRevision": language_revision, "catalogRebuilding": not scan_complete or built_language_revision != language_revision, "entryRefreshMaxMs":entry_refresh_max_ms, "slotBindings":slot_rows, "slotRefreshMaxMs":slot_max_ms, "runtimeWarning":"本次运行部分列表文字达到读取容量上限" if slot_limit_hits > 0 else ""})
         "translationApply":
             var exact_prime = q.get("exactOnly", false) == true
             # A deferred append may extend the exact map after activation. Only a
@@ -5300,7 +5421,7 @@ func _binary_scene(bundle, path):
             if property >= names.size() or value >= values.size():
                 continue
             var name = names[property]
-            if name in ["text", "bbcode_text", "tooltip_text", "hint_tooltip", "placeholder_text"] or (name.begins_with("popup/item_") and name.ends_with("/text")):
+            if name in ["text", "bbcode_text", "tooltip_text", "hint_tooltip", "placeholder_text", "dialog_text", "window_title"] or ((name.begins_with("popup/item_") or (name.begins_with("item_") and name.length() > 10 and name.substr(5, name.length() - 10).is_valid_int())) and name.ends_with("/text")):
                 _catalog_add(values[value], path, str(index) + ":" + (names[node_name] if node_name < names.size() else "") + ":" + name, "", "scene_binary")
         var groups = int(nodes[cursor])
         cursor += 1 + groups

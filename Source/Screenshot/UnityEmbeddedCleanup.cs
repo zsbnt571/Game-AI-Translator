@@ -71,8 +71,10 @@ internal static partial class UnityEmbeddedAdapter
                 bool clean=name switch
                 {
                     "LogOutput.log" or "LogOutput.log.1"=>FusionLoaderLog(path),
-                    "ErrorLog.log"=>new FileInfo(path).Length==0,
-                    "config/BepInEx.cfg"=>DefaultLoaderConfig(path),
+                    "ErrorLog.log"=>new FileInfo(path).Length==0||
+                        ledger.PrivateLoader&&game.Backend=="IL2CPP"&&game.Architecture=="x86"&&
+                        new FileInfo(path).Length<=512&&SteamStartupLog(File.ReadAllLines(path),NativeGameSessionFiles.SteamAppIdFor(game.ExePath)),
+                    "config/BepInEx.cfg"=>DefaultLoaderConfig(path,ledger.PrivateLoader&&game.Backend=="IL2CPP"&&game.Architecture=="x86"),
                     "cache/chainloader_typeloader.dat" or "cache/chainloader_typeloader.dat.tmp" or
                     "cache/harmony_interop_cache.dat"=>FusionOnlyCache(path),
                     _=>false
@@ -90,6 +92,19 @@ internal static partial class UnityEmbeddedAdapter
         }
     }
 
+    // Some Steamworks games write just the two initialization lines to stderr.
+    // Preserve any real diagnostics, mismatched IDs or additional content.
+    internal static bool SteamStartupLog(string[] lines,string? id)
+    {
+        if(string.IsNullOrEmpty(id)||lines.Length!=2||lines[0]!="Setting breakpad minidump AppID = "+id)return false;
+        const string prefix="SteamInternal_SetMinidumpSteamID:  Caching Steam ID:  ";
+        var text=lines[1];
+        return text.StartsWith(prefix,StringComparison.Ordinal)&&
+            (text.Length==prefix.Length+17+16&&text.EndsWith(" [API loaded no]",StringComparison.Ordinal)
+             ||text.Length==prefix.Length+17+17&&text.EndsWith(" [API loaded yes]",StringComparison.Ordinal))&&
+            text.AsSpan(prefix.Length,17).IndexOfAnyExceptInRange('0','9')<0;
+    }
+
     private static bool FusionLoaderLog(string file)
     {
         if(new FileInfo(file).Length>32*1024*1024)return false;
@@ -102,9 +117,11 @@ internal static partial class UnityEmbeddedAdapter
         }
         return found;
     }
-    private static bool DefaultLoaderConfig(string path)
+    private static bool DefaultLoaderConfig(string path,bool quiet=false)
     {
         if(new FileInfo(path).Length>64*1024)return false;
+        if(quiet&&File.ReadAllText(path)==QuietIl2CppConfig)return true;
+        bool console=false;
         string? value=null;
         int settings=0;
         bool marker=false;
@@ -112,10 +129,12 @@ internal static partial class UnityEmbeddedAdapter
         {
             string s=raw.Trim();
             if(s=="[Caching]")marker=true;
+            if(s.StartsWith('['))console=s=="[Logging.Console]";
             if(s.StartsWith("# Default value:",StringComparison.Ordinal)){value=s[16..].Trim();continue;}
             if(s.Length==0||s[0] is '#' or '[')continue;
             int split=s.IndexOf('=');
-            if(split<=0||value==null||s[(split+1)..].Trim()!=value)return false;
+            if(split<=0||value==null)return false;
+            if(s[(split+1)..].Trim()!=value&&!(quiet&&console&&value=="true"&&s=="Enabled = false"))return false;
             settings++;value=null;
         }
         return marker&&settings>=10;

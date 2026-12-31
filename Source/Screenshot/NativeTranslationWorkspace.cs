@@ -171,11 +171,17 @@ internal sealed partial class WpfTranslationManager : WpfDetailTool
             {
                 var value=d.Manual.GetValueOrDefault(s)??a.GetValueOrDefault(s,"");string problem=issues.GetValueOrDefault(s,"");
                 if(value.Length>0&&!TranslationWorkspaceStore.Valid(s,value,syntax,unreal))problem="变量、控制符或内容校验未通过；请更正后保存。";
+                else if(problem.Length==0&&!d.Manual.ContainsKey(s)&&!d.Requests.ContainsKey(s))
+                    problem=TranslationSpotCheck.Review(s,value,settings,syntax);
                 return new Row(s,value,problem.Length>0?"待处理":d.Manual.ContainsKey(s)?"手动更正":d.Requests.ContainsKey(s)?"等待重译":"自动译文",problem);
             }).OrderBy(r=>r.Source,StringComparer.Ordinal).ToArray();
             var names=GameTerminology.For(store);names.ObserveSavedOrigins(game.ExePath,settings);names.Observe(values.Select(v=>v.Source));
             d=store.Snapshot();
             var index=TranslationNameBody.Index(values.Where(v=>v.Text.Length>0).ToDictionary(v=>v.Source,v=>v.Text),d,TranslationNameBody.Known(store,d),syntax,TranslationNameBody.Evidence(store));
+            var varied=index.Values.SelectMany(u=>u.Lines).Where(l=>l.Conflict).Select(l=>l.Source).ToHashSet(StringComparer.Ordinal);
+            for(int i=0;i<values.Length;i++)
+                if(values[i] is { Problem.Length:0, State:"自动译文" } row&&varied.Contains(row.Source))
+                    values[i]=row with {State="待处理",Problem=UiLanguage.Text("同一名称出现不同译法，请核对统一规则。")};
             var legacy=d.History.Select(e=>new TranslationReviewHistory.Entry(e.Id,e.At,e.Action,e.Changes.Select(c=>new TranslationReviewHistory.Line(c.Source,c.Before??a.GetValueOrDefault(c.Source),c.After??a.GetValueOrDefault(c.Source),c.Before,c.After)).ToArray()));
             var logs=TranslationReviewHistory.Read(store).Concat(d.PendingReview==null?[]:[d.PendingReview]).Concat(legacy).DistinctBy(j=>j.Id).OrderByDescending(j=>j.At).ToArray();
             return(a,d,values,names:names.Rows(a),index,logs,conflicts,sightings:TranslationNameSightings.Read(store).ToLookup(r=>r.Name));
@@ -496,7 +502,7 @@ internal sealed partial class WpfTranslationManager : WpfDetailTool
         string version=settings.TranslationEditionId.Length>0
             ? MixedGameTranslation.Find(game.ExePath,settings.TranslationEditionId).Name
             : UiLanguage.Text("跟随当前游戏方案");
-        return game.Name+" · "+version+" · "+UiTargetLanguageDisplay.DisplayFromCode(store.Language);
+        return game.Name+" · "+version+" · "+UiTargetLanguageDisplay.LocalizedName(store.Language);
     }
 
     private async Task ExportAsync()

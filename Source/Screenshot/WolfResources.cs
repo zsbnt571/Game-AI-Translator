@@ -17,11 +17,12 @@ internal sealed class WolfResources : IDisposable
         var result=new WolfResources();string root=Path.GetDirectoryName(Path.GetFullPath(exe))!,data=Path.Combine(root,"Data");
         try
         {
+            int archiveCount=0;
             foreach(string directory in new[]{root,data}.Where(Directory.Exists))
             foreach(string file in Directory.EnumerateFiles(directory,"*.wolf",SearchOption.TopDirectoryOnly).Order(StringComparer.OrdinalIgnoreCase).Take(129))
             {
                 check();string rel=Path.GetRelativePath(root,file).Replace('\\','/');
-                if(result.archives.Count>=128)throw new InvalidDataException("WOLF 封包数量超过限制。");
+                if(++archiveCount>128)throw new InvalidDataException("WOLF 封包数量超过限制。");
                 try
                 {
                     var archive=new WolfArchive(file,check);result.archives.Add(archive);
@@ -54,13 +55,16 @@ internal sealed class WolfResources : IDisposable
         byte[] ReadLoose(string path)
         {check();AppDataPaths.RejectReparsePoints(path);using var s=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);if(s.Length>WolfArchive.MaxFile)throw new InvalidDataException("WOLF 单个文本资源超过 32 MB。");byte[] b=new byte[(int)s.Length];s.ReadExactly(b);return b;}
     }
+    // Only these known, localized diagnostics may be shown on a library card.
+    // File names, exception details and installation paths stay local.
+    internal sealed class EvidenceException(string reason):IOException(reason);
     internal static byte[] GameImage(string exe)
     {
         using var set=Open(exe,()=>{});var candidates=set.Files.Where(f=>f.Path.Equals("Data/BasicData/Game.dat",StringComparison.OrdinalIgnoreCase)).ToArray();
-        if(set.Issues.Any(i=>i.File.EndsWith(".wolf",StringComparison.OrdinalIgnoreCase)&&i.Status!="读取完成"))throw new IOException("存在未能验证的 WOLF 封包，未猜测游戏实际使用的 Game.dat。");
-        if(candidates.Length==0)throw new IOException("未找到可读取的 WOLF Game.dat。");
+        if(set.Issues.Any(i=>i.File.EndsWith(".wolf",StringComparison.OrdinalIgnoreCase)&&i.Status!="读取完成"))throw new EvidenceException("存在未能验证的 WOLF 封包，未猜测游戏实际使用的 Game.dat。");
+        if(candidates.Length==0)throw new EvidenceException("未找到可读取的 WOLF Game.dat。");
         byte[] b=candidates[0].Read();string hash=CatalogOrigins.Hash(b);
-        if(candidates.Skip(1).Any(c=>CatalogOrigins.Hash(c.Read())!=hash))throw new IOException("WOLF 封包与散文件 Game.dat 冲突，未猜测游戏加载顺序。");return b;
+        if(candidates.Skip(1).Any(c=>CatalogOrigins.Hash(c.Read())!=hash))throw new EvidenceException("WOLF 封包与散文件 Game.dat 冲突，未猜测游戏加载顺序。");return b;
     }
     internal static string Stamp(string exe)
     {

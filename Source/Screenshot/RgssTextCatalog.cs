@@ -5,7 +5,9 @@ namespace ScreenshotTranslationUiTester;
 
 internal static class RgssTextCatalog
 {
-    private const int MaxTexts=100_000;
+    // The source catalog and the optional position index have independent
+    // bounds. Large RPGs can contain more than 100k short message lines.
+    private const int MaxTexts=CatalogTranslationPreparation.MaxPreparedTexts;
     // A scan-wide budget is not a corrupt data file. Let it escape the
     // per-file handler, retaining only already validated fields and origins.
     private sealed class ScanLimit(string reason):Exception(reason);
@@ -20,7 +22,7 @@ internal static class RgssTextCatalog
         if(engine is null&&Directory.EnumerateFiles(Path.GetDirectoryName(Path.GetFullPath(exe))!).Any(p=>Path.GetExtension(p).ToLowerInvariant() is ".rgssad" or ".rgss2a" or ".rgss3a"))
             throw new IOException("RGSS 封包接入信息未确认，未改读可能过期的散装 Data 文件。");
         var texts=new HashSet<string>(StringComparer.Ordinal);var origins=new CatalogOrigins();var unlocalized=new HashSet<string>(StringComparer.Ordinal);var issues=new List<CatalogReadIssue>();var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);int files=0;var clock=Stopwatch.StartNew();
-        int attempted=0;IReadOnlyDictionary<string,string> characterRoster=new Dictionary<string,string>();
+        long extraCharacters=0;int attempted=0;IReadOnlyDictionary<string,string> characterRoster=new Dictionary<string,string>();
         RgssLanguageSwitch[] languageSwitches=[];var languageBranches=new List<CatalogLanguageBranch>();var ordinarySources=new HashSet<string>(StringComparer.Ordinal);
         if(maxTexts is <=0 or >MaxTexts)throw new ArgumentOutOfRangeException(nameof(maxTexts));
         void Check()
@@ -31,7 +33,8 @@ internal static class RgssTextCatalog
         void Add(string value)
         {
             if(value.Length>6000||!RpgTranslationText.HasTranslatableText(value,EmbeddedTextSyntax.Rpg))return;
-            if(texts.Count>=maxTexts&&!texts.Contains(value))throw new ScanLimit("RGSS 读取达到本次文字数量上限，已保留读到的文字。");
+            if(texts.Contains(value))return;
+            if(texts.Count>=maxTexts||texts.Count>=100_000&&(extraCharacters+=value.Length)>12_000_000)throw new ScanLimit("RGSS 读取达到本次文字数量上限，已保留读到的文字。");
             texts.Add(value);
         }
         void ReadOne(string name,Func<byte[]> bytes)
@@ -201,6 +204,12 @@ internal static class RgssTextCatalog
             foreach(var p in n.Fields)
             {
                 if(display&&p.Value.Kind=='"'&&p.Key is "@name" or "@description" or "@nickname" or "@display_name" or "@game_title" or "@currency_unit" or "@message1" or "@message2" or "@message3" or "@message4")yield return new(path+"/"+p.Key,Decode(p.Value),p.Value.Encoding);
+                // VX/VX Ace store these menu labels on System itself.
+                // Variables, switches and identifiers remain editor-only.
+                if(n.Name=="RPG::System" && p.Value.Kind=='[' && p.Key is "@elements" or "@skill_types" or "@weapon_types" or "@armor_types")
+                    for(int i=0;i<p.Value.Items.Count;i++)
+                        if(p.Value.Items[i] is {Kind:'"',Bytes.Length:>0} label)
+                            yield return new(path+"/"+p.Key+"/"+i,Decode(label),label.Encoding);
                 if(n.Name is "RPG::System::Terms" or "RPG::System::Words")
                 {if(p.Value.Kind=='"')yield return new(path+"/"+p.Key,Decode(p.Value),p.Value.Encoding);else for(int i=0;i<p.Value.Items.Count;i++)if(p.Value.Items[i].Kind=='"')yield return new(path+"/"+p.Key+"/"+i,Decode(p.Value.Items[i]),p.Value.Items[i].Encoding);}
                 stack.Push((p.Value,path+"/"+p.Key));

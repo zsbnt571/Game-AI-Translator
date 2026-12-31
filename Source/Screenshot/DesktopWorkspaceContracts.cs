@@ -186,6 +186,7 @@ internal interface IDesktopSettingsHost
     void NativeResetLibraryAppearance();
     int NativeReconnectSeconds {get;}
     void NativeSetReconnectSeconds(int seconds);
+    LibraryTitleReport NativeLibraryTitleReport { get; }
     System.Threading.Tasks.Task NativeRetryLibraryNames();
     void NativeSaveLibraryPreferences(ScreenshotTranslationUiTester.LibraryPreferences preferences);
     void NativeSetBinding(ScreenshotTranslationUiTester.InputActionId action, ScreenshotTranslationUiTester.InputBinding binding);

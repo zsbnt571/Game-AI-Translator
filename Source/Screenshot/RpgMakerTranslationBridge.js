@@ -27,6 +27,13 @@ function createFusionRpgTranslation(g) {
     var pageEvents=[],pageSerial=0,lastStandard=null,aheadTickets=new WeakMap(),selectedTicket=0;
     function evidence(kind,page,source,extra){
         if(!page||!source||source.length>6000||pageEvents.length>=512)return;
+        // The provider receives the message key, while the message window
+        // retains the plugin's layout tags. Match the same identity for time
+        // and hit statistics without changing the actual draw buffer.
+        if(page.message){
+            source=key(source);
+            if(!source.trim())return;
+        }
         if(!page.evidenceId)page.evidenceId=++pageSerial;
         var row={kind:kind,id:page.evidenceId,text:source,at:Date.now()};
         if(extra)Object.assign(row,extra);
@@ -34,6 +41,9 @@ function createFusionRpgTranslation(g) {
     }
     function finishedPage(page,source,ready){
         if(!page||!source||page.evidenceFinish===source)return;
+        // A popup may be rebuilt from an already translated drawing. It
+        // never enters the provider queue and cannot be waiting for a reply.
+        if(!ready&&(outputs[source]||outputs[key(source)]||keepOriginal[key(source)]))return;
         page.evidenceFinish=source;
         evidence("finish",page,source,{ready:!!ready,catalog:!!page.matched,seen:page.evidenceStart||page.changedAt||Date.now()});
     }
@@ -60,7 +70,12 @@ function createFusionRpgTranslation(g) {
         var partial=state._fusionAuthoredLines.some(function(line){return value.length<line.length&&line.indexOf(value)===0;});
         if(partial)blockFragment(path,value);return partial;
     }
+    function currencyGlyph(value){
+        return typeof value==="string"&&value.length===1&&value.toUpperCase()!==value.toLowerCase()&&
+            g.$dataSystem&&g.$dataSystem.currencyUnit===value;
+    }
     function recordDisplay(source){
+        if(currencyGlyph(source))return;
         if(revealingFragment(source,"rpg.recordDisplay"))return;
         if(typeof source!=="string"||source.length<1||source.length>6000||reportedDisplays.has(source)||displayObservations.size>=256)return;
         displayObservations.add(source);
@@ -96,7 +111,7 @@ function createFusionRpgTranslation(g) {
     var drawings=[],drawingBytes=0,replaying=false,rawAllText=null,displayDepth=0,localizedPlainOwner=null;
     var splitMessages=Object.create(null),keepOriginal=Object.create(null);
     var creatingMessageContents=0;
-    var messagePage=null,messageCanvas=null,messageDrawScope=null,messageReplaying=false;
+    var messagePage=null,messageCanvas=null,messageDrawScope=null,messageIconScope=null,messageReplaying=false;
     var messageFontResult={messageRedrawPending:false,messageRedrawn:false};
     var characters=typeof createFusionCharacterRuntime==='function'?createFusionCharacterRuntime(function(){refresh(true);}):null;
     var characterFacts=Object.create(null);
@@ -150,13 +165,18 @@ function createFusionRpgTranslation(g) {
         if(centered)body=body.replace(/<\/CENTER>$/i,"");
         if(/\\(?:[VNP]\[\d+\]|G\b)/i.test(body))body=expand(body);
         body=body.replace(/\\[.!|><^]/g,"");
-        var fragments=body.split(/(\\C\[\d{1,3}\])/ig),color=0,runs=[];
+        var fragments=body.split(/(\\C\[\d{1,3}\]|\\I\[\d{1,6}\])/ig),color=0,runs=[],colored=false;
         for(var i=0;i<fragments.length;i++){
-            if(i%2){color=Number(fragments[i].slice(3,-1));continue;}
+            if(i%2){
+                var number=Number(fragments[i].slice(3,-1));
+                if(fragments[i][1].toUpperCase()==='I')runs.push({icon:number,text:''});
+                else {color=number;colored=true;}
+                continue;
+            }
             if(/[\\<>\x00-\x09\x0b-\x1f]/.test(fragments[i]))return null;
             if(fragments[i])runs.push({text:fragments[i],color:color});
         }
-        return {runs:runs,wrapped:wrapped,colored:fragments.length>1,controls:controls,centered:centered};
+        return {runs:runs,wrapped:wrapped,colored:colored,controls:controls,centered:centered};
     }
     function paintColor(message,index){
         if(g.ColorManager&&typeof g.ColorManager.textColor==='function')return g.ColorManager.textColor(index);
@@ -406,10 +426,19 @@ function createFusionRpgTranslation(g) {
         var resolved=options.map(choiceLabel);
         return resolved.every(function(s){return s.length<=600&&!tableToken(s);})?resolved:null;
     }
-    var choiceDisplay=null,choiceWindow=null;
+    var choiceDisplay=null,choiceWindow=null,drawnChoices=null;
     function choiceIdentity(){
         var m=g.$gameMessage;
         return m?JSON.stringify([m._texts,m._choices]):"";
+    }
+    // A menu or a startup page can temporarily contain a source-to-source
+    // entry. Such a row is a cache hit, so it never enters _fusionTexts.
+    // A later contextual reply must still invalidate this displayed group.
+    function changedChoices(changed){
+        var group=drawnChoices;
+        if(!group||!changed||group.window!==choiceWindow||choiceWindow._destroyed||
+           group.message!==g.$gameMessage||group.identity!==choiceIdentity())return null;
+        return group.labels.some(function(label){return changed[key(label)];})?group.window:null;
     }
     function updateChoiceDisplay(group,payload){
         var values=Object.create(null),signature="";
@@ -440,6 +469,65 @@ function createFusionRpgTranslation(g) {
             text(label,owner,true,"rpg.choice");
         }finally{choiceSource=previous;}
     }
+    // Keep the contextual table separate from cache, pending and exactStartup.
+    // A dialogue choice may use the same spelling as a command on the title screen.
+    var menuLabels=Object.create(null),menuSeen=Object.create(null),menuHits=[];
+    function replaceMenuLabels(q){
+        menuLabels=Object.create(null);menuSeen=Object.create(null);menuHits=[];
+        var rows=q.menuLabels;
+        if(!rows||typeof rows!=="object")return;
+        Object.keys(rows).slice(0,96).forEach(function(k){
+            if(k&&k.length<=48&&typeof rows[k]==="string"&&rows[k].length>0&&rows[k].length<=64)
+                menuLabels[k]=rows[k];
+        });
+    }
+    function menuWindow(owner){
+        return !!(owner&&!(g.Window_ChoiceList&&owner instanceof g.Window_ChoiceList)&&
+            (g.Window_TitleCommand&&owner instanceof g.Window_TitleCommand||
+            g.Window_MenuCommand&&owner instanceof g.Window_MenuCommand||
+            g.Window_GameEnd&&owner instanceof g.Window_GameEnd||
+            g.Window_Options&&owner instanceof g.Window_Options||
+            g.Scene_Options&&g.SceneManager&&g.SceneManager._scene instanceof g.Scene_Options&&
+            g.Window_Selectable&&owner instanceof g.Window_Selectable));
+    }
+    // A formatted caption is one display label. Never strip variables,
+    // assignment codes, dialogue text or codes embedded in the middle.
+    function formattedMenu(name,owner,drawing){
+        if(name.length>128||!/[\\\x1b]/.test(name)||/[\r\n]/.test(name))return;
+        var parts=/^((?:[ \t]*[\\\x1b](?:I|C)\[\d{1,5}\]){1,6}[ \t]*)([^\\\x1b\[\]<>\r\n]+?)((?:[ \t]*[\\\x1b]C\[\d{1,5}\])?[ \t]*)$/i.exec(name);
+        if(!parts||!parts[2].trim())return;
+        if(!drawing||keepOriginal[key(name)]||keepOriginal[key(parts[2])])return name;
+        var stored=exact(name);
+        if(stored===undefined)stored=exact(key(name));
+        if(stored!==undefined)return stored;
+        var local=controlLabel(parts[2],true);
+        var caption=local!==undefined?local:text(parts[2],owner,true);
+        return parts[1]+caption+parts[3];
+    }
+    function controlLabel(name,drawing){
+        if(name.length>128||/[\r\n]/.test(name)||keepOriginal[key(name)])return;
+        var label=name.trim(),value=menuLabels[label.toLowerCase()];
+        if(!value){
+            // Numbered sound variants share the chosen pack's SFX caption.
+            // The number is game state and stays verbatim; complete edits win.
+            var sample=/^(Cursor|Confirm|Cancel|Buzzer)([ \t]+\d{1,3})$/i.exec(label);
+            if(!sample||exact(name)!==undefined||exact(key(name))!==undefined)return;
+            var base=sample[1].toLowerCase()+" sfx";
+            if(!menuLabels[base])return;
+            value=menuLabels[base]+sample[2];
+        }
+        if(!drawing)return name; // commandName can be used as an action key
+        if(!menuSeen[name]&&Object.keys(menuSeen).length<96){menuSeen[name]=true;menuHits.push(name);}
+        return name.replace(label,value);
+    }
+    // Custom options renderers can take a command name straight to a
+    // rich-text sprite. Restrict translation to the item's drawing pass.
+    var renderingItem=null;
+    function withMenuItem(original){return function(){
+        if(!enabled||!menuWindow(this))return original.apply(this,arguments);
+        var previous=renderingItem;renderingItem=this;
+        try{return original.apply(this,arguments);}finally{renderingItem=previous;}
+    };}
     var commandOutputs = new WeakMap();
     function commandLabel(name,owner,priority){
         if(!enabled||typeof name!=="string")return name;
@@ -449,6 +537,7 @@ function createFusionRpgTranslation(g) {
             choiceWindow=owner;
             var options=choiceSet(g.$gameMessage&&g.$gameMessage._choices),caption=choiceLabel(name);
             if(options&&options.indexOf(caption)>=0){
+                drawnChoices={window:owner,message:g.$gameMessage,identity:choiceIdentity(),labels:options};
                 // Resolve the entire group before drawing any translated item.
                 // The missing siblings are observed by the same window, so its
                 // normal refresh replaces the group on the final reply.
@@ -465,6 +554,12 @@ function createFusionRpgTranslation(g) {
         }
         name=tableText(name);
         if(tableToken(name))return name;
+        if(menuWindow(owner)){
+            var formatted=formattedMenu(name,owner,priority);
+            if(formatted!==undefined)return formatted;
+            var local=controlLabel(name,priority);
+            if(local!==undefined)return local;
+        }
         var display=labelValue(name);if(display!==undefined)return display;
         var parts=labelParts(name);if(parts){text(parts[1],owner,priority);return name;}
         var choice=g.Window_ChoiceList && owner instanceof g.Window_ChoiceList;
@@ -482,6 +577,7 @@ function createFusionRpgTranslation(g) {
         if(!enabled||!valid(value)||localizationWrapper(value)||/^(?:Loading\s+)?(?:img|audio|movies|data|js)[\/\\].+\.(?:png|jpg|jpeg|webp|ogg|m4a|wav|webm|mp4|json|js)(?:\?\S*)?$/i.test(value.trim()))return value;
         if(characters&&characters.isOutput(value))return value;
         var found=translated(value);if(found!==undefined)return found;
+        if(currencyGlyph(value))return value;
         if(outputs[value])return value;
         var originalValue=value;value=key(value);
         // A message may contain only a variable marker. Capture its current
@@ -512,22 +608,42 @@ function createFusionRpgTranslation(g) {
     }
     // Only look through straight-line Show Text commands in the active interpreter.
     // Branches, transfers, calls and plugin commands can select different dialogue.
-    var messageAhead=[], openingMessage=null;
+    var messageAhead=[], commandAheadPending=false, openingMessage=null;
     function hasEventMessages(){
         return !!(g.Game_Interpreter&&typeof g.Game_Interpreter.prototype.command101==="function"&&
             g.Game_Message&&typeof g.Game_Message.prototype.allText==="function"&&
             g.Window_Message&&typeof g.Window_Message.prototype.updateLoading==="function");
     }
-    function eventMessages(interpreter){
-        var list=interpreter._list,pos=interpreter._index,first=list&&list[pos],pages=[];
+    function visualStep(code){
+        // Animation, balloon, fades, tint, flash, shake, weather, music
+        // storage / replay and backdrop changes stay on this interpreter.
+        // 205 (move route) can run scripts, and 285 writes a variable.
+        return [212,213,221,222,223,224,225,236,243,244,281,282,283,284].indexOf(code)>=0;
+    }
+    function eventMessages(interpreter,previewAt){
+        var preview=typeof previewAt==="number";
+        var afterVisual=false;
+        var list=interpreter._list,pos=preview?previewAt:interpreter._index,first=list&&list[pos],pages=[];
         if(!first||first.code!==101)return pages;
         var end=Math.min(list.length,pos+64);
         while(pos<end&&pages.length<6){
             var commandIndex=pos,item=list[pos++];
             if(!item||item.indent!==first.indent)break;
             if(item.code!==101){
+                // The options themselves are visible on this route. Stop at the
+                // choice. Neither branch code nor a future variable value is known.
+                if(item.code===102&&item.parameters&&Array.isArray(item.parameters[0])){
+                    var options=item.parameters[0];
+                    if(options.length>=2&&options.length<=12)options.forEach(function(label){
+                        if(pages.length>=12||typeof label!=="string"||label.length>600||
+                            /[\\\x1b<>{}\[\]%$]/.test(label)||tableToken(label)||localizationWrapper(label))return;
+                        if(valid(label)&&pages.indexOf(label)<0)pages.push(label);
+                    });
+                    break;
+                }
                 // Comments, waits, sound and picture changes leave the event on this path.
                 if([108,408,230,231,232,233,234,235,241,242,245,246,249,250,251].indexOf(item.code)>=0)continue;
+                if(visualStep(item.code)){afterVisual=true;continue;}
                 break;
             }
             var lines=[];
@@ -538,11 +654,15 @@ function createFusionRpgTranslation(g) {
             }
             if(pos===end&&list[pos]&&list[pos].code===401)break;
             var source=key(lines.join("\n"));
+            // In a wait or fade we don't know what variable, table, plugin
+            // or actor data will be in effect when a future page is shown.
+            if((preview||afterVisual)&&(/[\\\x1b](?![.!|<>^{}]|[cCiI]\[\d+\])|[<>{}\[\]%$]/.test(source.replace(/\\[cCiI]\[\d+\]/g,""))||
+                tableToken(source)||localizationWrapper(source)))break;
             if(valid(source)&&!localizationWrapper(source)&&pages.indexOf(source)<0){
                 pages.push(source);
                 var tickets=aheadTickets.get(interpreter);
                 if(!tickets||tickets.list!==list){tickets={list:list,byIndex:new Map()};aheadTickets.set(interpreter,tickets);}
-                if(commandIndex===interpreter._index){
+                if(!preview&&commandIndex===interpreter._index){
                     selectedTicket=tickets.byIndex.get(commandIndex)||0;tickets.byIndex.delete(commandIndex);
                 }else if(!tickets.byIndex.has(commandIndex)){
                     var ticket=++pageSerial;tickets.byIndex.set(commandIndex,ticket);
@@ -552,9 +672,37 @@ function createFusionRpgTranslation(g) {
         }
         return pages;
     }
+    // The main map interpreter may spend a second fading in or showing a
+    // picture before command101. Read only the short, deterministic prefix
+    // of that live list. Never execute an event, inspect an unchosen branch,
+    // delay input, or alter the game's index or wait counter.
+    function upcomingWhileIdle(){
+        var scene=g.SceneManager&&g.SceneManager._scene,ip=g.$gameMap&&g.$gameMap._interpreter;
+        // A common event already running is the active path. Only consult
+        // its leaf, never a suspended parent or a potential future call.
+        for(var depth=0;ip&&ip._childInterpreter;depth++){
+            if(depth>=8||!(ip._childInterpreter instanceof g.Game_Interpreter))return [];
+            ip=ip._childInterpreter;
+        }
+        if(!scene||!scene._messageWindow||!ip||!Array.isArray(ip._list)||
+            (typeof g.Scene_Map==="function"&&!(scene instanceof g.Scene_Map))||typeof ip._index!=="number"||ip._index<0)return [];
+        var list=ip._list,pos=ip._index,end=Math.min(list.length,pos+24);
+        var indent=list[pos]&&list[pos].indent;
+        while(pos<end){
+            var item=list[pos];
+            if(!item||item.indent!==indent)return [];
+            if(item.code===101)return eventMessages(ip,pos);
+            // Enter Loop falls through once. Repeat Above, Break Loop and
+            // jumps never do. Do not cross a script or variable assignment.
+            if(item.code===112)indent++;
+            else if(!visualStep(item.code)&&[108,408,121,230,231,232,233,234,235,241,242,245,246,249,250,251].indexOf(item.code)<0)return [];
+            pos++;
+        }
+        return [];
+    }
     function beginEventMessage(original){
         return function(){
-            if(enabled&&g.$gameMessage&&!g.$gameMessage.isBusy()){selectedTicket=0;messageAhead=eventMessages(this);}
+            if(enabled&&g.$gameMessage&&!g.$gameMessage.isBusy()){selectedTicket=0;messageAhead=eventMessages(this);commandAheadPending=true;}
             return original.apply(this,arguments);
         };
     }
@@ -604,12 +752,84 @@ function createFusionRpgTranslation(g) {
         // Never reveal future text at an in-line pause or before the buffer flush.
         return !!state&&!(message.pause&&typeof state.text==="string"&&state.index===state.text.length&&!state.buffer);
     }
+    function matchingMessagePaint(win,page,wanted){
+        var log=messagePage,bitmap=win.contents;
+        if(!log||log.owner!==win||log.presentation!==page||log.bitmap!==bitmap||log.blocked||
+            log.width!==bitmap.width||log.height!==bitmap.height||log.ctx!==bitmap._context||!log.calls.length)return false;
+        var run=messageRuns(wanted);
+        if(!run||!run.runs.length||!matchingIcons(log,run))return false;
+        var shown=log.calls.filter(function(c){
+            return !c.wrapMeasurement&&c.args[2]>=0&&c.args[2]<bitmap.height&&c.args[1]<bitmap.width&&
+                c.style.paintOpacity!==0;
+        }).map(function(c){return c.args[0];}).join("");
+        var expected=run.runs.map(function(part){return part.text;}).join("");
+        var gap=run.wrapped?/\s/g:/[\r\n]/g;
+        return !!shown.trim()&&shown.replace(gap,"")===expected.replace(gap,"");
+    }
+    // During a native \! pause the rest of the page is still secret. Use
+    // only the already-painted prefix, without touching the engine cursor,
+    // advancing the wait, or committing a finish/paint for the whole page.
+    function restorePausePaint(log){
+        var old=log&&log.pausePaint;
+        if(!old)return;
+        log.pausePaint=null;
+        var bitmap=log.bitmap;
+        if(log.blocked||log.owner.contents!==bitmap||log.ctx!==bitmap._context||bitmap.width!==log.width||bitmap.height!==log.height)return;
+        if(!messageCanvas||messageCanvas.ctx!==log.ctx||messageCanvas.hooks.some(function(h){return log.ctx[h.name]!==h.wrapper;})){
+            blockMessagePage(log);return;
+        }
+        var prior=messageReplaying;messageReplaying=true;
+        try{
+            log.ctx.putImageData(old.image,0,0);
+            if(bitmap._setDirty)bitmap._setDirty();else if(bitmap._baseTexture&&bitmap._baseTexture.update)bitmap._baseTexture.update();
+        }catch(_){blockMessagePage(log);}
+        finally{messageReplaying=prior;}
+    }
+    function pausedDialogue(win,raw){
+        var log=messagePage,state=win._textState;
+        if(!log||log.owner!==win||log.presentation!==win._fusionPresentation||log.blocked||log.original||
+            win._fusionLocalizedPage||log.painted!==raw||log.presentation.skip||!win.pause||!state||state.buffer||
+            typeof state.text!=="string"||!(state.index>=2&&state.index<state.text.length)||
+            state.text.slice(state.index-2,state.index)!=="\x1b!")return;
+        var wanted=translated(raw);
+        if(log.pausePaint){
+            if(log.pausePaint.index===state.index&&log.pausePaint.wanted===wanted)return;
+            restorePausePaint(log);
+        }
+        if(!wanted||wanted===raw)return;
+        var source=key(raw),target=key(wanted),native=key(state.text);
+        if(source.length>6000||target.length>12000||/[\\<>\x00-\x09\x0b-\x1f]/.test((source+target).replace(/\\!/g,"")))return;
+        var prefix=key(state.text.slice(0,state.index-2));
+        var segments=source.split("\\!"),translatedSegments=target.split("\\!"),count=prefix.split("\\!").length;
+        if(count>=segments.length||segments.length!==translatedSegments.length||
+           segments.concat(translatedSegments).some(function(t){return !t.trim();}))return;
+        var wrapped=!!(g.Imported&&g.Imported.YEP_MessageCore&&/<wordwrap>/i.test(raw));
+        function compare(t){return wrapped?t.replace(/\s/g,""):t;}
+        var shown=segments.slice(0,count).join("\\!");
+        if(compare(native)!==compare(source)||compare(prefix)!==compare(shown))return;
+        var wrap=wrapped?"<WordWrap>":"",text=wrap+translatedSegments.slice(0,count).join("\\!");
+        if(!matchingMessagePaint(win,log.presentation,wrap+shown))return;
+        // The preview has its own drawing journal. Save the exact native
+        // pixels so the next typewriter stroke can use its original metrics.
+        var trial=Object.assign({},log,{painted:wrap+shown});
+        messagePage=trial;
+        try{
+            if(repaintMessageText(win,text,true)&&trial.original){
+                log.pausePaint={image:trial.original.image,index:state.index,wanted:wanted};
+                if(trial.blocked)restorePausePaint(log);
+            }
+        }finally{messagePage=log;}
+    }
     function finishDialogue(win){
         var page=win._fusionPresentation;
-        if(!enabled||!page||page.swapped||waitingForReveal(win)||!g.$gameMessage||!rawAllText||!g.$gameMessage.isBusy())return;
+        if(!enabled||!page||page.swapped)return;
+        var waiting=waitingForReveal(win);
+        if((waiting&&!win.pause)||!g.$gameMessage||!rawAllText||!g.$gameMessage.isBusy())return;
         if(page.message!==g.$gameMessage||page.lines!==g.$gameMessage._texts||win!==activeMessage())return;
         var raw=rawAllText.call(g.$gameMessage);
         if(raw!==win._fusionOriginal)return;
+        if(waiting){pausedDialogue(win,raw);return;}
+        restorePausePaint(messagePage);
         var now=Date.now(),first=page.finished==null;
         if(first){page.finished=now;}
         var wanted=displayedPageText(win,raw);
@@ -620,7 +840,15 @@ function createFusionRpgTranslation(g) {
             return s===rendered[i]&&valid(s)&&!keepOriginal[key(s)]&&!knownLabel(s)&&translated(s)===undefined;
         });
         finishedPage(page,evidenceSource,!mixed&&(wanted!==evidenceSource||page.cachedSkip));
-        if(wanted===win._fusionShownText||!repaintMessageText(win,wanted))return;
+        if(wanted===win._fusionShownText){
+            // A cached translation follows the native typewriter path. No
+            // redraw is needed. Verify this page's on-screen paint journal
+            // instead of assuming that a cache hit means it was displayed.
+            if(!mixed&&wanted!==evidenceSource&&page.evidencePaint!==evidenceSource&&matchingMessagePaint(win,page,wanted))
+                paintedPage(page,evidenceSource);
+            return;
+        }
+        if(!repaintMessageText(win,wanted))return;
         page.swapped=true;
         if(mixed)evidence("mixed",page,evidenceSource,{painted:originals.filter(function(s,i){return s!==rendered[i];})});
         else paintedPage(page,evidenceSource);
@@ -1656,6 +1884,11 @@ function createFusionRpgTranslation(g) {
         }catch(_){return false;}
     }
     function draw(original){return function(value){
+        if(measuringPicture&&measuringPicture.window===this&&value===measuringPicture.source){
+            var drawArgs=Array.prototype.slice.call(arguments);
+            drawArgs[0]=measuringPicture.display;
+            return passthrough(original).apply(this,drawArgs);
+        }
         if(enabled&&nameAction(this,value)){
             var buttons=Array.prototype.slice.call(arguments);buttons[0]=text(value,this,true,"rpg.nameCommand");
             var bitmap=this.contents,width=Number(buttons[3]),size=bitmap&&bitmap.fontSize;
@@ -1678,7 +1911,10 @@ function createFusionRpgTranslation(g) {
         }
         if(protectedWindow(this)||(g.Window_Message&&this instanceof g.Window_Message)||this._fusionDrawing)return passthrough(original).apply(this,arguments);
         var a=Array.prototype.slice.call(arguments);
-        if(enabled && !localizedPlainOwner && typeof value==="string" && safePlain(value.replace(/[\r\n]/g," ")) && canCollect(this.contents) &&
+        // Keep a speaker name attached to its name box so a late result can
+        // refresh this page, even when the plugin draws individual glyphs.
+        if(enabled && !localizedPlainOwner && !(typeof g.Window_NameBox==="function"&&this instanceof g.Window_NameBox) &&
+            typeof value==="string" && safePlain(value.replace(/[\r\n]/g," ")) && canCollect(this.contents) &&
             !(g.Window_Selectable && this instanceof g.Window_Selectable) && !(g.Window_Command && this instanceof g.Window_Command) && (a[4]==null||a[4]==="left")){
             if(Number(a[2])>=this.contents.height||Number(a[2])<0)return passthrough(original).apply(this,a);
             var prior=windowLine;
@@ -1686,7 +1922,7 @@ function createFusionRpgTranslation(g) {
             this._fusionDrawing=true;displayDepth++;
             try{return original.apply(this,a);}finally{displayDepth--;this._fusionDrawing=false;windowLine=prior;}
         }
-        a[0]=g.Window_Command&&this instanceof g.Window_Command?commandLabel(value,this,true):text(value,this,true);this._fusionDrawing=true;
+        a[0]=(g.Window_Command&&this instanceof g.Window_Command)||menuWindow(this)?commandLabel(value,this,true):text(value,this,true);this._fusionDrawing=true;
         var previous=plainWindowDraw;plainWindowDraw={owner:this,raw:value,shown:a[0]};
         displayDepth++;try{return original.apply(this,a);}finally{displayDepth--;plainWindowDraw=previous;this._fusionDrawing=false;}
     };}
@@ -1743,13 +1979,13 @@ function createFusionRpgTranslation(g) {
         var w=Math.min(bitmap.width,Math.ceil(x+width+pad))-left,h=Math.min(bitmap.height,Math.ceil(y+height+pad+Math.max(0,(Number(bitmap.fontSize)||0)-height)))-top;
         return w>0&&w<=2048&&h>0&&h<=256?{x:left,y:top,w:w,h:h}:null;
     }
-    function captureLine(bitmap,original,args,source){
+    function captureLine(bitmap,original,args,source,menu){
         var area=drawArea(bitmap,args),ctx=bitmap._context;
         if(!area||!ctx||typeof ctx.getImageData!=="function"){forget(bitmap,area);return null;}
         for(var i=drawings.length-1;i>=0;i--){
             var old=drawings[i];
             if(old.bitmap!==bitmap||!intersects(old,area))continue;
-            if(old.source===source&&old.parts===undefined&&old.original===original&&old.x===area.x&&old.y===area.y&&old.w===area.w&&old.h===area.h&&
+            if(old.source===source&&old.menu===!!menu&&old.parts===undefined&&old.original===original&&old.x===area.x&&old.y===area.y&&old.w===area.w&&old.h===area.h&&
                 old.args.length===args.length&&old.args.slice(1).every(function(v,j){return v===args[j+1];})&&styleKeys.every(function(k){return old.styles[k]===bitmap[k];}))return old;
             break;
         }
@@ -1757,7 +1993,7 @@ function createFusionRpgTranslation(g) {
         var bytes=area.w*area.h*4;
         while(drawings.length&&(drawingBytes+bytes>16*1024*1024||drawings.length>=256))drawingBytes-=drawings.shift().bytes;
         try{
-            var d={bitmap:bitmap,surfaceStamp:surfaceStamp(bitmap),original:original,args:args.slice(),source:source,shown:source,frame:g.Graphics&&typeof g.Graphics.frameCount==="number"?g.Graphics.frameCount:paintTick,passive:!enabled,
+            var d={bitmap:bitmap,surfaceStamp:surfaceStamp(bitmap),original:original,args:args.slice(),source:source,menu:!!menu,shown:source,frame:g.Graphics&&typeof g.Graphics.frameCount==="number"?g.Graphics.frameCount:paintTick,passive:!enabled,
                 x:area.x,y:area.y,w:area.w,h:area.h,bytes:bytes,image:ctx.getImageData(area.x,area.y,area.w,area.h),styles:{}};
             styleKeys.forEach(function(k){d.styles[k]=bitmap[k];});
             drawings.push(d);drawingBytes+=bytes;return d;
@@ -1878,6 +2114,60 @@ function createFusionRpgTranslation(g) {
         if(messageCanvas)messageCanvas.hooks.forEach(function(h){if(messageCanvas.ctx[h.name]===h.wrapper)messageCanvas.ctx[h.name]=h.original;});
         messageCanvas=null;
     }
+    function saveMessageBase(page){
+        if(page.image)return;
+        if(!(page.width>0&&page.height>0)||page.width*page.height*4>8*1024*1024)throw Error('Message image limit');
+        page.image=page.ctx.getImageData(0,0,page.width,page.height);
+    }
+    // Record only one ordinary IconSet cell drawn by the engine's own escape
+    // handler. Other pictures, transforms and plugin effects still block replay.
+    function withMessageIcon(original){return function(index,state){
+        var page=messagePage,prior=messageIconScope;
+        if(!page||page.blocked||page.owner!==this||this.contents!==page.bitmap||prior||!state||messageReplaying)
+            return original.apply(this,arguments);
+        var scope=messageIconScope={page:page,index:index,x:state.x,y:state.y,op:null};
+        try{
+            var result=original.apply(this,arguments);
+            if(scope.op){
+                var advance=state.x-scope.x;
+                if(advance!==scope.op.args[7]+4||state.y!==scope.y)blockMessagePage(page);
+                else scope.op.advance=advance;
+            }
+            return result;
+        }finally{messageIconScope=prior;}
+    };}
+    function captureMessageIcon(page,scope,original,args){
+        var ctx=page.ctx,m=messageTransform(ctx),n=scope.index,w=args[3],h=args[4],image=args[0];
+        if(!m||m.a!==1||m.d!==1||m.b||m.c||m.e||m.f||scope.op||args.length!==9||
+            !image||!Number.isInteger(n)||n<0||n>999999||!(w>0&&h>0&&w<=256&&h<=256)||
+            args[1]!==n%16*w||args[2]!==Math.floor(n/16)*h||args[7]!==w||args[8]!==h||
+            !(image.width>=args[1]+w&&image.height>=args[2]+h)||!isFinite(scope.x)||!isFinite(scope.y)||
+            args[5]!==scope.x+2||!(args[6]>=scope.y&&args[6]-scope.y<=32)||
+            ctx.globalCompositeOperation!=='source-over'||ctx.globalAlpha!==1)throw Error('Nonstandard message icon');
+        // YEP may measure a word on an invisible row under the canvas.
+        if(scope.y>=page.height)return null;
+        if(scope.x<0||scope.y<0||args[5]+w>page.width||args[6]+h>page.height)throw Error('Clipped message icon');
+        saveMessageBase(page);
+        return scope.op={icon:n,x:scope.x,y:scope.y,top:args[6]-scope.y,original:original,
+            args:Array.prototype.slice.call(args),matrix:[1,0,0,1,0,0],
+            styles:{globalAlpha:1,globalCompositeOperation:'source-over'}};
+    }
+    function matchingIcons(page,parsed){
+        var expected=parsed.runs.filter(function(part){return part.icon!==undefined;});
+        var icons=page.ops.filter(function(op){return op.icon!==undefined;});
+        if(icons.length!==expected.length||icons.some(function(op,i){
+            return op.icon!==expected[i].icon||!op.advance||op.args[0].width<op.args[1]+op.args[3]||op.args[0].height<op.args[2]+op.args[4];
+        }))return null;
+        return icons;
+    }
+    function replayMessageOp(ctx,op,family){
+        ctx.save();
+        try{
+            Object.keys(op.styles).forEach(function(name){ctx[name]=op.styles[name];});
+            if(op.icon===undefined)ctx.font=family?messageFont(op.styles.font,JSON.stringify(family)):op.nativeFont;
+            ctx.setTransform.apply(ctx,op.matrix);op.original.apply(ctx,op.args);
+        }finally{ctx.restore();}
+    }
     function watchMessageCanvas(page){
         var ctx=page.bitmap&&page.bitmap._context;
         if(messageCanvas&&messageCanvas.ctx===ctx)return;
@@ -1890,6 +2180,7 @@ function createFusionRpgTranslation(g) {
                 if(messageReplaying)return original.apply(this,arguments);
                 var current=messagePage,scope=messageDrawScope,op=null;
                 if(current&&current.ctx===this){
+                    if(current.pausePaint)restorePausePaint(current);
                     if((name==='fillText'||name==='strokeText')&&scope&&scope.page===current&&!current.blocked){
                         try{
                             var transform=messageTransform(this),styles={};
@@ -1900,13 +2191,16 @@ function createFusionRpgTranslation(g) {
                             op={original:original,args:args,styles:styles,nativeFont:nativeFont,matrix:[transform.a,transform.b,transform.c,transform.d,transform.e,transform.f]};
                             if(op.matrix.some(function(n){return !isFinite(n);}))throw Error('Invalid message transform');
                         }catch(_){blockMessagePage(current);}
+                    }else if(name==='drawImage'&&messageIconScope&&messageIconScope.page===current&&!current.blocked){
+                        try{op=captureMessageIcon(current,messageIconScope,original,arguments);}
+                        catch(_){blockMessagePage(current);}
                     }else if(name==='clip'||current.ops.length)blockMessagePage(current);
                     else current.image=null;
                 }
                 var value;
                 try{value=original.apply(this,arguments);}catch(error){blockMessagePage(current);throw error;}
                 if(op&&!current.blocked){
-                    current.characters+=op.args[0].length;
+                    if(op.icon===undefined)current.characters+=op.args[0].length;
                     if(current.ops.length>=2048||current.characters>32768)blockMessagePage(current);else current.ops.push(op);
                 }
                 return value;
@@ -1917,6 +2211,7 @@ function createFusionRpgTranslation(g) {
     }
     function resetMessagePage(message){
         if(!message||message!==activeMessage()||!message.contents)return;
+        restorePausePaint(messagePage);
         var bitmap=message.contents;
         messagePage={owner:message,presentation:message._fusionPresentation,bitmap:bitmap,ctx:bitmap._context,width:bitmap.width,height:bitmap.height,image:null,ops:[],calls:[],characters:0,blocked:false,fontKey:fontKey(),painted:message._fusionShownText};
         watchMessageCanvas(messagePage);
@@ -1927,16 +2222,14 @@ function createFusionRpgTranslation(g) {
         // while the outer call records all native fill and outline operations.
         if(page&&previous&&previous.page===page)return original.apply(bitmap,args);
         if(!page||page.owner!==activeMessage()||page.bitmap!==bitmap||page.owner.contents!==bitmap||page.ctx!==bitmap._context)return original.apply(bitmap,args);
+        if(page.pausePaint)restorePausePaint(page);
         // The current original page also needs a bounded paint journal so a
         // font chosen before translation can redraw without restarting reveal.
         // This records Canvas operations only, never translation input/cache.
         if(page.blocked)return original.apply(bitmap,args);
         if(page.width!==bitmap.width||page.height!==bitmap.height||!messageCanvas||messageCanvas.hooks.some(function(h){return page.ctx[h.name]!==h.wrapper;})){blockMessagePage(page);return original.apply(bitmap,args);}
         try{
-            if(!page.image){
-                if(!(page.width>0&&page.height>0)||page.width*page.height*4>8*1024*1024)throw Error('Message image limit');
-                page.image=page.ctx.getImageData(0,0,page.width,page.height);
-            }
+            saveMessageBase(page);
             messageDrawScope={page:page,nativeFamily:String(bitmap.fontFace||'sans-serif')};
             if(!messageReplaying&&args[0]!==""&&page.calls.length<2048){
                 var style={};['fontFace','fontSize','fontBold','fontItalic','textColor','outlineColor','outlineWidth','paintOpacity'].forEach(function(k){style[k]=bitmap[k];});
@@ -1947,13 +2240,34 @@ function createFusionRpgTranslation(g) {
         }catch(_){blockMessagePage(page);}
         try{return original.apply(bitmap,args);}finally{messageDrawScope=previous;}
     }
-    function repaintMessageText(message,wanted){
+    // Late translations are drawn in one pass. Keep opening brackets with
+    // the following character and closing punctuation with its previous
+    // character, just as on the engine's typewriter path. Preserve all
+    // authored breaks and spaces; a layout helper may not rewrite text.
+    function repaintUnits(text,bitmap,width){
+        var out=[];
+        text.split("\n").forEach(function(row,i){
+            if(i)out.push("\n");
+            var pos=0;
+            paintUnits(row).forEach(function(unit){
+                var before=unit.before,word=unit.text;
+                if(before)out.push(before);
+                pos+=before.length+word.length;
+                if(word.length>1&&bitmap.measureTextWidth(word)>width){
+                    glyphArray(word).forEach(function(ch){out.push(ch);});
+                }else if(word)out.push(word);
+            });
+            if(pos<row.length)out.push(row.slice(pos));
+        });
+        return out.join("")===text?out:glyphArray(text);
+    }
+    function repaintMessageText(message,wanted,preview){
         var page=messagePage;
         // Never call startMessage/updateMessage here: that would replay waits,
-        // name-box effects, choices and plugin callbacks. Only finished plain
-        // pages whose complete paint journal matches the source are eligible.
-        message._fusionTextRedrawPending=true;
-        if(waitingForReveal(message)||!page||page.owner!==message||page.bitmap!==message.contents||page.blocked||!page.image||!page.calls.length)return false;
+        // name-box effects, choices and plugin callbacks. Require a complete
+        // journal for the whole page or the verified paused segment.
+        if(!preview)message._fusionTextRedrawPending=true;
+        if((!preview&&waitingForReveal(message))||!page||page.owner!==message||page.bitmap!==message.contents||page.blocked||!page.image||!page.calls.length)return false;
         if(page.ctx!==page.bitmap._context||page.presentation!==message._fusionPresentation)return false;
         if(page.width!==page.bitmap.width||page.height!==page.bitmap.height||!messageTransform(page.ctx)||!messageCanvas||messageCanvas.hooks.some(function(h){return page.ctx[h.name]!==h.wrapper;}))return false;
         if(page.original&&page.original.text===wanted){
@@ -1963,6 +2277,8 @@ function createFusionRpgTranslation(g) {
         }
         var before=messageRuns(page.painted),after=messageRuns(wanted),calls=page.calls,first=calls[0];
         if(!before||!after||!after.runs.length||before.controls!==after.controls)return false;
+        var icons=matchingIcons(page,before),iconIndex=0;
+        if(!icons||!matchingIcons(page,after))return false;
         if(calls.some(function(c){return c.wrapMeasurement;})){
             // Wrap and alignment plugins measure by painting below the contents.
             // Keep its native paint journal for fonts and restoration. Only the
@@ -1982,6 +2298,7 @@ function createFusionRpgTranslation(g) {
         var anchors=before.wrapped?calls.filter(function(c){return /\S/.test(c.args[0]);}):calls;
         if(!anchors.length)return false;
         var bitmap=page.bitmap,x=Math.min.apply(null,anchors.map(function(c){return c.args[1];})),y=Math.min.apply(null,anchors.map(function(c){return c.args[2];}));
+        icons.forEach(function(icon){x=Math.min(x,icon.x);y=Math.min(y,icon.y);});
         if(before.centered)x=2;
         var height=first.args[4],width=bitmap.width-x-4,maxLines=Math.floor((bitmap.height-y)/height),saved={},image,oldOps=page.ops,oldCalls=page.calls;
         if(!(height>0&&width>0&&maxLines>0)||typeof bitmap.measureTextWidth!=='function')return false;
@@ -1989,9 +2306,19 @@ function createFusionRpgTranslation(g) {
         try{
             var spans=[],row=0,offset=0,span=null;
             for(var i=0;i<after.runs.length;i++){
-                var run=after.runs[i],ink=after.colored?paintColor(message,run.color):first.style.textColor;
+                var run=after.runs[i];
+                if(run.icon!==undefined){
+                    var icon=icons[iconIndex++];
+                    if(icon.advance>width||icon.args[8]>height)return false;
+                    if(offset+icon.advance>width){row++;offset=0;}
+                    if(row>=maxLines)return false;
+                    spans.push({icon:icon,x:offset,row:row});
+                    offset+=icon.advance;span=null;
+                    continue;
+                }
+                var ink=after.colored?paintColor(message,run.color):first.style.textColor;
                 if(!ink)return false;
-                var glyphs=run.text.match(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]/g)||[];
+                var glyphs=repaintUnits(run.text,bitmap,width);
                 for(var k=0;k<glyphs.length;k++){
                     var glyph=glyphs[k];
                     if(glyph==='\n'){row++;offset=0;span=null;continue;}
@@ -2007,7 +2334,7 @@ function createFusionRpgTranslation(g) {
             }
             if(before.centered){
                 var widths=[];
-                spans.forEach(function(part){widths[part.row]=part.x+bitmap.measureTextWidth(part.text);});
+                spans.forEach(function(part){widths[part.row]=part.x+(part.icon?part.icon.advance:bitmap.measureTextWidth(part.text));});
                 spans.forEach(function(part){part.x+=(width-widths[part.row])/2;});
             }
             image=page.ctx.getImageData(0,0,page.width,page.height);
@@ -2015,12 +2342,22 @@ function createFusionRpgTranslation(g) {
             messageReplaying=true;page.ctx.putImageData(page.image,0,0);messageReplaying=false;
             page.calls=[];page.ops=[];page.characters=0;
             spans.forEach(function(part){
+                if(part.icon){
+                    var op=Object.assign({},part.icon,{x:x+part.x,y:y+part.row*height,args:part.icon.args.slice()});
+                    // MV uses a fixed two-pixel inset even for 32-pixel text rows.
+                    // Keep the full cell without clipping it into the next line.
+                    op.args[5]=op.x+2;op.args[6]=op.y+Math.min(op.top,height-op.args[8]);
+                    messageReplaying=true;
+                    try{replayMessageOp(page.ctx,op);page.ops.push(op);}
+                    finally{messageReplaying=false;}
+                    return;
+                }
                 if(!part.text)return;
                 bitmap.textColor=part.color;
                 captureMessageDraw(bitmap,first.original,[part.text,x+part.x,y+part.row*height,width-part.x,height,'left']);
             });
             page.painted=wanted;page.fontKey=fontKey();
-            message._fusionShownText=wanted;message._fusionTextRedrawPending=false;
+            if(!preview){message._fusionShownText=wanted;message._fusionTextRedrawPending=false;}
             if(bitmap._setDirty)bitmap._setDirty();else if(bitmap._baseTexture&&bitmap._baseTexture.update)bitmap._baseTexture.update();
             return true;
         }catch(_){page.calls=oldCalls;page.ops=oldOps;if(image)try{messageReplaying=true;page.ctx.putImageData(image,0,0);}catch(ignore){}return false;}
@@ -2032,19 +2369,14 @@ function createFusionRpgTranslation(g) {
         if(!message||!g.$gameMessage||!g.$gameMessage.isBusy())return;
         if(!page||page.owner!==message||page.bitmap!==message.contents||page.ctx!==message.contents._context||page.width!==page.bitmap.width||page.height!==page.bitmap.height||page.blocked){messageFontResult.messageRedrawPending=true;return;}
         if(page.fontKey===key)return;
+        restorePausePaint(page);
         if(!page.image||!page.ops.length||!messageCanvas||messageCanvas.hooks.some(function(h){return page.ctx[h.name]!==h.wrapper;})){messageFontResult.messageRedrawPending=true;return;}
         var ctx=page.ctx,before;
         try{before=ctx.getImageData(0,0,page.width,page.height);}catch(_){messageFontResult.messageRedrawPending=true;return;}
         messageReplaying=true;
         try{
             ctx.putImageData(page.image,0,0);
-            page.ops.forEach(function(op){
-                ctx.save();try{
-                    Object.keys(op.styles).forEach(function(name){ctx[name]=op.styles[name];});
-                    ctx.font=key?messageFont(op.styles.font,JSON.stringify(key)):op.nativeFont;
-                    ctx.setTransform.apply(ctx,op.matrix);op.original.apply(ctx,op.args);
-                }finally{ctx.restore();}
-            });
+            page.ops.forEach(function(op){replayMessageOp(ctx,op,key);});
             if(page.bitmap._setDirty)page.bitmap._setDirty();else if(page.bitmap._baseTexture&&page.bitmap._baseTexture.update)page.bitmap._baseTexture.update();
             page.fontKey=key;messageFontResult.messageRedrawn=true;
         }catch(error){
@@ -2096,7 +2428,7 @@ function createFusionRpgTranslation(g) {
             }
             if(displayDepth){
                 if(plainWindowDraw&&plainWindowDraw.owner.contents===this&&value===plainWindowDraw.shown&&valid(plainWindowDraw.raw)){
-                    var line=captureLine(this,original,args,plainWindowDraw.raw);
+                    var line=captureLine(this,original,args,plainWindowDraw.raw,menuWindow(plainWindowDraw.owner));
                     if(line)line.shown=value;
                 }
                 return captureMessageDraw(this,original,args);
@@ -2123,8 +2455,10 @@ function createFusionRpgTranslation(g) {
             if(wrapSegmenter&&typeof Array.from==="function"){
                 Array.from(wrapSegmenter.segment(value)).forEach(function(p){pieces.push({at:p.index,text:p.segment});});
             }else{
-                // Old NW.js has no dictionary break iterator. Use unambiguous boundaries only.
-                var tokens=/[A-Za-z0-9]+(?:[.'’,-][A-Za-z0-9]+)*|[^\x00-\x7f，。！？、；：（）「」『』【】《》“”‘’…]+|[\s\S]/g,m;
+                // Older NW.js has no word segmenter. An unbroken Chinese
+                // paragraph still has legal CJK break points. Keep marks
+                // and surrogate pairs on their base characters.
+                var tokens=/[A-Za-z0-9]+(?:[.'’,-][A-Za-z0-9]+)*|(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[々\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff])[\u3099\u309a\ufe00-\ufe0f]*|[^\x00-\x7f々\u3040-\u30ff\u3400-\u9fff\ud800-\udfff\uf900-\ufaff，。！？、；：（）「」『』【】《》“”‘’…]+|[\s\S]/g,m;
                 while((m=tokens.exec(value)))pieces.push({at:m.index,text:m[0]});
             }
             var closing=/^[，。！？、；：）」』】》〉”’…,.!?;:)\]}]+$/, opening=/[（「『【《〈“‘(\[{]$/;
@@ -2175,13 +2509,17 @@ function createFusionRpgTranslation(g) {
         replaying=true;
         try{var visible=null;drawings.forEach(function(d){
             if(d.pendingGlyph||d.parts!==undefined&&d.parts!==d.source||guard&&!sameSurface(d.bitmap,d.surfaceStamp))return;
+            // A second redraw (including a font update) must use the same
+            // display context as the original paint, never a dialogue cache.
+            var local=enabled&&d.menu?controlLabel(d.source,true):undefined;
             if(d.passive){
                 if(!enabled)return;
                 if(!visible)visible=visibleBitmaps();
                 if(!visible.has(d.bitmap))return;
-                text(d.source,null,true);d.passive=false;
+                if(local===undefined)text(d.source,null,true);
+                d.passive=false;
             }
-            var replacement=enabled?translated(d.source):undefined;
+            var replacement=local!==undefined?local:enabled?translated(d.source):undefined;
             var wanted=replacement===undefined?d.source:replacement;
             var desiredFont=fontKey();
             if(d.shown===wanted&&(d.fontKey||'')===desiredFont||!d.bitmap._context)return;
@@ -2198,7 +2536,7 @@ function createFusionRpgTranslation(g) {
     // Some title menus hide Window_TitleCommand and show its commands as
     // paired sprite frames. Only use an exact, ordered command-to-sheet mapping.
     // Neither the shared images nor the command list may be mutated.
-    var titleSheets=[],titleOwner=null,titleDelay=0;
+    var titleSheets=[],titleOwner=null,titleDelay=0,titleSources=new WeakMap();
     function titleBitmap(sprite,bitmap){
         var f=sprite._frame,x=f.x,y=f.y,w=f.width,h=f.height;
         sprite.bitmap=bitmap;
@@ -2226,13 +2564,14 @@ function createFusionRpgTranslation(g) {
                 bitmap.fontSize=Math.floor(bitmap.fontSize*space/measure);
                 if(bitmap.fontSize<12||bitmap.measureTextWidth(value)>space)return null;
             }
-            bitmap.textColor="#d8f7ff";
+            bitmap.textColor="#ff7664";
             bitmap.outlineColor="#f5fdff";
             bitmap.outlineWidth=Math.ceil(row*0.16);
             bitmap.drawText(value,margin,0,space,row,"center");
             bitmap.outlineColor="#10152c";
             bitmap.outlineWidth=Math.max(2,Math.round(row*0.1));
             bitmap.drawText(value,margin,0,space,row,"center");
+            bitmap.textColor="#f4f7ff";
             bitmap.drawText(value,margin,row,space,row,"center");
         }finally{displayDepth--;}
         return bitmap;
@@ -2240,18 +2579,40 @@ function createFusionRpgTranslation(g) {
     function syncTitleCommands(scene){
         if(scene!==titleOwner&&titleOwner)restoreTitles();
         if(!enabled||!scene||typeof g.Scene_Title!=="function"||!(scene instanceof g.Scene_Title)||
-            typeof scene.updatePictureCommands!=="function"||typeof scene.comSprite!=="function"||
+            typeof scene.comSprite!=="function"||
             typeof g.Bitmap!=="function"){
             if(titleOwner)restoreTitles();
             return;
         }
         var win=scene._commandWindow,items=win&&win._list,buttons=scene._com_sprites,pictures=scene._com_pictures;
-        if(!win||win.visible!==false||!Array.isArray(items)||!Array.isArray(buttons)||!Array.isArray(pictures)||
-            !items.length||items.length>24||buttons.length!==items.length||pictures.length!==items.length){
+        // The newer paired-button layout stores each image on its sprite and
+        // moves the command window off screen instead of hiding it. Only a
+        // sprite bound to this exact window AND list index owns that command.
+        var direct=typeof scene.updatePicCommands==="function"&&Array.isArray(scene._TpictureCom)&&
+            !buttons&&!pictures;
+        if(direct)buttons=scene._TpictureCom;
+        var hidden=win&&(win.visible===false||direct&&Number.isFinite(win.x)&&Number.isFinite(win.width)&&
+            win.width>0&&win.x+win.width<=0);
+        if(!hidden||!Array.isArray(items)||!Array.isArray(buttons)||!items.length||items.length>24||
+            buttons.length!==items.length||(!direct&&(typeof scene.updatePictureCommands!=="function"||
+            !Array.isArray(pictures)||pictures.length!==items.length))){
             if(titleOwner)restoreTitles();
             return;
         }
         if(titleOwner&&titleDelay>0){titleDelay--;return;}
+        if(direct){
+            pictures=[];
+            for(var pos=0;pos<buttons.length;pos++){
+                var b=buttons[pos],previous=titleSheets[pos],bound=b&&titleSources.get(b);
+                if(!b||b._data!==win||b._index!==pos||typeof b.setFrameIndex!=="function"||
+                    !b._frame||b._cw!==b._frame.width||b._ch!==b._frame.height||
+                    bound&&b.bitmap!==bound&&!(previous&&previous.sprite===b&&b.bitmap===previous.local)){
+                    if(titleOwner)restoreTitles();
+                    return;
+                }
+                pictures.push(bound||b.bitmap);
+            }
+        }
         var i,sprite,source,old,name,frame,total=0;
         for(i=0;i<titleSheets.length;i++){
             old=titleSheets[i];
@@ -2276,7 +2637,12 @@ function createFusionRpgTranslation(g) {
         titleOwner=scene;titleDelay=10;
         for(i=0;i<items.length;i++){
             sprite=buttons[i];source=pictures[i];name=items[i].name;old=titleSheets[i];
-            var label=valid(name)&&name.length<128&&!/[\\\x1b<>\r\n]/.test(name)?commandLabel(name,null):name;
+            if(direct)titleSources.set(sprite,source);
+            var label=name;
+            if(valid(name)&&name.length<128&&!/[\\\x1b<>\r\n]/.test(name)){
+                var menu=controlLabel(name,true);
+                label=menu!==undefined?menu:commandLabel(name,null);
+            }
             if(!valid(label)||label.length>160||/[\\\x1b<>\r\n]/.test(label)||label===name){
                 if(old&&old.sprite===sprite&&sprite.bitmap===old.local)titleBitmap(sprite,source);
                 titleSheets[i]=null;continue;
@@ -2296,23 +2662,133 @@ function createFusionRpgTranslation(g) {
     function paintTitleCommands(){
         try{syncTitleCommands(g.SceneManager&&g.SceneManager._scene);}catch(_){restoreTitles();}
     }
+    // DTextPicture draws to a temporary bitmap, often one glyph at a time.
+    // Work on the render descriptor only. Game_Picture and save data stay original.
+    var dynamicPictures=new WeakMap();
+    function pictureText(value){
+        if(!enabled||typeof value!=="string"||value.length>12000)return value;
+        var parts=value.split(/((?:\\|\x1b)(?:[A-Za-z]+(?:\[[^\]\r\n]{0,120}\])?|[{}.!|><^$\\])|[\r\n]+)/g);
+        if(parts.length>257)return value;
+        for(var i=0;i<parts.length;i+=2){
+            var original=parts[i],label=original.trim();
+            if(!valid(label)||/[\\\x1b\/]/.test(label)||label.length>6000)continue;
+            var result=text(label,null,false,"rpg.pictureText");
+            if(result!==label&&compatible(label,result)&&!/[\\\x1b\r\n]/.test(result)){
+                var at=original.indexOf(label);
+                parts[i]=original.slice(0,at)+result+original.slice(at+label.length);
+            }
+        }
+        return parts.join("");
+    }
+    function drawPicture(original){return function(){
+        var info=this.dTextInfo;
+        if(!info||typeof info.value!=="string")return original.apply(this,arguments);
+        var shown=pictureText(info.value),copy=null;
+        if(shown!==info.value){
+            copy=Object.create(info);Object.defineProperty(copy,"value",{value:shown,writable:true,enumerable:true,configurable:true});
+            this.dTextInfo=copy;
+        }
+        try{
+            var answer=original.apply(this,arguments);
+            dynamicPictures.set(this,{info:info,source:info.value,shown:shown,bitmap:this.bitmap});
+            return answer;
+        }finally{if(copy&&this.dTextInfo===copy)this.dTextInfo=info;}
+    };}
+    // The standard MZ TextPicture plugin sizes its bitmap in a temporary
+    // Window_Base before drawTextEx. A late edit must remeasure, otherwise a
+    // longer translation is clipped to the original glyph width. Keep the
+    // source on Game_Picture and let the plugin own the bitmap lifecycle.
+    var measuringPicture=null,mzPictureFrames=new WeakMap();
+    function mzPictureText(value){
+        if(!enabled||!valid(value))return value;
+        var out=text(value,null,false,"rpg.mzTextPicture");
+        return out!==value&&compatible(value,out)?out:value;
+    }
+    function measurePictureText(original){return function(value){
+        if(!measuringPicture||measuringPicture.source!==value)return original.apply(this,arguments);
+        var state=measuringPicture,args=Array.prototype.slice.call(arguments);
+        if(!state.window){state.window=this;state.display=mzPictureText(value);}
+        if(state.window===this)args[0]=state.display;
+        return original.apply(this,args);
+    };}
+    function updatePictureText(original){return function(){
+        var picture=typeof this.picture==="function"&&this.picture(),source=picture&&picture.mzkp_text;
+        if(typeof source!=="string"||!source||source.length>6000||
+            (this.mzkp_text===source&&!picture.mzkp_textChanged))return original.apply(this,arguments);
+        var previous=measuringPicture,state={source:source,display:source},answer;
+        measuringPicture=state;
+        try{answer=original.apply(this,arguments);}finally{measuringPicture=previous;}
+        if(state.window&&this.bitmap&&this.bitmap.mzkp_isTextPicture===true&&this.mzkp_text===source)
+            mzPictureFrames.set(this,{picture:picture,source:source,display:state.display,bitmap:this.bitmap});
+        return answer;
+    };}
+    function refreshMzPicture(sprite){
+        if(!sprite||!sprite.bitmap||sprite.bitmap.mzkp_isTextPicture!==true||typeof sprite.picture!=="function"||
+            typeof sprite.updateBitmap!=="function"||sprite.updateBitmap._fusionHookOwner!==hookOwner)return;
+        var model=sprite.picture(),source=model&&model.mzkp_text;
+        if(!source||model.mzkp_textChanged||sprite.mzkp_text!==source)return;
+        var frame=mzPictureFrames.get(sprite);
+        if(frame&&(frame.picture!==model||frame.bitmap!==sprite.bitmap||frame.source!==source))return;
+        if(mzPictureText(source)!==(frame?frame.display:source)){
+            // Invalidate only the sprite's render cache. No model flag, save
+            // state or on-screen object is overwritten by the late reply.
+            sprite.mzkp_text=null;
+        }
+    }
+    function refreshPictures(){
+        var scene=g.SceneManager&&g.SceneManager._scene;
+        var container=scene&&scene._spriteset&&scene._spriteset._pictureContainer;
+        if(!container||!Array.isArray(container.children))return;
+        container.children.slice(0,256).forEach(function(sprite){
+            try{
+                refreshMzPicture(sprite);
+                var info=sprite.dTextInfo;
+                if(!info||typeof info.value!=="string"||typeof sprite.makeDynamicBitmap!=="function"||
+                    typeof sprite.picture!=="function"||!sprite.picture()||sprite.picture().dTextInfo!==info)return;
+                var last=dynamicPictures.get(sprite);
+                if(last&&(last.info!==info||last.source!==info.value||last.bitmap!==sprite.bitmap))return;
+                var previous=last?last.shown:info.value;
+                if(pictureText(info.value)!==previous)sprite.makeDynamicBitmap();
+            }catch(_){/* A disposed or custom picture must not abort other redraws. */}
+        });
+    }
     function install() {
+        if(g.Sprite_Picture){
+            wrap(g.Sprite_Picture.prototype,"makeDynamicBitmap",drawPicture);
+            if(g.Window_Base&&typeof g.Window_Base.prototype.textSizeEx==="function"){
+                wrap(g.Sprite_Picture.prototype,"updateBitmap",updatePictureText);
+                wrap(g.Window_Base.prototype,"textSizeEx",measurePictureText);
+            }
+        }
         if(g.SceneManager)wrap(g.SceneManager,"renderScene",function(original){return function(){flushPaints();paintTitleCommands();return original.apply(this,arguments);};});
+        // MZ renders via Graphics._onTick and has no SceneManager.renderScene.
+        if(g.SceneManager&&typeof g.SceneManager.renderScene!=="function")
+            wrap(g.SceneManager,"updateScene",function(original){return function(){
+                var result=original.apply(this,arguments);
+                paintTitleCommands();
+                return result;
+            };});
         // Constructors exist after plugin loading; boot-scene messages also need hooks.
         bitmapHooks();
         if(!g.Window_Base||!g.Window_Message)return false;
+        wrap(g.Window_Message.prototype,"processDrawIcon",withMessageIcon);
         wrap(g.Window_Message.prototype,"createContents",function(original){return function(){
             creatingMessageContents++;try{return original.apply(this,arguments);}finally{creatingMessageContents--;}
         };});
         // Resolve the final name-window argument. Keep the original message and
         // the game's escape parser intact, including the optional outline color.
-        function nameDisplay(original){return function(name){
-            if(enabled&&typeof name==="string"){
-                var localized=translated(name);
-                if(localized!==undefined&&localized!==name){var args=Array.prototype.slice.call(arguments);args[0]=localized;return original.apply(this,args);}
+        function nameDisplay(original){
+            function show(name){
+                if(enabled&&typeof name==="string"){
+                    var localized=translated(name);
+                    if(localized!==undefined&&localized!==name){var args=Array.prototype.slice.call(arguments);args[0]=localized;return original.apply(this,args);}
+                }
+                return original.apply(this,arguments);
             }
-            return original.apply(this,arguments);
-        };}
+            // The refresh queue only calls parameterless entry points. Keep
+            // that contract for MZ without calling name-taking MV methods.
+            return original.length===0?function(){return show.apply(this,arguments);}:show;
+        }
         if(g.Window_NameBox){
             ["refresh","refreshDimmed","refreshTransparent"].forEach(function(method){
                 if(typeof g.Window_NameBox.prototype[method]==="function")wrap(g.Window_NameBox.prototype,method,nameDisplay);
@@ -2332,9 +2808,18 @@ function createFusionRpgTranslation(g) {
             };
         });
         wrap(g.Window_Base.prototype,"drawTextEx",draw);
+        [g.Window_Selectable,g.Window_Command,g.Window_Options].forEach(function(type){
+            if(!type)return;
+            ["drawAllItems","drawItem","redrawItem"].forEach(function(method){
+                if(Object.prototype.hasOwnProperty.call(type.prototype,method))wrap(type.prototype,method,withMenuItem);
+            });
+        });
         if(g.Window_Command)wrap(g.Window_Command.prototype,"commandName",function(original){return function(){
             var name=original.apply(this,arguments);
-            return commandLabel(name,this);
+            var drawing=renderingItem===this;
+            var caption=commandLabel(name,this,drawing);
+            if(drawing&&caption!==name)commandOutputs.set(this,caption);
+            return caption;
         };});
         // File ids are data, even when an MV/MZ plugin paints the entire
         // slot as a single string. Only queue the authored system term.
@@ -2365,6 +2850,8 @@ function createFusionRpgTranslation(g) {
         if(hasEventMessages()){
             wrap(g.Game_Interpreter.prototype,"command101",beginEventMessage);
             wrap(g.Game_Message.prototype,"clear",function(original){return function(){
+                if(this===g.$gameMessage)restorePausePaint(messagePage);
+                if(this===g.$gameMessage){messageAhead=[];commandAheadPending=false;}
                 if(openingMessage&&openingMessage.owner===this)openingMessage=null;
                 var message=activeMessage();
                 if(this===g.$gameMessage&&message)message._fusionLocalizedPage=null;
@@ -2375,6 +2862,7 @@ function createFusionRpgTranslation(g) {
             var call=passthrough(original);
             return function(){
                 var page=this._fusionPresentation;
+                if(messagePage&&messagePage.owner===this&&messagePage.pausePaint&&!this.pause)restorePausePaint(messagePage);
                 if(page&&this._textState&&page.skip&&page.cachedSkip)this._showFast=true;
                 var value=call.apply(this,arguments);
                 finishDialogue(this);
@@ -2431,6 +2919,7 @@ function createFusionRpgTranslation(g) {
             } finally {startingMessage=previous;}
         };});
         wrap(g.Window_Message.prototype,"terminateMessage",function(original){return function(){
+            if(messagePage&&messagePage.owner===this)restorePausePaint(messagePage);
             if(lastStandard)evidence("end",lastStandard,tableText(this._fusionOriginal));
             lastStandard=null;this._fusionPresentation=null;return original.apply(this,arguments);
         };});
@@ -2440,13 +2929,20 @@ function createFusionRpgTranslation(g) {
     function refresh(all,changed,fontOnly,guard){
         if(titleOwner){titleDelay=0;if(!enabled)restoreTitles();}
         refreshBlocks(guard);
-        var list=windows;windows=[];
+        var list=windows,choice=changedChoices(changed);windows=[];
+        if(choice)list.push(choice);
         if(g.SceneManager&&g.SceneManager._scene&&g.SceneManager._scene._windowLayer)list=list.concat(g.SceneManager._scene._windowLayer.children||[]);
-        list.filter(function(w,i){return list.indexOf(w)===i;}).forEach(function(w){try{if(w.visible&&typeof w.refresh==="function"&&w.refresh.length===0&&!(w instanceof g.Window_Message)&&(all||Object.keys(w._fusionTexts||{}).some(function(key){return changed&&changed[key];}))){w._fusionTexts=Object.create(null);w.refresh();}}catch(_){}});
-        if(!fontOnly)refreshMessageText();
+        list.filter(function(w,i){return list.indexOf(w)===i;}).forEach(function(w){try{
+            if(!w.visible||w._destroyed||typeof w.refresh!=="function"||w.refresh.length!==0||w instanceof g.Window_Message)return;
+            if(all||w===choice||Object.keys(w._fusionTexts||{}).some(function(key){return changed&&changed[key];})){
+                w._fusionTexts=Object.create(null);w.refresh();
+            }
+        }catch(_){}});
+        if(!fontOnly){refreshPictures();refreshMessageText();}
         redraw(guard);repaintMessageFont();
     }
     function refreshMessageText(){
+        if(!enabled)restorePausePaint(messagePage);
         var message=activeMessage();
         if(message&&g.$gameMessage&&rawAllText&&g.$gameMessage.isBusy()){
             if(enabled&&message._fusionPresentation){finishDialogue(message);return;}
@@ -2458,7 +2954,7 @@ function createFusionRpgTranslation(g) {
             }
         }
     }
-    function disable(){choiceDisplay=null;choiceWindow=null;paintPages.forEach(closeRowPage);paintPages.clear();paintCurrent="";paintQueries=[];flushPaints();enabled=false;refreshBlocks();activeBlocks=[];blockBytes=0;glyphRuns=new WeakMap();rowHistory=new WeakMap();singleLabels.clear();messageAhead=[];openingMessage=null;if(characters)characters.reset(false);characterFacts=Object.create(null);epoch++;queue=[];pending=Object.create(null);refresh(true);drawings.forEach(function(d){d.passive=true;});return {enabled:false,epoch:epoch};}
+    function disable(){choiceDisplay=null;choiceWindow=null;drawnChoices=null;paintPages.forEach(closeRowPage);paintPages.clear();paintCurrent="";paintQueries=[];flushPaints();enabled=false;refreshBlocks();activeBlocks=[];blockBytes=0;glyphRuns=new WeakMap();rowHistory=new WeakMap();singleLabels.clear();messageAhead=[];commandAheadPending=false;openingMessage=null;if(characters)characters.reset(false);characterFacts=Object.create(null);epoch++;queue=[];pending=Object.create(null);refresh(true);drawings.forEach(function(d){d.passive=true;});return {enabled:false,epoch:epoch};}
     var indexedLanguageOptions=null,localeForced=-1,localeVariable=0;
     function scriptLocale(value){
         if(typeof value!=="string")return "";
@@ -2534,7 +3030,12 @@ function createFusionRpgTranslation(g) {
             removed.forEach(forgetExact);
             lookupIndex=null;return {epoch:epoch,accepted:removed.length};
         }
-        if(q.op==="translationPrepare"){choiceDisplay=null;choiceWindow=null;pageEvents=[];aheadTickets=new WeakMap();selectedTicket=0;lastStandard=null;rowTerminal=Object.create(null);watchedRows.clear();resetPaintCatalog();paintPages.clear();paintOwners=new WeakMap();paintTotals=newPaintTotals();growthEvidence=[];pendingSlots=Object.create(null);}
+        if(q.op==="translationPrepare"||q.op==="translationDisable")replaceMenuLabels({});
+        if((q.op==="translationEnable"||q.op==="translationPoll")&&q.menuLabels&&(q.epoch==null||q.epoch===epoch)){
+            replaceMenuLabels(q);
+            if(q.op==="translationPoll"&&enabled)refresh(true);
+        }
+        if(q.op==="translationPrepare"){choiceDisplay=null;choiceWindow=null;drawnChoices=null;pageEvents=[];aheadTickets=new WeakMap();selectedTicket=0;lastStandard=null;rowTerminal=Object.create(null);watchedRows.clear();resetPaintCatalog();paintPages.clear();paintOwners=new WeakMap();paintTotals=newPaintTotals();growthEvidence=[];pendingSlots=Object.create(null);}
         if(q.op==="translationPrepare"&&q.preserveStartup&&typeof q.snapshotId==="string"&&q.snapshotId){
             var retained=startupId===q.snapshotId;
             if(!retained){exactStartup=Object.create(null);rawExact=Object.create(null);exactVariants=Object.create(null);}
@@ -2546,7 +3047,7 @@ function createFusionRpgTranslation(g) {
             return {epoch:epoch,fieldFormats:!!fields,exactStartupPrime:true,retained:retained,deltaPrime:true,localizedShells:true,lineExclusions:true,
                 liveScriptLookahead:hasEventMessages(),characterRuntimeContract:characters?characters.prepare(q):null};
         }
-        if(q.op==="translationPrepare") {openingHealthy=false;healthUntil=0;seenSamples=Object.create(null);sourcePaths=Object.create(null);if(enabled)disable();startupId="";reconciling=false;allowLive=true;exactStartup=Object.create(null);lookupIndex=null;splitMessages=Object.create(null);keepOriginal=Object.create(null);enabled=false;singleLabels.clear();messageAhead=[];openingMessage=null;characterFacts=Object.create(null);epoch++;cache=Object.create(null);templates=Object.create(null);templateBuckets=Object.create(null);localizedIds=Object.create(null);localizedShells=Object.create(null);localizedManual=Object.create(null);outputs=Object.create(null);pending=Object.create(null);retry=Object.create(null);queue=[];return {enabled:false,epoch:epoch,fieldFormats:!!fields,exactStartupPrime:true,localizedShells:true,lineExclusions:true,liveScriptLookahead:hasEventMessages(),characterRuntimeContract:characters?characters.prepare(q):null};}
+        if(q.op==="translationPrepare") {openingHealthy=false;healthUntil=0;seenSamples=Object.create(null);sourcePaths=Object.create(null);if(enabled)disable();startupId="";reconciling=false;allowLive=true;exactStartup=Object.create(null);lookupIndex=null;splitMessages=Object.create(null);keepOriginal=Object.create(null);enabled=false;singleLabels.clear();messageAhead=[];commandAheadPending=false;openingMessage=null;characterFacts=Object.create(null);epoch++;cache=Object.create(null);templates=Object.create(null);templateBuckets=Object.create(null);localizedIds=Object.create(null);localizedShells=Object.create(null);localizedManual=Object.create(null);outputs=Object.create(null);pending=Object.create(null);retry=Object.create(null);queue=[];return {enabled:false,epoch:epoch,fieldFormats:!!fields,exactStartupPrime:true,localizedShells:true,lineExclusions:true,liveScriptLookahead:hasEventMessages(),characterRuntimeContract:characters?characters.prepare(q):null};}
         if(q.op==="translationLocalizedShells"){
             if(q.epoch!==epoch||enabled&&!reconciling&&!startupId)return {accepted:0,epoch:epoch};
             var accepted=0;
@@ -2568,6 +3069,12 @@ function createFusionRpgTranslation(g) {
             (Array.isArray(q.terminalRows)?q.terminalRows:[]).forEach(function(e){if(e&&typeof e.source==="string")rowTerminal[e.source]=e.reason;});
             watchedRows.clear();openingPolicy(q);if(enabled){flushPaints();observePaintPages(Array.isArray(q.paintMatches)?q.paintMatches:[]);observeStableBlocks(q.liveFill!==false);submitSingleLabels();if(checkDrawings||Date.now()>=nextPassiveScan&&drawings.some(function(d){return d.passive;})){checkDrawings=false;nextPassiveScan=Date.now()+300;redraw(!!startupId);}var revision=hookRevision;if(install()&&hookRevision!==revision)refresh(true);if(g.$gameMessage&&rawAllText&&g.$gameMessage.isBusy())messageText(rawAllText.call(g.$gameMessage));else if(characters)characters.release('message');}var role=characters?characters.poll(q,compatible):{};var msg=g.$gameMessage,options=msg&&msg._choices,group=null;
             var current="";
+            // A plugin can return from command101 before the message window
+            // reports busy. Deliver that prediction once before scanning idle waits.
+            if(!enabled||!allowLive||q.liveFill===false)messageAhead=[];
+            else if(!commandAheadPending&&msg&&rawAllText&&!msg.isBusy()&&hasEventMessages())
+                messageAhead=upcomingWhileIdle();
+            commandAheadPending=false;
             if(enabled&&msg&&rawAllText&&msg.isBusy()){
                 var raw=rawAllText.call(msg),message=activeMessage(),localized=message&&message._fusionLocalizedPage;
                 // The localization plugin chooses the displayed language during conversion.
@@ -2592,7 +3099,7 @@ function createFusionRpgTranslation(g) {
             }
             updateChoiceDisplay(group,q.choiceDisplay);
             var outgoing=enabled?queue.splice(0,8):[],origins=Object.create(null),slots=Object.create(null);outgoing.forEach(function(s){if(pendingSlots[s])slots[s]=pendingSlots[s];delete pendingSlots[s];origins[s]=sourcePaths[s]||"rpg.text";delete sourcePaths[s];});
-            return Object.assign({watchedRows:collectionKeys(watchedRows),paintCatalogVersion:1,paintResync:paintResync,paintConfirmed:paintConfirmed,paintFallback:paintFallbackRequests,currentPaintSlot:currentSlot,sourceSlots:slots,paintPrefixes:paintQueries,growthEvidence:growthEvidence.splice(0),revealReport:takeRevealReport(),sourcePaths:origins,enabled:enabled,epoch:epoch,currentMessage:current,choiceGroup:group,observedDisplay:enabled?takeDisplayObservations():[],activeTextLanguage:activeTextLanguage(),texts:outgoing,displayCandidates:enabled?catalogCandidates():[],ahead:enabled?messageAhead:[]},role);}
+            return Object.assign({menuHits:menuHits.splice(0),watchedRows:collectionKeys(watchedRows),paintCatalogVersion:1,paintResync:paintResync,paintConfirmed:paintConfirmed,paintFallback:paintFallbackRequests,currentPaintSlot:currentSlot,sourceSlots:slots,paintPrefixes:paintQueries,growthEvidence:growthEvidence.splice(0),revealReport:takeRevealReport(),sourcePaths:origins,enabled:enabled,epoch:epoch,currentMessage:current,choiceGroup:group,observedDisplay:enabled?takeDisplayObservations():[],activeTextLanguage:activeTextLanguage(),texts:outgoing,displayCandidates:enabled?catalogCandidates():[],ahead:enabled?messageAhead:[]},role);}
         if(q.op==="translationRetry") {if(enabled&&q.epoch===epoch&&typeof q.source==="string"){delete pending[q.source];retry[q.source]=Date.now()+30000;}return {accepted:0};}
         if(q.op==="translationApply") {
             if((!enabled&&!q.prime)||q.epoch!==epoch)return {accepted:0,epoch:epoch,stale:true};var count=0,changed=Object.create(null),acceptedPairs=[];
@@ -2636,6 +3143,9 @@ function createFusionRpgTranslation(g) {
         lookupIndex=null;enabled=true;allowLive=false;install();return true;
     }
     install();
-    return {acceptFields:function(q){if(fields)fields.configure(q,epoch);},command:command,startup:startup,disable:disable,ensureInstalled:install,lookup:function(value){return translated(value)||"";},capture:text};
+    return {acceptFields:function(q){
+        if(fields)fields.configure(q,epoch);
+        if(q.menuLabels&&(q.epoch==null||q.epoch===epoch)){replaceMenuLabels(q);if(enabled)refresh(true);}
+    },command:command,startup:startup,disable:disable,ensureInstalled:install,lookup:function(value){return translated(value)||"";},capture:text};
 }
 if(typeof window==="undefined"&&typeof module!=="undefined")module.exports=createFusionRpgTranslation;

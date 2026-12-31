@@ -19,6 +19,8 @@ internal sealed record OfflineLibraryItem(RecentGame Record, GameInfo? Game, Off
 
     internal string Label => Route switch
     {
+        OfflineRoute.InGame when GalRuntime.Handles(Game?.AdapterId) => "按扫描结果预译",
+        OfflineRoute.Export when Game?.NeedsGalComponent==true => "按扫描结果预译",
         OfflineRoute.InGame => "可预译并翻译启动",
         OfflineRoute.Export => "可预译与导出",
         OfflineRoute.Live => "仅游戏内翻译",

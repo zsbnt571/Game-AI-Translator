@@ -8,19 +8,26 @@ internal sealed partial class RpgTranslationSession
     {
         private bool bulkCatalogPages;
         private bool catalogScanning;
+        private long remoteCatalogScanWork;
         private long nextCatalogProgressLog;
         private long lastCatalogRequest;
-        private bool CatalogTurnDue => bulkCatalogPages && hasPoll && !bridgePaused && !catalogDone &&
-            DateTime.UtcNow >= nextCatalogPoll && Environment.TickCount64-lastCatalogRequest >= 200;
+        private bool catalogNeedsPoll;
+        // Old bridges can keep the foreground poll continuously ready. Give
+        // them a bounded turn too, without starving the next epoch poll.
+        private bool CatalogTurnDue => session.UsesRenpy && hasPoll && !catalogNeedsPoll && !bridgePaused && !catalogDone &&
+            DateTime.UtcNow >= nextCatalogPoll && Environment.TickCount64-lastCatalogRequest >= (bulkCatalogPages?200:800);
+
+        private int CatalogPageLimit => !session.UsesRenpy?0:catalogFailures switch{0=>0,1=>64,2=>8,_=>1};
 
         private async Task<bool> PollCatalogAsync()
         {
-            if(remote&&hasPoll&&!bridgePaused&&(!catalogDone||!session.UsesRenpy)&&DateTime.UtcNow>=nextCatalogPoll&&pollWork is null&&applyWork is null&&catalogWork is null)
+            if(remote&&hasPoll&&!catalogNeedsPoll&&!bridgePaused&&(!catalogDone||!session.UsesRenpy)&&DateTime.UtcNow>=nextCatalogPoll&&pollWork is null&&applyWork is null&&catalogWork is null)
             {
                 writebackPagesSinceCatalog=0;
                 catalogRequestCursor=catalogCursor;
                 var request = new System.Text.Json.Nodes.JsonObject { ["op"]="translationCatalog", ["cursor"]=catalogCursor };
                 if(bulkCatalogPages)request["bulkContexts"]=true;
+                if(CatalogPageLimit>0)request["maxRows"]=CatalogPageLimit;
                 lastCatalogRequest=Environment.TickCount64;
                 catalogWork=session.ScheduledRequest(request);
             }
@@ -29,10 +36,13 @@ internal sealed partial class RpgTranslationSession
                 try
                 {
                 var page=await catalogWork;
-                if(session.UsesRenpy&&(!page.TryGetProperty("epoch",out var pageEpoch)||!pageEpoch.TryGetInt32(out int pageGeneration)||pageGeneration!=epoch))
+                if(session.UsesRenpy&&(!page.TryGetProperty("epoch",out var pageEpoch)||!pageEpoch.TryGetInt32(out _)))
+                    throw new IOException("游戏文本目录没有正确继续返回数据。");
+                if(session.UsesRenpy&&page.GetProperty("epoch").GetInt32()!=epoch)
                 {
                     // A chapter can load between poll and catalogue reply.
                     // Wait for the next epoch poll before admitting new offsets.
+                    catalogNeedsPoll=true;nextPollAt=DateTime.MinValue;
                     catalogWork=null;nextCatalogPoll=DateTime.UtcNow.AddMilliseconds(25);return false;
                 }
                 if(session.options.RemoteActiveSources&&RemoteCatalogRevision.Read(page) is {} revision)
@@ -50,7 +60,6 @@ internal sealed partial class RpgTranslationSession
                         return false;
                     }
                 }
-                ReadDialogueContexts(page);
                 int total=page.GetProperty("total").GetInt32(),skipped=page.GetProperty("skipped").GetInt32();
                 int next=page.GetProperty("next").GetInt32();
                 bool scanning=page.TryGetProperty("scanning",out var scanningValue)&&scanningValue.GetBoolean()
@@ -60,6 +69,9 @@ internal sealed partial class RpgTranslationSession
                     ||rows.ValueKind!=JsonValueKind.Array||rows.GetArrayLength()>2048
                     ||rows.EnumerateArray().Any(item=>item.ValueKind!=JsonValueKind.String))
                     throw new IOException("游戏文本目录没有正确继续返回数据。");
+                if(session.UsesRenpy && (next-catalogRequestCursor!=rows.GetArrayLength()
+                    ||next==catalogRequestCursor&&next>0&&next<total))
+                    throw new IOException("游戏文本目录没有正确继续返回数据。");
                 // Only opted-in bridges publish selected-source provenance.
                 // Require the matching generation and an exact subset of
                 // this page; neither language inference nor a source label
@@ -68,9 +80,16 @@ internal sealed partial class RpgTranslationSession
                 var selectedResources=session.options.RemoteActiveSources?RemoteSourceCatalog.SelectedResources(page,rows,epoch):[];
                 var originPage=RemoteCatalogOrigins.Read(page,rows,session.UsesRenpy?"renpy":"");
                 var scanState=RemoteCatalogScanState.Read(page,next>=total&&!scanning);
+                ReadDialogueContexts(page);
                 // Validate a whole page before letting it affect language,
                 // translation scheduling or native writeback eligibility.
                 catalogTotal=total;catalogSkipped=skipped;
+                if(session.UsesRenpy&&page.TryGetProperty("scanWork",out var work)&&work.ValueKind==JsonValueKind.Number&&
+                    work.TryGetInt64(out long steps)&&steps>remoteCatalogScanWork)
+                {
+                    remoteCatalogScanWork=steps;
+                    lastCatalogProgress=Environment.TickCount64;
+                }
                 string selected=page.TryGetProperty("selectedLanguage",out var selectedValue)&&selectedValue.ValueKind==JsonValueKind.String?selectedValue.GetString()??"":"";
                 if(selected.Length>0)
                 {
@@ -98,7 +117,7 @@ internal sealed partial class RpgTranslationSession
                 if(session.UsesRenpy && Environment.TickCount64>=nextCatalogProgressLog)
                 {
                     AppLog.Write("translation","session="+session.latencySession+" game="+session.latencyGameId+
-                        " catalogReceived="+next+" catalogTotal="+total+" scanning="+scanning+" complete="+catalogDone);
+                        " catalogReceived="+next+" catalogTotal="+total+" scanning="+scanning+" scanWork="+remoteCatalogScanWork+" complete="+catalogDone);
                     nextCatalogProgressLog=Environment.TickCount64+60000;
                 }
                 if(scanState.IssueCount>remoteScan.IssueCount)
@@ -122,14 +141,17 @@ internal sealed partial class RpgTranslationSession
                 catch(Exception ex)when(session.connection.Connected)
                 {
                     catalogFailures=Math.Min(catalogFailures+1,6);
-                    int delay=Math.Min(30,1<<(catalogFailures-1));
-                    if(!remoteFailed)AppLog.Write("translation-catalog","session="+session.latencySession+" game="+session.latencyGameId+" remote-read-pending cursor="+catalogCursor+" error="+ex.GetType().Name);
-                    remoteFailed=true;catalogDone=false;nextCatalogPoll=DateTime.UtcNow.AddSeconds(delay);
+                    int delayMs=session.UsesRenpy?catalogFailures switch{1=>150,2=>300,3=>600,4=>1500,5=>3000,_=>8000}
+                        :1000*Math.Min(30,1<<(catalogFailures-1));
+                    if(!remoteFailed||session.UsesRenpy&&catalogFailures<=4)
+                        AppLog.Write("translation-catalog","session="+session.latencySession+" game="+session.latencyGameId+
+                            " remote-read-pending cursor="+catalogCursor+" error="+ex.GetType().Name+" retryRows="+CatalogPageLimit+" retryMs="+delayMs);
+                    remoteFailed=true;catalogDone=false;nextCatalogPoll=DateTime.UtcNow.AddMilliseconds(delayMs);
                 }
                 finally{catalogWork=null;}
             }
             bool partial=extractionLoaded&&hasDesktopCatalog&&(!extraction.ReadCompleted||extraction.Report?.Completed==false||extraction.Unreadable.Length>0);
-            if(!prefixesReviewed&&extractionLoaded&&catalogDone&&!remoteFailed&&
+            if(!prefixesReviewed&&DesktopReady&&catalogDone&&!remoteFailed&&
                 (!remote||remoteScan.Complete&&remoteScan.IssueCount==0&&remoteOrigins.IssueCount==0)&&
                 (!partial||extraction.Texts.Length>0)&&
                 (extraction.Texts.Length>0||discoveredCatalog.Count>0))

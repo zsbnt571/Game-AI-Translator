@@ -9,6 +9,7 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
 {
     internal Func<int>? RemovedPrefixCount {get;init;}
     internal Action? RestorePrefixes {get;init;}
+    internal string UsageSummary {get;init;}="";
     internal Func<string>? ObservedDetails {get;init;}
     internal string InspectText()
     {
@@ -35,7 +36,7 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
         "rpg-maker-mv" or "rpg-maker-mz"=>"RPG Maker",
         "unity-generic" or "unity-mono" or "unity-il2cpp"=>"Unity",
         "godot3" or "godot4"=>"Godot", "gamemaker"=>"GameMaker",
-        "web-construct2"=>"Construct 2", "web-construct"=>"Construct 3", "web-rpg"=>"网页游戏",
+        "web-gdevelop"=>"GDevelop", "web-construct2"=>"Construct 2", "web-construct"=>"Construct 3", "web-rpg"=>"网页游戏",
         "defold"=>"Defold", _=>"其他游戏接入"
     };
     internal string Text()
@@ -43,6 +44,7 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
         var lines=new List<string>{UiLanguage.Text("Fusion 翻译状态报告"),UiLanguage.Format($"时间：{CapturedAt:yyyy-MM-dd HH:mm:ss zzz}"),UiLanguage.Format($"版本：{Version}；接入：{UiLanguage.Text(Engine)}"),
             UiLanguage.Format($"游戏连接：{UiLanguage.Text(Connected?"已连接":"未连接")}；翻译：{UiLanguage.Text(Enabled?"已开启":"关闭或已停止")}"),""};
         if(MissingProfileFields>0)lines.Add(UiLanguage.Text("当前所选翻译方案尚未配置完整，请点击翻译方案旁的“编辑”补齐必填项。"));
+        if(UsageSummary.Length>0)lines.Add(UsageSummary);
         if(RestorePending)lines.Add(UiLanguage.Text("游戏原文恢复尚未确认；请按游戏详情的提示重试关闭翻译。"));
         if(Sample is {} s)
         {
@@ -52,6 +54,7 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
             lines.Add("");
             if(s.Latency is {} latency)
             {
+                if(latency.Outcomes is {} outcomes)lines.Add(outcomes.Description());
                 lines.Add(UiLanguage.Text("分阶段耗时（毫秒）：前台排队仅统计已观察文字；其余为会话操作统计，包含后台预译。应用回执不代表画面已确认。"));
                 foreach(var (label,stage) in new[]{("前台排队",latency.ForegroundQueue),("翻译服务（含预译）",latency.Provider),("当前画面翻译服务",latency.ForegroundProvider),("观察到译文就绪",latency.ObservedToReady),("游戏轮询",latency.BridgePoll),("译文应用",latency.BridgeApply),("缓存保存",latency.CacheSave)})
                     lines.Add(stage is null?UiLanguage.Format($"{UiLanguage.Text(label)}：暂无采样。"):stage.Samples<=0?UiLanguage.Format($"{UiLanguage.Text(label)}：暂无完成采样；进行中 {Math.Max(0,stage.Active)}。"):
@@ -61,6 +64,11 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
             }
             else lines.Add(UiLanguage.Text("分阶段耗时：暂无采样。"));
             lines.Add("");lines.AddRange(SourceDiagnostics179.Summary(s.SourceDiagnostics));
+            if(s.RecentLines.Length>0)
+            {
+                lines.Add("");lines.Add(UiLanguage.Text("逐句排查"));
+                foreach(var row in s.RecentLines)lines.Add($"#{row.Number}  {row.Caption}  ·  {row.Details()}");
+            }
         }
         else lines.Add(UiLanguage.Text(Connected?"连接已建立。点击“开启翻译”后，在游戏中进入菜单或对话页面。":"尚无翻译采样。选择已配置的翻译方案，点击“翻译并启动”，再进入菜单或对话页面。"));
         lines.Add("");lines.Add(UiLanguage.Text("反馈漏翻时，请一并提供当时的画面。此报告不含原文、译文、密钥、游戏路径或存档。"));
@@ -82,10 +90,11 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
             s.TerminologyPendingNames,s.TerminologyPreparing,
             s.FontDeferredComponents,FontWarningPresent=s.FontWarning.Length>0,
             RuntimeNotePresent=s.RuntimeNote.Length>0,
+            LocalModel=s.LocalModel,
             FailureReasons=(s.FailureCodes??[]).Select(TranslationAttemptStatus.Reason).Distinct().ToArray()
         };
         return JsonSerializer.Serialize(new{Schema=2,CapturedAt,Version,Engine,Connected,Enabled,RestorePending,MissingProfileFields,
-            SampleIsCurrent=Connected&&Enabled,Counts=counters,SourceDiagnostics=SourceDiagnostics179.Export(s?.SourceDiagnostics),Latency=LatencyExport(s?.Latency),Scope="observed-text-only; cache-and-control-receipts-are-not-pixel-proof"},new JsonSerializerOptions{WriteIndented=true});
+            SampleIsCurrent=Connected&&Enabled,Counts=counters,RecentLines=s?.RecentLines.Select(row=>row.Export()),SourceDiagnostics=SourceDiagnostics179.Export(s?.SourceDiagnostics),Latency=LatencyExport(s?.Latency),Scope="observed-text-only; cache-and-control-receipts-are-not-pixel-proof"},new JsonSerializerOptions{WriteIndented=true});
     }
     private static double? SafeMilliseconds(double value)=>double.IsFinite(value)&&value>=0?value:null;
     private static string OptionalMilliseconds(double? value)=>value is {} number?Milliseconds(number):UiLanguage.Text("未知");
@@ -109,7 +118,7 @@ internal sealed record TranslationDiagnosticReport(DateTimeOffset CapturedAt,str
         ForegroundProvider=StageExport(latency.ForegroundProvider),ObservedToReady=StageExport(latency.ObservedToReady),
         WaitingForeground=Math.Max(0,latency.WaitingForeground),OldestForegroundMs=SafeMilliseconds(latency.OldestForegroundMs),
         UntrackedForeground=Math.Max(0,latency.UntrackedForeground),
-        Runtime=RuntimeExport(latency.Runtime)
+        latency.Outcomes,Runtime=RuntimeExport(latency.Runtime)
     };
     private static Dictionary<string,double?> RuntimeExport(IReadOnlyDictionary<string,double> runtime)
     {

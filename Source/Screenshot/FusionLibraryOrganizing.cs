@@ -67,14 +67,19 @@ public sealed partial class MainForm
         try
         {
             await _rememberSelectedTask;var store=await RecentStore();if(IsDisposed)return;
-            store.RemoveFromLibrary(games.Select(g=>g.Id));
+            lastRemoval=store.Recycle(games.Select(g=>g.Id).ToHashSet(),null);
+            FinishLibraryRemoval(games);
+        }
+        catch(Exception ex){if(!IsDisposed)ShowFusionError(ex);}
+    }
+    private void FinishLibraryRemoval(RecentGame[] games)
+    {
             if(_selectedGame is {} selected&&games.Any(g=>SameGame(g.ExePath,selected.ExePath)))
             {
                 _gameSelectionEpoch++;_gameQueryEpoch++;CancelSelectedMedia();_selectedGame=null;_desktopGameState=null;_sessionGamePath=null;
                 _fusion?.Change(next=>next.LastGame="");GamePathText="";GameTitleText="选择一个游戏";_gameOperationResult="";ShowLibraryHome();RenderGameState();
             }
             ScheduleLibraryRefresh();DesktopStatus=$"已从游戏库移除 {games.Length} 个游戏，磁盘文件和运行中的游戏保留。";
-        }
-        catch(Exception ex){if(!IsDisposed)ShowFusionError(ex);}
+            WpfStatusChanged?.Invoke();
     }
 }

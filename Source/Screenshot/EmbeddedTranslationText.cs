@@ -72,6 +72,11 @@ internal static class EmbeddedTranslationText
             }
             var match=Markup.Match(value,i);
             if(match.Success&&match.Index==i && (!GameTranslationLiterals.GodotText||value[i]!='['||!match.Value.Contains(' ')||GodotOption.IsMatch(match.Value)||match.Value.StartsWith("[img",StringComparison.OrdinalIgnoreCase)&&match.Value.EndsWith("[/img]",StringComparison.OrdinalIgnoreCase))){text.Append(Token(match.Value));i+=match.Length;}
+            else if(i==0&&squareVariables.TryGetValue(0,out string? caption)&&GameTranslationLiterals.PairedUnityCaption(value))
+            {
+                text.Append(Token("[")).Append(caption,1,caption.Length-2).Append(Token("]"));
+                i+=caption.Length;
+            }
             else if(squareVariables.TryGetValue(i,out string? variable)&&!LiteralGodotLabel(value,variable)){text.Append(Token(variable));i+=variable.Length;}
             else{text.Append(value[i]);i++;}
         }

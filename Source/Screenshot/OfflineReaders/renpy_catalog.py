@@ -576,7 +576,7 @@ def data_rows(code, mode, first_line, flags=None):
 def screen_expressions(statement):
     # Property boundaries occur outside parentheses/quoted strings. Screen expressions
     # can span physical lines and an inline action can follow a text caption.
-    if not re.match(r'^(?:text|textbutton|tooltip|alt|action|use|label|for|button|imagebutton|key|hotspot|bar|(?:call|show)\s+screen)\b', statement):
+    if not re.match(r'^(?:text|textbutton|tooltip|alt|action|hovered|unhovered|use|label|for|button|imagebutton|key|hotspot|bar|(?:call|show)\s+screen)\b', statement):
         return
     boundaries = []
     depth = 0
@@ -597,12 +597,12 @@ def screen_expressions(statement):
         return
     first = boundaries[0][0]
     for index, (name, start, end) in enumerate(boundaries):
-        if index == 0 and name in ('text','textbutton','tooltip','alt','action','use','label'):
+        if index == 0 and name in ('text','textbutton','tooltip','alt','action','hovered','unhovered','use','label'):
             pass
         elif name == 'screen' and first in ('show','call'):
             pass
-        elif name == 'in' and first == 'for' or name == 'action' and first in (
-                'button','imagebutton','textbutton','key','hotspot','bar','text'):
+        elif name == 'in' and first == 'for' or name in ('action','hovered','unhovered','tooltip','alt') and first in (
+                'button','imagebutton','textbutton','key','hotspot','bar','text','label'):
             pass
         else:
             continue
@@ -612,7 +612,7 @@ def screen_expressions(statement):
                 continue
             try:
                 ast.parse(expr, mode='eval')
-                yield expr, statement[:end].count('\n')
+                yield expr, statement[:end].count('\n'), name
                 break
             except (SyntaxError, ValueError):
                 continue
@@ -648,7 +648,12 @@ def source_markers(text, flags=None):
             screen = re.match(r"^(?:text|textbutton|label)\s+", expression)
             if screen:
                 yield from conditional_screen_rows(expression[screen.end():], start + 1)
-            for expr, delta in screen_expressions(expression):
+            for expr, delta, prop in screen_expressions(expression):
+                if prop in ("tooltip", "alt"):
+                    label_text = literal(expr)
+                    if label_text:
+                        yield start + 1 + delta, "screen", label_text
+                    yield from conditional_screen_rows(expr, start + 1 + delta)
                 # Direct screen strings already have an explicit screen-text origin.
                 explicit = {r[2] for r in conditional_screen_rows(expr, start + 1)} if screen else set()
                 if screen:
@@ -787,10 +792,11 @@ def compiled_rows(root, functions=None, rebound=None, definitions=None, registry
                 yield from conditional_screen_rows(plain(args[0]).lstrip(), line or 1)
                 yield from data_rows(plain(args[0]), 'eval', line or 1, flags)
             for pair in info.get("keyword", ()):
-                if isinstance(pair, (tuple, list)) and len(pair) == 2 and pair[0] in ('action', 'tooltip', 'alt'):
+                if isinstance(pair, (tuple, list)) and len(pair) == 2 and pair[0] in ('action', 'hovered', 'unhovered', 'tooltip', 'alt'):
                     yield from data_rows(plain(pair[1]), 'eval', line or 1, flags)
                 if isinstance(pair, (tuple, list)) and len(pair) == 2 and pair[0] in ("tooltip", "alt"):
                     yield line, "screen", literal(pair[1])
+                    yield from conditional_screen_rows(plain(pair[1]).lstrip(), line or 1)
 
     for item, line, language in compiled_nodes(root, folder):
         if scoped and item.name == "renpy.ast.TranslateString" and item.fields.get("old"):

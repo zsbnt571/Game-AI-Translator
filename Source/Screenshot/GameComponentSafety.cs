@@ -137,7 +137,7 @@ internal static partial class GameComponentSafety
                 "rgss"=>RgssGameAdapter.HasRecord(game.ExePath)||RgssGameAdapter.HasTransferred(game.ExePath),
                 "gamemaker"=>GameMakerGameAdapter.HasRecord(game.ExePath)||GameMakerGameAdapter.HasTransferred(game.ExePath),
                 "unreal"=>UnrealGameAdapter.HasTransferred(game.ExePath),
-                "web-construct" or "web-construct2"=>WebGameAdapter.CanUpgrade(game.ExePath),
+                "web-construct" or "web-construct2" or "web-gdevelop"=>WebGameAdapter.CanUpgrade(game.ExePath),
                 "visionaire"=>VisionaireGameAdapter184.HasRecord(game.ExePath)||VisionaireGameAdapter184.HasTransferred(game.ExePath),
                 _=>false
             };

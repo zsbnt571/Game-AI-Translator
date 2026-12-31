@@ -10,12 +10,18 @@ internal sealed partial class RpgTranslationSession
             int currentDisplayTemplateRevision=System.Threading.Volatile.Read(ref session.displayTemplateRevision);
             RefreshDisplayTemplates(currentDisplayTemplateRevision,updates);
             RefreshWolfTemplates(currentWolfTemplateRevision,updates);
+            if(session.UsesWolf)UpdateWolfSelector(updates);
             if(session.retryRequested&&applyWork is null&&pollWork is null)
             {
                 session.retryRequested=false;
-                session.providerPause.Retry();
+                session.providerPause.Retry();session.providerProbe=null;
                 session.characterRuntime?.Retry();
-                foreach(var key in session.failures.Keys.ToArray())session.failures[key]=(0,DateTime.UtcNow,session.failures[key].Code);
+                foreach(var key in session.failures.Keys.ToArray())
+                {
+                    if(active.Contains(key))continue;
+                    session.requestBudget.RetryFailed(key);
+                    session.failures[key]=(0,DateTime.UtcNow,session.failures[key].Code);
+                }
                 foreach(var key in session.refusedPairs.Keys)
                 {
                     if(!MayTranslate(key)||!session.TryNative(key,out var current))continue;
@@ -36,6 +42,7 @@ internal sealed partial class RpgTranslationSession
                         display=AuthoredMessage.DisplayWithSkippedLines(pair.Key,session.WrapNativeText(pair.Key,ordinary),userSkipped,
                             line=>session.TryNativeUnwrapped(line,out var knownLine,ordinaryOnly:true)?knownLine:null);
                     }
+                    if(session.UsesWolf)display=WolfMenuText(pair.Key,display);
                     pendingWritebacks.Set(pair.Key,display);
                 }
             string effectiveLanguage=language.RuntimePolicyIdentity;

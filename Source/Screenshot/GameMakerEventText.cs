@@ -49,6 +49,7 @@ internal static class GameMakerEventText
         try
         {
             if(GameMakerGameAdapter.Detect(exe) is not {HasVmCode:false})return false;
+            if(GameMakerFontTable.Detect(exe))return true;
             foreach(var group in Groups(exe).Take(4))
             {
                 if(Source(group,"") is not {} selected)continue;
@@ -95,6 +96,7 @@ internal static class GameMakerEventText
     internal static void Read(GameInfo game,ScenarioCatalog scan,string preferred)
     {
         if(!Detect(game.ExePath))throw new InvalidDataException();
+        if(GameMakerFontTable.Detect(game.ExePath)){GameMakerFontTable.Read(game,scan);return;}
         var originals=ScenarioFilePatch.Originals(game);
         foreach(var group in Groups(game.ExePath))
         {
@@ -109,6 +111,11 @@ internal static class GameMakerEventText
     }
     internal static void Prepare(GameInfo game,string preferred,IReadOnlyDictionary<string,string> saved,ScenarioFilePatch patch,CancellationToken token)
     {
+        if(GameMakerFontTable.Detect(game.ExePath))
+        {
+            GameMakerFontTable.Prepare(game,preferred,saved,patch,token);
+            return;
+        }
         var scan=new ScenarioCatalog(token,default,preferred);
         foreach(var group in Groups(game.ExePath))
         {

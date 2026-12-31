@@ -14,29 +14,35 @@ namespace ScreenshotTranslationUiTester;
 // Runtime replacement still requires the normal observed display binding.
 internal static class UnityBuiltinTextCatalog
 {
+    // Select a single layout by the player's version. Never retry a failed
+    // decode at a guessed offset. 2019.4 did not serialize raycast padding.
+    private static bool Legacy(string version)=>version.StartsWith("2019.4.",StringComparison.Ordinal);
     internal static bool Supported(string version,string assembly,string space,string name)
-        =>(version.StartsWith("2021.3.",StringComparison.Ordinal)||version.StartsWith("2022.3.",StringComparison.Ordinal))
+        =>(Legacy(version)||version.StartsWith("2021.3.",StringComparison.Ordinal)||version.StartsWith("2022.3.",StringComparison.Ordinal)||
+            version.StartsWith("6000.0.",StringComparison.Ordinal)||version.StartsWith("6000.3.",StringComparison.Ordinal))
         &&(assembly is "UnityEngine.UI" or "UnityEngine.UI.dll")&&space=="UnityEngine.UI"&&name=="Text";
 
-    internal static bool TryRead(AssetsManager manager,AssetsFileInstance file,AssetFileInfo asset,AssetTypeValueField basic,out string text)
+    internal static bool TryRead(UnityScriptResolver scripts,AssetsFileInstance file,AssetFileInfo asset,AssetTypeValueField basic,out string text)
     {
         text="";
-        if(basic.IsDummy||asset.TypeId!=114||file.file.Header.Version!=22||file.file.Header.Endianness||asset.ByteSize is <148 or >1024*1024)return false;
+        bool legacy=Legacy(file.file.Metadata.UnityVersion);
+        if(basic.IsDummy||asset.TypeId!=114||file.file.Header.Version!=(legacy?21:22)||file.file.Header.Endianness||
+            asset.ByteSize<(legacy?132:148)||asset.ByteSize>1024*1024)return false;
         try
         {
-            var script=manager.GetExtAsset(file,basic["m_Script"]).baseField;
-            if(script.IsDummy||!Supported(file.file.Metadata.UnityVersion,script["m_AssemblyName"].AsString,script["m_Namespace"].AsString,script["m_ClassName"].AsString))return false;
+            var script=scripts.Resolve(basic);
+            if(script is null||script.IsDummy||!Supported(file.file.Metadata.UnityVersion,script["m_AssemblyName"].AsString,script["m_Namespace"].AsString,script["m_ClassName"].AsString))return false;
             byte[] prefix=basic.WriteToByteArray(false);
             if(prefix.Length>8192||prefix.Length>=asset.ByteSize)return false;
             file.file.Reader.Position=asset.GetAbsoluteByteOffset(file.file);
             byte[] raw=file.file.Reader.ReadBytes((int)asset.ByteSize);
             if(!raw.AsSpan(0,prefix.Length).SequenceEqual(prefix))return false;
-            return Decode(raw,prefix.Length,out text);
+            return Decode(raw,prefix.Length,out text,legacy);
         }
         catch(Exception ex)when(ex is IOException or ArgumentException or IndexOutOfRangeException or NullReferenceException){return false;}
     }
 
-    internal static bool Decode(byte[] raw,int prefixLength,out string text)
+    internal static bool Decode(byte[] raw,int prefixLength,out string text,bool legacy=false)
     {
         text="";
         if(raw.Length>1024*1024||prefixLength is <32 or >8192||prefixLength%4!=0||prefixLength>raw.Length)return false;
@@ -46,9 +52,10 @@ internal static class UnityBuiltinTextCatalog
             r.Pointer();                           // Graphic material
             for(int i=0;i<4;i++)r.Float();          // Graphic color
             r.Boolean();                           // raycast target
-            for(int i=0;i<4;i++)r.Float();          // raycast padding
+            if(!legacy)for(int i=0;i<4;i++)r.Float(); // raycast padding
             r.Boolean();                           // MaskableGraphic maskable
             int calls=r.Range(0,128);               // onCullStateChanged persistent calls
+            if(legacy&&calls!=0)return false; // event-argument schemas changed between releases
             for(int i=0;i<calls;i++)
             {
                 r.Pointer();r.String(8192);r.String(8192);r.Range(0,6);

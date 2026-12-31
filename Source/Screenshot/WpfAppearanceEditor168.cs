@@ -14,6 +14,8 @@ internal sealed partial class WpfAppearanceEditor168:C.Grid,IDisposable
     private ApplicationThemeMode mode;
     private bool updating,disposed;
     private System.Windows.Threading.DispatcherOperation? pendingRimPreview;
+    private LibraryPreferences? previewDraft;
+    private string? previewGameId;
     private ApplicationLanguage sampleLanguage=UiLanguage.Current;
     private readonly List<Action> updates=[];
     private readonly C.StackPanel sections=new(),previewContent=new(),advanced=new();
@@ -100,7 +102,8 @@ internal sealed partial class WpfAppearanceEditor168:C.Grid,IDisposable
             stacked=e.NewSize.Width<850;ColumnDefinitions[1].Width=stacked?new(0):new(.88,W.GridUnitType.Star);
             SetColumn(preview,stacked?0:1);SetRow(preview,stacked?1:0);sections.Margin=new(0,0,stacked?0:20,0);preview.Margin=new(0,stacked?16:0,0,12);
         };
-        Refresh();
+        // The containing settings page runs our initial Refresh with the
+        // other controls, after all callbacks have been registered.
     }
     private void CoverRow(string title,bool shelf)
     {
@@ -125,17 +128,21 @@ internal sealed partial class WpfAppearanceEditor168:C.Grid,IDisposable
     {
         bool border=id=="RunningBorderColor";
         var b=Button("",()=>{});b.MinWidth=126;Id(b,id);
+        (string Color,bool Hidden,bool Metallic,ApplicationLanguage Language)? last=null;
         updates.Add(()=>
         {
-            var row=new C.StackPanel{Orientation=C.Orientation.Horizontal};
             bool hidden=border&&Rim.HideBorder;
-            var color=UiTheme.Parse(read(),Color.Black);
+            bool metallic=border&&EditingBorder.Mode!=LibraryRunningBorder.Sunlight&&Rim.Material==LibraryRimMaterial.Metallic;
+            var code=read();
+            var key=(code,hidden,metallic,UiLanguage.Current);
+            if(last==key)return;
+            var row=new C.StackPanel{Orientation=C.Orientation.Horizontal};
+            var color=UiTheme.Parse(code,Color.Black);
             var tile=hidden?NoBorderSwatch(false):new C.Border{CornerRadius=new(4),
-                Background=border&&EditingBorder.Mode!=LibraryRunningBorder.Sunlight&&Rim.Material==LibraryRimMaterial.Metallic
-                    ?MetalRim169.MetalBrush(color):WpfDrawing.Brush(color), BorderBrush=M.Brushes.Gray,BorderThickness=new(1)};
+                Background=metallic?MetalRim169.MetalBrush(color):WpfDrawing.Brush(color), BorderBrush=M.Brushes.Gray,BorderThickness=new(1)};
             tile.Width=20;tile.Height=20;tile.Margin=new(0,0,8,0);row.Children.Add(tile);
-            row.Children.Add(new C.TextBlock{Text=hidden?UiLanguage.Text("无边框"):read(),VerticalAlignment=W.VerticalAlignment.Center});
-            b.Content=row;b.ToolTip=UiLanguage.Text("选择颜色");
+            row.Children.Add(new C.TextBlock{Text=hidden?UiLanguage.Text("无边框"):code,VerticalAlignment=W.VerticalAlignment.Center});
+            b.Content=row;b.ToolTip=UiLanguage.Text("选择颜色");last=key;
         });
         b.Click+=(_,_)=>
         {
@@ -206,6 +213,7 @@ internal sealed partial class WpfAppearanceEditor168:C.Grid,IDisposable
     private void Changed(){host.DesktopDraft.StageAppearance(draft,custom,mode);Refresh();}
     private void RimChanged()
     {
+        previewDraft=null;
         host.DesktopDraft.StageAppearance(draft,custom,mode);
         // Keep the latest value available to the settings footer immediately;
         // coalesce only the expensive preview work.
@@ -219,24 +227,31 @@ internal sealed partial class WpfAppearanceEditor168:C.Grid,IDisposable
         pendingRimPreview?.Abort();pendingRimPreview=null;
         if(host.DesktopDraft.PendingAppearance is {} pending){draft=pending.Preferences;custom=pending.Custom;mode=pending.Mode;}
         else{draft=host.NativeLibraryPreferences;var saved=host.NativeDraftSnapshot();custom=AppearanceThemeProfiles.Custom(saved);mode=saved.ThemeMode;}
-        if(sampleLanguage!=UiLanguage.Current){sampleLanguage=UiLanguage.Current;foreach(var grid in new[]{upper,lower})grid.SetTiles(Samples(),null);}
+        if(sampleLanguage!=UiLanguage.Current){sampleLanguage=UiLanguage.Current;previewDraft=null;foreach(var grid in new[]{upper,lower})grid.SetTiles(Samples(),null);}
         updating=true;
         try{foreach(var update in updates)update();foreach(var label in labels)label.View.Text=UiLanguage.Text(label.Source);running.Content=UiLanguage.Text("模拟游戏运行");simulatedHover.Content=UiLanguage.Text("一直显示悬停样子");simulatedHover.ToolTip=UiLanguage.Text("勾选后，两块预览里的第一张卡片会一直显示悬停样子，方便调整时查看。");UpdatePreview();}
-        finally{updating=false;}
+        finally{refreshBorder=null;updating=false;}
     }
     private void UpdatePreview()
     {
         var palette=AppearanceThemeProfiles.Resolve(Current,mode);preview.Background=WpfDrawing.Brush(palette.Main);running.Foreground=simulatedHover.Foreground=WpfDrawing.Brush(palette.Text);
         foreach(var label in labels.Where(x=>IsInPreview(x.View)))label.View.Foreground=WpfDrawing.Brush(palette.Text);
-        var preferences=PreviewPreferences();
+        // Preferences are replaced on edit. Returning to the same page should
+        // resume the preview, without rebuilding its two sets of materials.
+        var preferences=ReferenceEquals(previewDraft,draft)&&previewGameId==borderGameId&&upper.PreviewPalette==palette&&lower.PreviewPalette==palette
+            ? null : PreviewPreferences();
         foreach(var grid in new[]{upper,lower})
         {
-            grid.PreviewPalette=palette;
-            grid.ApplyAppearance(preferences);
+            if(preferences!=null)
+            {
+                grid.PreviewPalette=palette;
+                grid.ApplyAppearance(preferences);
+            }
             grid.UpdateRunning(running.IsChecked==true?["preview://harbor"]:[]);
             grid.SetSimulatedHover(simulatedHover.IsChecked==true);
             grid.RefreshPointerPosition();
         }
+        previewDraft=draft;previewGameId=borderGameId;
         ResizeShelf();
     }
     private bool IsInPreview(W.DependencyObject node){for(var p=node;p is not null;p=M.VisualTreeHelper.GetParent(p))if(p==preview)return true;return false;}

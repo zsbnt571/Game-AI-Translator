@@ -185,7 +185,10 @@
         if(record.shown!==wanted||actual!==null&&actual!==wanted){renderer.SetText(wanted);record.shown=wanted;applied++;if(inst._runtime&&typeof inst._runtime.UpdateRender==='function')inst._runtime.UpdateRender();}
         fitText(inst,record,view);
     }
+    const gd=g.__fusionWebEngine==='gdevelop'&&typeof createFusionGDevelopRenderer==='function'?
+        createFusionGDevelopRenderer(g,()=>enabled,text,()=>++applied,s=>cache.has(s)):null;
     function install(){
+        if(gd)return hooked=gd.install();
         if(rpg||novel){return bridge.ensureInstalled();}
         if(hooked)return true;const P=g.C3&&g.C3.Plugins&&g.C3.Plugins.Text&&g.C3.Plugins.Text.Instance&&g.C3.Plugins.Text.Instance.prototype;
         if(!P||typeof P._UpdateTextSettings!=='function'||typeof P._SetText!=='function'||typeof P.Draw!=='function')return false;
@@ -224,7 +227,7 @@
     let spriteHooked=false;
     function installAll(){
         if(speed)speed.install();
-        install();if(rpg||novel||spriteHooked)return;const P=g.C3&&g.C3.Plugins&&g.C3.Plugins.Spritefont2&&g.C3.Plugins.Spritefont2.Instance&&g.C3.Plugins.Spritefont2.Instance.prototype;
+        install();if(rpg||novel||gd||spriteHooked)return;const P=g.C3&&g.C3.Plugins&&g.C3.Plugins.Spritefont2&&g.C3.Plugins.Spritefont2.Instance&&g.C3.Plugins.Spritefont2.Instance.prototype;
         if(!P||typeof P.Draw!=='function'||!g.C3.Gfx||!g.C3.Gfx.RendererText)return;
         const draw=P.Draw;P.Draw=function(renderer){try{if(spriteDraw(this,renderer))return;}catch(_){const item=sprites.get(this);if(item)item.active=false;}return draw.apply(this,arguments);};
         const hit=P._GetTagAtPosition;if(typeof hit==='function')P._GetTagAtPosition=function(x,y){const rt=translatedSprite(this);return rt?spriteTagAt(this,rt,x,y):hit.apply(this,arguments);};
@@ -236,8 +239,8 @@
         const count=P._GetTagCount;if(typeof count==='function')P._GetTagCount=function(tag){const rt=translatedSprite(this);return rt?rt.CountFragmentsWithTag(tag):count.apply(this,arguments);};
         const release=P.Release;P.Release=function(){const item=sprites.get(this);if(item){if(item.rt)item.rt.Release();sprites.delete(this);}return release.apply(this,arguments);};spriteHooked=true;
     }
-    function refresh(){for(const inst of records.keys())apply(inst);for(const inst of sprites.keys()){spriteDraw(inst,null);inst._runtime.UpdateRender();}}
-    function status(){return {enabled,epoch,fieldFormats:!!fields,live:records.size+sprites.size,applied,hooked:rpg||hooked,spriteHooked,prefixRecovered,layoutFits,speedRestoreError};}
+    function refresh(){if(gd)gd.refresh();for(const inst of records.keys())apply(inst);for(const inst of sprites.keys()){spriteDraw(inst,null);inst._runtime.UpdateRender();}}
+    function status(){return {enabled,epoch,fieldFormats:!!fields,live:records.size+sprites.size+(gd?gd.count():0),applied,hooked:rpg||hooked,spriteHooked,prefixRecovered,layoutFits,speedRestoreError};}
     function command(q){
         if(fields)fields.configure(q,epoch);
         if(q.op==='fontPreferences'){
@@ -304,7 +307,7 @@
     if(g.document)g.document.addEventListener('load',installAll,true);
     function tick(){
         try{
-            installAll();if(speed)speed.tick();if(data)data.tick();if(!ready){transport.hello();ready=true;}
+            installAll();if(gd)gd.tick();if(speed)speed.tick();if(data)data.tick();if(!ready){transport.hello();ready=true;}
             const raw=transport.request();if(!raw)return;const q=JSON.parse(raw);let reply;
             try{
                 const result=command(q);

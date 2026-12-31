@@ -27,6 +27,10 @@ init 999 python hide:
         reported_path = getattr(renpy, '_fusion_reported_path', lambda path: path)
         percent_token = re.compile(r'%%|%[A-Za-z_][A-Za-z_0-9]*%|%[sdif](?![A-Za-z_])|%\([A-Za-z_][A-Za-z_0-9]*\)[#0 +\-]*[0-9]*(?:\.[0-9]*)?[hlL]?[diouxXeEfFgGcrsa]')
 
+        # Older Python runtimes can store a valid supplementary character
+        # as a surrogate pair. Reject only unpaired halves on the JSON wire.
+        invalid_scalar = re.compile(u'[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]')
+
         class Bridge(object):
             @staticmethod
             def stored_pairs_hash(pairs):
@@ -57,6 +61,12 @@ init 999 python hide:
                 self.startup_loaded = False
                 self.pending = collections.OrderedDict()
                 self.display_observations = set()
+                self.menu_labels = {}
+                self.picture_labels = {}
+                self.picture_buttons = weakref.WeakKeyDictionary()
+                self.drawing_picture = False
+                self.menu_seen = set()
+                self.menu_hits = []
                 self.changed = set()
                 self.refresh_all = False
                 # Existing translations are primed before the first frame. Missing
@@ -70,6 +80,7 @@ init 999 python hide:
                 self.slow_pages = weakref.WeakKeyDictionary()
                 self.say_widgets = weakref.WeakKeyDictionary()
                 self.current_say = ""
+                self.choice_group = None
                 self.scopes = weakref.WeakKeyDictionary()
                 self.pretranslated = weakref.WeakKeyDictionary()
                 self.patterns = {}
@@ -186,7 +197,15 @@ init 999 python hide:
                     return
 
             def valid(self, text):
-                return isinstance(text, string_type) and 0 < len(text) <= 6000 and '\x00' not in text and any(c.isalpha() for c in text)
+                if not isinstance(text, string_type) or not 0 < len(text) <= 6000 or '\x00' in text:
+                    return False
+                # Ren'Py also creates Text widgets for its exception screen.
+                # Exclude the actual stack, not story text which mentions errors.
+                if '{a=edit:' in text or ('File "' in text and '", line ' in text and
+                        ('.rpy' in text or '.py"' in text or 'traceback:' in text or
+                         'Traceback (most recent call last):' in text)):
+                    return False
+                return any(c.isalpha() for c in text)
 
             def text_codes(self, text):
                 # Match the host's token scanner: nested indices and quoted
@@ -462,13 +481,16 @@ init 999 python hide:
 
             def collect_text_decorators(self, nodes):
                 functions, overwritten = {}, set()
-                for node in nodes:
+                for index, node in enumerate(nodes):
+                    # Entire language packs can be skipped. The budget still
+                    # applies to those nodes, including ones with no code.
+                    if index % 128 == 0: yield None
                     try:
-                        filename = getattr(node, 'filename', '').replace('\\', '/')
-                        if '/renpy/common/' in '/' + filename or '/tl/' in '/' + filename or id(node) in self.nonoriginal_nodes: continue
                         code = getattr(node, 'code', None)
                         source = getattr(code, 'source', None)
                         if not isinstance(source, string_type) or len(source) > 500000: continue
+                        filename = getattr(node, 'filename', '').replace('\\', '/')
+                        if '/renpy/common/' in '/' + filename or '/tl/' in '/' + filename or id(node) in self.nonoriginal_nodes: continue
                         if getattr(node, 'store', 'store') not in ('store', None): continue
                         tree = ast.parse(source, mode=getattr(code, 'mode', 'exec'))
                         for statement in getattr(tree, 'body', ()) if isinstance(tree, ast.Module) else ():
@@ -543,6 +565,49 @@ init 999 python hide:
                             todo.append(renpy.game.script.namemap.get(target))
                     except Exception as error:
                         self.catalog_issue('story-links', node, error)
+
+            def route_texts(self, root):
+                # Live priority is bounded to a single known path. Keep walk_story
+                # exhaustive only for the separate, explicit full script catalogue.
+                seen, texts, size = set(), [], 0
+                node = root
+                while node is not None and id(node) not in seen and len(seen) < 192:
+                    seen.add(id(node))
+                    try:
+                        if id(node) in self.nonoriginal_nodes:
+                            node = getattr(node, 'after', None)
+                            continue
+                        kind = node.__class__.__name__
+                        if kind in ('If', 'While', 'Return', 'Python', 'EarlyPython', 'CallScreen'):
+                            break
+                        if kind in ('Call','Jump'):
+                            if getattr(node, 'expression', True): break
+                            target = getattr(node, 'target', getattr(node, 'label', None))
+                            if not isinstance(target, string_type): break
+                            node = renpy.game.script.namemap.get(target)
+                            continue
+                        if kind == 'Menu':
+                            candidates = [item[0] for item in (node.items or ())[:64]
+                                          if isinstance(item,(list,tuple)) and len(item)>1 and
+                                          (item[1] is None or item[1] is True or
+                                           isinstance(item[1],string_type) and item[1].strip() == 'True')]
+                        else:
+                            candidates = self.catalog_node_texts(node)
+                        for text in candidates:
+                            if self.valid(text) and text not in texts:
+                                if len(texts)>=16 or size+len(text)>4800: return texts
+                                texts.append(text)
+                                size += len(text)
+                        if kind in ('Menu','UserStatement'): break
+                        block = getattr(node, 'block', None)
+                        if kind in ('Label','Translate','TranslateSay') and isinstance(block,(list,tuple)) and block:
+                            node = block[0]
+                        else:
+                            node = getattr(node, 'next', None)
+                    except Exception as error:
+                        self.catalog_issue('story-route', node, error)
+                        break
+                return texts
 
             def locale_language(self, key):
                 if not isinstance(key, string_type): return ''
@@ -700,7 +765,7 @@ init 999 python hide:
                             RenpyDataCandidates.condition_inputs(test, getattr(self, 'catalog_flags', None))
                     if node.__class__.__name__ == 'SLFor': extra.append(getattr(node, 'expression', None))
                     if displayable is not None and displayable in text_types: extra.extend(getattr(node, 'positional', ())[:1])
-                    extra.extend(expr for key, expr in getattr(node, 'keyword', ()) if key in ('action','tooltip','alt'))
+                    extra.extend(expr for key, expr in getattr(node, 'keyword', ()) if key in ('action','hovered','unhovered','tooltip','alt'))
                     for expr in extra:
                         for offset, text in RenpyDataCandidates.extract(expr, 'eval', getattr(self, 'catalog_flags', None)):
                             yield (text, True) if marked else text
@@ -778,6 +843,9 @@ init 999 python hide:
                 for source in self.cache: self.forms.register(source)
                 for source in self.startup_exact: self.forms.register(source)
                 self.catalog_script_stamp = self.script_catalog_stamp()
+                self.catalog_blocks = []
+                self.catalog_block_at = 0
+                self.catalog_block_check_at = 0
                 self.catalog_check_at = time.time() + 0.5
                 self.catalog = []
                 self.catalog_set = set()
@@ -793,6 +861,7 @@ init 999 python hide:
                 self.nonoriginal_nodes = set()
                 self.catalog_marked = False
                 self.catalog_finished = False
+                self.catalog_work = 0
                 self.catalog_errors = []
                 self.catalog_error_keys = set()
                 self.catalog_error_count = 0
@@ -814,17 +883,38 @@ init 999 python hide:
                 names = getattr(script, 'namemap', None)
                 translator = getattr(script, 'translator', None)
                 languages = getattr(translator, 'language_translates', None)
+                defaults = getattr(translator, 'default_translates', None)
                 return (id(script), id(statements), len(statements or ()),
-                    id(names), len(names or ()), id(languages), len(languages or ()))
+                    id(names), len(names or ()), id(languages), len(languages or ()),
+                    id(defaults), len(defaults or ()))
 
             def refresh_loaded_catalog(self):
                 if not self.catalog_requested or not (self.enabled or self.preparing): return
                 now = time.time()
-                if now < getattr(self, 'catalog_check_at', 0): return
-                self.catalog_check_at = now + 0.5
-                stamp = self.script_catalog_stamp()
-                if stamp == getattr(self, 'catalog_script_stamp', None): return
+                # A module can replace a scene inside all_stmts in place.
+                # Compare a bounded group of identities, never the full AST in
+                # periodic(), and never access user-defined equality methods.
+                check_structure = now >= getattr(self, 'catalog_check_at', 0)
+                blocks = getattr(self, 'catalog_blocks', None)
+                sample = blocks and self.catalog_marked and now >= self.catalog_block_check_at
+                if not (check_structure or sample): return
                 with self.lock:
+                    changed = False
+                    if check_structure:
+                        self.catalog_check_at = now + 0.5
+                        changed = self.script_catalog_stamp() != getattr(self, 'catalog_script_stamp', None)
+                    if not changed and sample and blocks is self.catalog_blocks:
+                        self.catalog_block_check_at = now + 0.05
+                        nodes = getattr(renpy.game.script, 'all_stmts', None)
+                        if type(nodes) in (tuple, list):
+                            for unused in range(min(4, len(blocks))):
+                                index = self.catalog_block_at
+                                start = index * 128
+                                self.catalog_block_at = (index + 1) % len(blocks)
+                                if blocks[index] != hash(tuple(id(item) for item in nodes[start:start+128])):
+                                    changed = True
+                                    break
+                    if not changed: return
                     self.collect_catalog()
                     # Existing transport epoch invalidates old page offsets and
                     # pending source bindings; translation cache itself survives.
@@ -842,7 +932,7 @@ init 999 python hide:
                 if len(self.catalog_errors) >= 32: return
                 try: filename = getattr(node, 'filename', '')
                 except Exception: filename = ''
-                if not isinstance(filename, string_type): filename = ''
+                if not isinstance(filename, string_type) or invalid_scalar.search(filename): filename = ''
                 self.catalog_errors.append({'stage': stage, 'nodeType': type(node).__name__,
                     'file': filename.replace('\\', '/')[-240:], 'error': type(error).__name__})
 
@@ -896,8 +986,13 @@ init 999 python hide:
                                     try: inspect_tree(ast.parse(script),False)
                                     except (SyntaxError,ValueError,TypeError): pass
 
-                for node in nodes:
-                    filename=getattr(node,'filename','').replace(chr(92),'/')
+                for index, node in enumerate(nodes):
+                    if index % 128 == 0: yield None
+                    try:
+                        filename=getattr(node,'filename','').replace(chr(92),'/')
+                    except Exception as error:
+                        self.catalog_issue('character-source', node, error)
+                        continue
                     if '/renpy/common/' in '/'+filename or '/tl/' in '/'+filename or id(node) in self.nonoriginal_nodes: continue
                     if filename.rsplit('/',1)[-1] in ('zz_fusion_translation.rpy','zz_fusion_translation.rpyc'): continue
                     if getattr(node,'store','store') not in ('store',None): continue
@@ -969,7 +1064,8 @@ init 999 python hide:
                     yield None
                 contexts, roles, characters, choice_contexts = {}, {}, {}, {}
                 transparent = ('Show', 'Hide', 'With', 'Voice', 'Pass', 'Window', 'Translate', 'EndTranslate')
-                for node in nodes:
+                for index, node in enumerate(nodes):
+                    if index % 128 == 0: yield None
                     try:
                         if isinstance(node, getattr(renpy.ast, 'Menu', ())):
                             captions = tuple(item[0] for item in getattr(node, 'items', ()) if len(item) >= 3 and item[2] is not None)
@@ -979,7 +1075,7 @@ init 999 python hide:
                                     current = parents.get(id(current))
                                     if not isinstance(current, renpy.ast.Say) or current.filename != node.filename: break
                                     text = getattr(current, 'what', None)
-                                    if not isinstance(text, string_type) or not 0 < len(text) <= 600: break
+                                    if not isinstance(text, string_type) or not 0 < len(text) <= 600 or invalid_scalar.search(text): break
                                     previous.append(text)
                                 choice_contexts[captions] = list(reversed(previous)) if captions not in choice_contexts else []
                         if not isinstance(node, renpy.ast.Say): continue
@@ -993,7 +1089,7 @@ init 999 python hide:
                             if getattr(current, 'filename', '') != getattr(node, 'filename', ''): break
                             if isinstance(current, renpy.ast.Say):
                                 text = getattr(current, 'what', None)
-                                if not isinstance(text, string_type) or not self.valid(text) or len(text) > 600: break
+                                if not isinstance(text, string_type) or not self.valid(text) or len(text) > 600 or invalid_scalar.search(text): break
                                 previous.append(text)
                                 previous_speakers.append(self.dialogue_speaker(current))
                                 if len(previous) == 3: break
@@ -1040,7 +1136,13 @@ init 999 python hide:
                     row = {'source': source, 'unique': True, 'previous': previous}
                     attribution = getattr(self, 'dialogue_roles', {}).get(source)
                     if attribution and getattr(self, 'dialogue_roles_requested', False): row['speakerAttribution'] = attribution
-                    cost = len(json.dumps(row, ensure_ascii=True))
+                    try:
+                        if not isinstance(previous,(list,tuple)) or any(not isinstance(t,string_type) or invalid_scalar.search(t) for t in previous):
+                            raise ValueError('invalid context')
+                        cost = len(json.dumps(row, ensure_ascii=True))
+                    except Exception as error:
+                        self.catalog_issue('context-encode', source, error)
+                        continue
                     if size + cost > 12000: continue
                     rows.append(row); size += cost
                     if len(rows) == 8: break
@@ -1054,8 +1156,17 @@ init 999 python hide:
                         if source in character_seen: continue
                         character_seen.add(source)
                         row = getattr(self, 'character_bindings', {}).get(source)
-                        if row is None or not self.current_speaker(row['characterId'][6:]): continue
-                        cost = len(json.dumps(row, ensure_ascii=True))
+                        if row is None: continue
+                        try:
+                            if not self.current_speaker(row['characterId'][6:]): continue
+                            if invalid_scalar.search(row.get('displayName','')) or any(invalid_scalar.search(t) for t in row.get('evidence',())):
+                                raise ValueError('invalid binding')
+                            cost = len(json.dumps(row, ensure_ascii=True))
+                        except Exception as error:
+                            # A broken character record in a later chapter must
+                            # not strand the page containing its dialogue.
+                            self.catalog_issue('character-binding', source, error)
+                            continue
                         if character_size + cost > 24000: continue
                         character_rows.append(row); character_size += cost
                         if len(character_rows) == 64: break
@@ -1069,6 +1180,11 @@ init 999 python hide:
                     if not isinstance(text, string_type): return
                     if len(text) > 6000:
                         self.catalog_skipped += 1
+                    elif invalid_scalar.search(text):
+                        # A lone surrogate would make GetString fail on the
+                        # receiving side. Never change the key to a replacement
+                        # character or report a clean scan for this chapter.
+                        self.catalog_issue('invalid-unicode', text, ValueError('invalid unicode'))
                     elif self.valid(re.sub(r'\[[^\]]*\]|\{[^}]*\}', '', text)):
                         if active_source: self.catalog_active_sources.add(text)
                         if text not in self.catalog_set:
@@ -1137,7 +1253,10 @@ init 999 python hide:
                             todo.append((node, id(node) in selected_roots or self.catalog_language_selected(getattr(node, 'language', None))))
                     except Exception as error: self.catalog_issue('translation-roots', node, error)
                     yield None
+                visits = 0
                 while todo and len(marked) < 1000000:
+                    visits += 1
+                    if visits % 128 == 0: yield None
                     node, is_active = todo.pop()
                     if node is None or id(node) in marked: continue
                     marked.add(id(node))
@@ -1165,17 +1284,25 @@ init 999 python hide:
                 extras, data_candidates = [], []
                 self.catalog_flags = set()
                 images = set()
+                watch = type(nodes) in (tuple, list) and nodes is getattr(script, 'all_stmts', None)
+                blocks = []
                 for index, entry in enumerate(nodes):
                     if index % 64 == 0: yield None
-                    if type(entry).__name__ in ('If','SLIf'):
-                        for test, block in getattr(entry, 'entries', ()):
-                            RenpyDataCandidates.condition_inputs(test, self.catalog_flags)
-                    if type(entry).__name__ in ('Define', 'Default') and getattr(entry, 'varname', None):
-                        self.catalog_flags.add(entry.varname)
-                    if type(entry).__name__ == 'Image':
-                        name = getattr(entry, 'imgname', None)
-                        if isinstance(name, (tuple, list)) and all(isinstance(part, string_type) for part in name):
-                            images.add(' '.join(name))
+                    if watch and index % 128 == 0:
+                        blocks.append(hash(tuple(id(item) for item in nodes[index:index+128])))
+                    try:
+                        if type(entry).__name__ in ('If','SLIf'):
+                            for test, block in getattr(entry, 'entries', ()):
+                                RenpyDataCandidates.condition_inputs(test, self.catalog_flags)
+                        if type(entry).__name__ in ('Define', 'Default') and getattr(entry, 'varname', None):
+                            self.catalog_flags.add(entry.varname)
+                        if type(entry).__name__ == 'Image':
+                            name = getattr(entry, 'imgname', None)
+                            if isinstance(name, (tuple, list)) and all(isinstance(part, string_type) for part in name):
+                                images.add(' '.join(name))
+                    except Exception as error:
+                        self.catalog_issue('condition-metadata', entry, error)
+                self.catalog_blocks = blocks
                 for node in itertools.chain(self.walk_story([script.namemap.get('start')], 3000), nodes):
                     if id(node) in seen or id(node) in self.nonoriginal_nodes:
                         yield None
@@ -1185,6 +1312,9 @@ init 999 python hide:
                         filename = getattr(node, 'filename', '')
                         if not isinstance(filename, string_type): raise TypeError('node filename')
                         filename = filename.replace('\\', '/')
+                        if invalid_scalar.search(filename):
+                            self.catalog_issue('invalid-filename', node, ValueError('invalid unicode'))
+                            filename = invalid_scalar.sub(u'\ufffd', filename)
                     except Exception as error:
                         self.catalog_issue('node-source', node, error)
                         continue
@@ -1197,24 +1327,33 @@ init 999 python hide:
                     # Arbitrary Python/screen data and interpolation arguments
                     # remain unproven and wait for their own runtime evidence.
                     active_source = isinstance(node, (renpy.ast.Say, renpy.ast.Menu))
-                    for text in self.catalog_node_texts(node):
-                        if not isinstance(text, string_type): continue
-                        add(text, active_source)
-                        yield None
+                    try:
+                        for text in self.catalog_node_texts(node):
+                            if not isinstance(text, string_type): continue
+                            add(text, active_source)
+                            yield None
+                    except Exception as error:
+                        self.catalog_issue('node-text', node, error)
                     data_file = filename.split('/game/', 1)[-1]
                     if data_file.startswith('game/'): data_file = data_file[5:]
                     if len(data_file) > 512 or ':' in data_file or any(part in ('', '.', '..') for part in data_file.split('/')): data_file = ''
-                    for offset, text in self.node_data_rows(node, filename):
-                        if text not in images:
-                            data_candidates.append((text, data_file, max(1, getattr(node, 'linenumber', 1) or 1) + offset - 1))
-                        yield None
+                    try:
+                        for offset, text in self.node_data_rows(node, filename):
+                            if text not in images:
+                                data_candidates.append((text, data_file, max(1, getattr(node, 'linenumber', 1) or 1) + offset - 1))
+                            yield None
+                    except Exception as error:
+                        self.catalog_issue('node-data', node, error)
                     extras.append(node)
                     yield None
                 for text, filename, line in data_candidates:
-                    if not RenpyDataCandidates.is_known_test(text, self.catalog_flags):
-                        add(text, True)
-                        if text in self.catalog_set:
-                            self.catalog_data_origins.setdefault(text, [filename, line])
+                    try:
+                        if not RenpyDataCandidates.is_known_test(text, self.catalog_flags):
+                            add(text, True)
+                            if text in self.catalog_set:
+                                self.catalog_data_origins.setdefault(text, [filename, line])
+                    except Exception as error:
+                        self.catalog_issue('data-candidate', text, error)
                     yield None
                 if getattr(self, 'dialogue_roles_requested', False) or getattr(self, 'character_bindings_requested', False):
                     for step in self.collect_dialogue_speakers(nodes): yield None
@@ -1253,13 +1392,20 @@ init 999 python hide:
                 # Only the game thread reads engine AST objects. Small batches
                 # allow UI and the transport to start before a large scan ends.
                 clock = getattr(time, 'perf_counter', getattr(time, 'clock', time.time))
-                if budget is None: budget = 0.002 if getattr(self, 'dialogue_roles_requested', False) else 0.004
+                if budget is None:
+                    # Avoid spending the long menu wait on the very small
+                    # budget reserved for live dialogue. All AST access stays
+                    # on the game thread, within the normal 4 ms scan budget.
+                    busy = getattr(self, 'current_say', '') or getattr(self, 'choice_group', None)
+                    budget = 0.002 if busy and getattr(self, 'dialogue_roles_requested', False) else 0.004
                 deadline = clock() + budget
                 with self.lock:
                     if self.catalog_iter is None: return
+                    steps = 0
                     try:
-                        for unused in range(65536):
+                        while steps < 65536:
                             next(self.catalog_iter)
+                            steps += 1
                             if clock() >= deadline: break
                     except StopIteration:
                         self.dialogue_roles_ready = True
@@ -1269,6 +1415,8 @@ init 999 python hide:
                         self.catalog_issue('catalog-scan', None, error)
                         self.dialogue_roles_ready = True
                         self.catalog_iter = None
+                    finally:
+                        self.catalog_work = getattr(self, 'catalog_work', 0) + steps
 
             def reset_desktop_lookup(self):
                 self.desktop_owned = set()
@@ -1581,9 +1729,104 @@ init 999 python hide:
                     self.opening_active = weakref.ref(widget)
                 return row
 
+            def engine_export(self, name):
+                # The real Python package imported in this private scope is
+                # distinct from the object called renpy in the game's store.
+                exports = getattr(renpy, 'exports', None)
+                return getattr(exports, name, None) or getattr(renpy, name, None)
+
+            def engine_flag(self, name):
+                query = self.engine_export(name)
+                try: return bool(query and query())
+                except (AttributeError, TypeError, RuntimeError, IndexError): return False
+
+            def current_screen(self, name):
+                query = self.engine_export('get_screen')
+                try: return query(name) if query else None
+                except (AttributeError, TypeError, RuntimeError, KeyError, IndexError): return None
+
+            def picture_action(self, button):
+                # Only the engine's own typed menu actions, paired idle/hover
+                # artwork and an unambiguous matching purpose. Never call an
+                # action, predict a screen, or infer controls from a filename.
+                action = getattr(button, 'action', None)
+                if action is None: action = getattr(button, 'clicked', None)
+                store = getattr(renpy, 'store', None)
+                states = getattr(button, 'state_children', None)
+                if not isinstance(states, dict) or action is None or store is None: return None
+                idle = getattr(states.get('idle_'), 'filename', None)
+                hover = getattr(states.get('hover_'), 'filename', None)
+                if not isinstance(idle, string_type) or not isinstance(hover, string_type): return None
+                idle, hover = idle.replace('\\', '/').lower(), hover.replace('\\', '/').lower()
+                if len(idle) > 512 or idle.rpartition('/')[0] != hover.rpartition('/')[0]: return None
+                match = re.match(r'^(start|load|cont|options?|opt|settings|prefs|preferences|quit|exit|help|about|gallery)(?:[-_ ]?(?:btn|button))?([-_ ])idle\.(png|webp|jpe?g)$', idle.rsplit('/', 1)[-1])
+                if not match or idle[:idle.rfind(match.group(2)+'idle.')]+match.group(2)+'hover.'+match.group(3) != hover: return None
+                key = match.group(1)
+                if type(action) is getattr(store, 'Start', None) and getattr(action, 'label', None) == 'start':
+                    return 'start' if key == 'start' else None
+                if type(action) is getattr(store, 'Quit', None):
+                    return key if key in ('quit','exit') else None
+                if type(action) is not getattr(store, 'ShowMenu', None): return None
+                target = getattr(action, 'screen', None)
+                if target == 'load' and key in ('cont','load'): return 'load'
+                if target in ('preferences','options','settings'):
+                    if key in ('opt','option','options'): return 'options'
+                    if key in ('prefs','preferences'): return 'preferences'
+                    if key == 'settings': return key
+                if target in ('help','about','gallery') and key == target: return key
+                return None
+
+            def picture_hint(self, button, rendered, st, at):
+                if self.drawing_picture: return rendered
+                w, h = rendered.get_size()
+                if not (28 <= h <= 240 and 4*h <= w <= 2048): return rendered
+                screen = self.current_screen('main_menu')
+                if screen is None or self.current_screen('choice') is not None: return rendered
+                # Restrict to direct controls of the active title screen.
+                children = getattr(getattr(screen, 'child', None), 'children', ())
+                if not any(child is button for child in children): return rendered
+                action = self.picture_action(button)
+                if action is None: return rendered
+                self.picture_buttons[button] = True
+                if not self.enabled or not self.picture_labels: return rendered
+                label = self.picture_labels.get(action)
+                if not label or not self.font: return rendered
+                import renpy.display.render as drawing
+                self.drawing_picture = True
+                try:
+                    size = min(36, int(h * .46), int(w * .21 / len(label)))
+                    if size < 14: return rendered
+                    fg = renpy.text.text.Text(label, substitute=False, style='default', font=self.font, size=size,
+                        color='#ffffff', outlines=[(2,'#112433',0,0)], slow=False)
+                    badge = drawing.render(fg, w // 4, h, st, at)
+                    bw, bh = badge.get_size()
+                    if bw <= 0 or bw > w // 4 or bh <= 0 or bh > h: return rendered
+                    result = drawing.Render(w,h)
+                    result.blit(rendered,(0,0))
+                    result.blit(badge,(int(w-bw-max(5,h//6)),int((h-bh)//2)),focus=False)
+                    return result
+                finally:
+                    self.drawing_picture = False
+
+            def inspect_choices(self):
+                # Run on the Ren'Py thread. The pipe worker sees plain
+                # strings, never a live displayable, script, or player action.
+                screen = self.current_screen("choice")
+                if screen is None: return None
+                try:
+                    items = getattr(screen, "scope", {}).get('items', ())
+                    if not 2 <= len(items) <= 64: return None
+                    choices = [getattr(item, 'caption', None) for item in items]
+                    if not all(isinstance(s, string_type) and s.strip() and len(s) <= 600 for s in choices): return None
+                    preceding = getattr(renpy.store, '_last_say_what', '')
+                    return {'options': choices, 'question': preceding[:1200] if isinstance(preceding, string_type) else '',
+                            'linearPrevious': getattr(self, 'choice_contexts', {}).get(tuple(choices), [])}
+                except (AttributeError, TypeError, KeyError, IndexError, RuntimeError):
+                    return None
+
             def opening_render(self, widget, width, height, st, at):
                 source = self.say_widgets.get(widget)
-                if not source or not self.enabled or getattr(renpy, 'predicting', lambda: False)():
+                if not source or not self.enabled or self.engine_flag('predicting'):
                     return self.original_render(widget, width, height, st, at)
                 self.opening_frame()
                 row = self.opening_row(widget, source)
@@ -1591,7 +1834,7 @@ init 999 python hide:
                     target, attributed = self.character_runtime_text(widget, source, set())
                     if not attributed:
                         target = self.resolve(source, set())
-                skip = getattr(renpy, 'is_skipping', lambda: False)() or getattr(config, 'skipping', False) or any(age >= 24 for age in self.opening_keys.values())
+                skip = self.engine_flag('is_skipping') or getattr(config, 'skipping', False) or any(age >= 24 for age in self.opening_keys.values())
                 def record(kind, ms=0):
                     if len(self.opening_pages) < 512:
                         self.opening_pages.append({'result': kind, 'ms': ms, 'text': source, 'ready': target != source})
@@ -1627,7 +1870,7 @@ init 999 python hide:
                 page_class = getattr(renpy.store, 'FilePageNameInputValue', None)
                 page = None
                 if page_class is not None and type(value) is page_class:
-                    active = getattr(renpy, 'get_editable_input_value', None)
+                    active = self.engine_export('get_editable_input_value')
                     if active is not None:
                         current, editing = active()
                         if current is value and editing: return text
@@ -1674,7 +1917,56 @@ init 999 python hide:
                 rendered[index] = result.replace('{', '{{')
                 return rendered
 
+            def menu_control_text(self, displayable, value, keys):
+                if not self.enabled or not isinstance(value, string_type) or len(value) > 128 or '\n' in value or '\r' in value:
+                    return None
+                label = value.strip()
+                # Only paired display tags around the entire caption. The
+                # original Text payload, actions and interpolation are untouched.
+                prefix, suffix = 0, len(value)
+                if '{' in value:
+                    if value in self.cache or value in getattr(self, 'startup_exact', {}): return None
+                    for unused in range(6):
+                        candidate = value[prefix:suffix]
+                        match = re.match(r'^\s*\{(b|i|u|s|color|size)(=[^{}[\]\r\n]{1,20})?\}', candidate)
+                        if not match: break
+                        tag, argument = match.groups()
+                        if tag == 'color':
+                            if not argument or not re.match(r'^=#[0-9a-fA-F]{3,8}$', argument): return None
+                        elif tag == 'size':
+                            if not argument or not re.match(r'^=[+-]?\d{1,3}%?$', argument): return None
+                        elif argument: return None
+                        end = '{/' + tag + '}'
+                        if not candidate.rstrip().endswith(end): return None
+                        suffix = prefix + len(candidate.rstrip()) - len(end)
+                        prefix += match.end()
+                    label = value[prefix:suffix].strip()
+                    if not label or any(c in label for c in '{}[]'): return None
+                target = self.menu_labels.get(label.lower())
+                if not target or displayable in self.say_widgets or displayable in self.speaker_widgets:
+                    return None
+                # Only Ren'Py's dedicated menu styles. Never infer a menu from
+                # the spelling of the caption, or from a generic choice button.
+                style = getattr(displayable, 'style', None)
+                name = getattr(style, 'name', None) or getattr(style, 'parent', None)
+                if isinstance(name, (tuple, list)) and name: name = name[0]
+                if not isinstance(name, string_type) or 'choice' in name: return None
+                if name not in ('navigation_button_text','quick_button_text','return_button_text',
+                                'confirm_button_text','radio_button_text','check_button_text',
+                                'page_button_text','help_button_text','game_menu_label_text','check_label_text'):
+                    # Themed navigation can supply a custom prefix. Require
+                    # the main menu itself, not a similarly named variable.
+                    if not name.endswith('_button_text') or self.current_screen('main_menu') is None or self.current_screen('choice') is not None:
+                        return None
+                keys.add(value)
+                visible = value[prefix:suffix]
+                if len(self.menu_seen) < 96 and visible not in self.menu_seen:
+                    self.menu_seen.add(visible); self.menu_hits.append(visible)
+                return value[:prefix] + visible.replace(label, target, 1) + value[suffix:]
+
             def tokenize(self, displayable, text):
+                if getattr(self, 'drawing_picture', False):
+                    return self.original_tokenize(displayable, text)
                 if isinstance(displayable, renpy.display.behavior.Input):
                     return self.original_tokenize(displayable, self.input_default_text(displayable, text))
                 if getattr(displayable, 'tokenized', False) or self.layout_only(displayable):
@@ -1689,9 +1981,9 @@ init 999 python hide:
                     text = [''.join(text)]
                 authored = self.say_widgets.get(displayable)
                 if self.enabled and authored:
-                    self.current_say = authored
-                    if getattr(renpy, 'predicting', lambda: False)():
+                    if self.engine_flag('predicting'):
                         return self.original_tokenize(displayable, text)
+                    self.current_say = authored
                     row = self.opening_row(displayable, authored)
                     if not row['swapped'] and row['initial_target'] is not None and len(text) == 1:
                         target = row['initial_target']
@@ -1730,6 +2022,9 @@ init 999 python hide:
                         attributed = translated is not None
                         if not attributed:
                             translated, attributed = self.character_runtime_text(displayable, value, keys)
+                            if not attributed and not authored and not legacy_source and self.menu_labels:
+                                menu = self.menu_control_text(displayable, value, keys)
+                                if menu is not None: translated, attributed = menu, True
                             if not attributed: translated = self.resolve(value, keys)
                         if authored and value == authored and value == translated and getattr(displayable, 'slow', None) is not False:
                             self.slow_pages[displayable] = authored
@@ -1898,6 +2193,8 @@ init 999 python hide:
                     return False
 
             def set_text(self, displayable, text, scope=None, substitute=False, update=True):
+                if getattr(self, 'drawing_picture', False):
+                    return self.original_set_text(displayable, text, scope, substitute, update)
                 if (isinstance(displayable, renpy.display.behavior.Input) and getattr(displayable, 'editable', False)
                     and getattr(displayable, 'shown', False) and getattr(displayable, 'value', None) is None):
                     self.edited_inputs[displayable] = True
@@ -1939,7 +2236,7 @@ init 999 python hide:
                 return result
 
             def tags(self, displayable, tokens):
-                if isinstance(displayable, renpy.display.behavior.Input) or self.layout_only(displayable):
+                if getattr(self, 'drawing_picture', False) or isinstance(displayable, renpy.display.behavior.Input) or self.layout_only(displayable):
                     return self.original_tags(tokens) if self.tags_static else self.original_tags(displayable, tokens)
                 keys = set(self.dependencies.get(displayable, self.scopes.get(displayable, (None, set()))[1]))
                 prepared = self.pretranslated.get(displayable, set())
@@ -2315,6 +2612,9 @@ init 999 python hide:
                     self.current_say = self.say_widgets.get(widget, '') if widget is not None else ''
                 except (AttributeError, TypeError):
                     pass
+                group = self.inspect_choices() if self.enabled else None
+                with self.lock:
+                    self.choice_group = group if self.enabled else None
                 latest_language = getattr(renpy.game.preferences, 'language', None)
                 if latest_language != self.active_text_language:
                     with self.lock:
@@ -2334,13 +2634,8 @@ init 999 python hide:
                 if self.enabled and self.catalog_marked and current != self.last_current:
                     self.last_current = current
                     root = renpy.game.script.namemap.get(current)
-                    texts = []
-                    for node in self.walk_story([root], 800):
-                        for text in self.catalog_node_texts(node):
-                            if self.valid(text):
-                                texts.append(text)
-                        if len(texts) >= 96: break
-                    with self.lock: self.ahead = list(collections.OrderedDict.fromkeys(texts))[:96]
+                    texts = self.route_texts(root)
+                    with self.lock: self.ahead = texts
                 with self.lock:
                     changed, all_text = self.changed, self.refresh_all
                     self.changed, self.refresh_all = set(), False
@@ -2351,6 +2646,9 @@ init 999 python hide:
                             renpy.display.render.redraw(displayable, 0)
                 if not changed and not all_text:
                     return
+                if all_text:
+                    for button in list(getattr(self, 'picture_buttons', {})):
+                        renpy.display.render.redraw(button, 0)
                 for displayable, entry in list(self.scopes.items()):
                     if self.enabled and displayable in self.slow_pages: continue
                     if all_text or entry[1].intersection(changed):
@@ -2483,6 +2781,19 @@ init 999 python hide:
                     return data.request(request)
                 with self.lock:
                     op = request.get('op')
+                    if op in ('translationPrepare', 'translationDisable'):
+                        self.menu_labels.clear(); self.menu_seen.clear(); self.menu_hits = []
+                        self.picture_labels = {}
+                        self.choice_group = None
+                    if op in ('translationEnable','translationPoll') and isinstance(request.get('pictureLabels'),dict) and request.get('epoch',self.epoch) == self.epoch:
+                        self.picture_labels = dict((k,v) for k,v in list(request['pictureLabels'].items())[:24]
+                            if isinstance(k,string_type) and isinstance(v,string_type) and 0 < len(v) <= 8 and not any(c in v for c in '{}[]\r\n'))
+                        self.refresh_all = True
+                    if op in ('translationEnable', 'translationPoll') and isinstance(request.get('menuLabels'), dict) and request.get('epoch', self.epoch) == self.epoch:
+                        self.menu_labels = dict((k, v) for k, v in list(request['menuLabels'].items())[:96]
+                            if isinstance(k, string_type) and 0 < len(k) <= 48 and isinstance(v, string_type) and 0 < len(v) <= 64)
+                        self.menu_seen.clear(); self.menu_hits = []
+                        self.refresh_all = True
                     if op in ('translationEnable', 'translationPoll') and 'openingHealthy' in request:
                         self.opening_keep = request.get('openingKeep', '')
                         self.opening_policy = bool(request['openingHealthy']) if request.get('liveFill', True) else None
@@ -2574,6 +2885,7 @@ init 999 python hide:
                             # unaffected targets retain their existing paging.
                             response = {'texts': [], 'next': 0, 'total': len(self.catalog) if request.get('bulkContexts') else 0, 'scanning': True, 'skipped': 0,
                                 'epoch': self.epoch, 'catalogComplete': False, 'catalogErrorCount': self.catalog_error_count}
+                            response['scanWork'] = getattr(self, 'catalog_work', 0)
                             response.update(self.context_fields([]))
                             return response
                         wide = request.get('bulkContexts') is True
@@ -2588,6 +2900,8 @@ init 999 python hide:
                         need_roles = getattr(self, 'dialogue_roles_requested', False)
                         known_bindings = self.character_bindings if getattr(self, 'character_bindings_requested', False) else {}
                         limit = 256 if wide and (need_roles or known_bindings) else 512
+                        if 'maxRows' in request:
+                            limit = max(1, min(limit, int(request['maxRows'])))
                         for text in self.catalog[offset:offset + limit]:
                             if texts and len(texts) % 8 == 0 and clock() >= page_deadline: break
                             cost = len(json.dumps(text, ensure_ascii=True))
@@ -2616,7 +2930,8 @@ init 999 python hide:
                             texts.append(text)
                             size += cost
                         response = {'texts': texts, 'next': offset + len(texts), 'total': len(self.catalog), 'scanning': self.catalog_iter is not None, 'skipped': self.catalog_skipped, 'sourceLanguage': self.source_language, 'skippedByLanguage': len(self.language_excluded), 'epoch': self.epoch, 'activeSourceTexts': [text for text in texts if text in self.catalog_active_sources]}
-                        response.update({'catalogComplete': self.catalog_finished and self.catalog_error_count == 0,
+                        response.update({'scanWork': getattr(self, 'catalog_work', 0),
+                            'catalogComplete': self.catalog_finished and self.catalog_error_count == 0,
                             'catalogErrorCount': self.catalog_error_count, 'catalogErrors': list(self.catalog_errors)})
                         response['dataCandidates'] = [[i] + self.catalog_data_origins[text] for i, text in enumerate(texts) if text in self.catalog_data_origins]
                         response.update({'nameOriginContract': 'fusion-display-names-1', 'nameOriginEngine': 'renpy',
@@ -2632,15 +2947,9 @@ init 999 python hide:
                         for text in texts:
                             self.pending.pop(text, None)
                         response = {'bulkCatalogPages': True, 'desktopCandidates': self.desktop_poll(request), 'revealReport': self.take_reveal_report(), 'sourcePaths': {t: ('renpy.say' if t == self.current_say else 'renpy.tokenize') for t in texts}, 'epoch': self.epoch, 'texts': texts, 'currentMessage': self.current_say, 'ahead': self.ahead, 'activeTextLanguage': self.locale_language(self.active_text_language)}
-                        try:
-                            screen = renpy.get_screen("choice")
-                            scope = getattr(screen, "scope", {}) if screen else {}
-                            choices = [getattr(item, 'caption', None) for item in scope.get('items', [])]
-                            if 2 <= len(choices) <= 64 and all(isinstance(s, string_type) and len(s) <= 600 for s in choices):
-                                preceding = getattr(renpy.store, '_last_say_what', '')
-                                response['choiceGroup'] = {'options': choices, 'question': preceding[:1200] if isinstance(preceding, string_type) else '', 'linearPrevious': getattr(self, 'choice_contexts', {}).get(tuple(choices), [])}
-                        except (AttributeError, TypeError):
-                            pass
+                        if self.enabled and self.choice_group:
+                            response['choiceGroup'] = self.choice_group
+                        response['menuHits'], self.menu_hits = self.menu_hits, []
                         response['observedDisplay'] = list(self.display_observations)
                         self.display_observations.clear()
                         response.update(self.context_fields(texts + self.ahead))
@@ -2809,6 +3118,14 @@ init 999 python hide:
                 return original_say_event(self, ev, x, y, st)
             renpy.display.behavior.SayBehavior.event = say_event
         renpy.text.text.Text.render = render_say
+        picture_type = getattr(renpy.display.behavior, 'ImageButton', None)
+        if picture_type is not None and callable(getattr(picture_type, 'render', None)):
+            original_picture_render = picture_type.render
+            def render_picture(self, width, height, st, at):
+                rendered = original_picture_render(self, width, height, st, at)
+                try: return bridge.picture_hint(self, rendered, st, at)
+                except Exception: return rendered
+            picture_type.render = render_picture
         renpy.text.text.Text.tokenize = tokenize
         renpy.text.text.Text.set_text = set_text
         renpy.text.text.Text.apply_custom_tags = TextTags()

@@ -9,6 +9,8 @@ internal sealed class TranslationContentSettings
     public bool CharacterGenderEnhancementEnabled { get; set; }
     public bool ChoiceContextEnabled { get; set; }
     public bool TranslateBundledByDefault { get; set; }
+    public int OfflineBatchSize { get; set; }
+    public int BackgroundBatchSize { get; set; }
     public SourceLanguageMode SourceLanguage { get; set; } = SourceLanguageMode.Auto;
     public string[] SourceLanguages { get; set; } = ["en", "ja"];
     public TranslationStyle TranslationStyle { get; set; } = TranslationStyle.GameLocalization;
@@ -23,6 +25,7 @@ internal sealed class TranslationContentSettings
     internal static TranslationContentSettings From(ApiSettings s) => new()
     {
         TargetLanguage=FusionConfiguration.NormalizeLanguage(s.TargetLanguage),
+        OfflineBatchSize=GameBatchPolicy.Normalize(s.OfflineBatchSize),BackgroundBatchSize=GameBatchPolicy.Normalize(s.BackgroundBatchSize),
         CharacterGenderEnhancementEnabled=s.CharacterGenderEnhancementEnabled,
         ChoiceContextEnabled=s.ChoiceContextEnabled,TranslateBundledByDefault=s.TranslateBundledByDefault,
         SourceLanguage=s.SourceLanguage,SourceLanguages=TranslationLanguagePolicy.Normalize(s.SourceLanguages),
@@ -33,6 +36,8 @@ internal sealed class TranslationContentSettings
     internal void ApplyTo(ApiSettings s)
     {
         s.TargetLanguage=FusionConfiguration.NormalizeLanguage(TargetLanguage);
+        s.OfflineBatchSize=GameBatchPolicy.Normalize(OfflineBatchSize);
+        s.BackgroundBatchSize=GameBatchPolicy.Normalize(BackgroundBatchSize);
         s.CharacterGenderEnhancementEnabled=CharacterGenderEnhancementEnabled;
         s.CharacterGenderEnhancementEpoch=CharacterGenderEnhancementPolicy.Current;
         s.ChoiceContextEnabled=ChoiceContextEnabled;s.TranslateBundledByDefault=TranslateBundledByDefault;

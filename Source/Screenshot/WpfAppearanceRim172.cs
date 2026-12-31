@@ -20,7 +20,8 @@ internal sealed partial class WpfAppearanceEditor168
           <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="KeyboardFocus" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers>
         </ControlTemplate>
         """);
-    private LibraryRimSettings Rim=>LibraryRimSettings.Normalize(EditingBorder.Rim);
+    // Resolve always returns a normalized profile, including its rim.
+    private LibraryRimSettings Rim=>EditingBorder.Rim!;
     private void AddRimControls()
     {
         bool Sea()=>!Rim.HideBorder && EditingBorder.Mode==LibraryRunningBorder.ThinStream;
@@ -61,7 +62,7 @@ internal sealed partial class WpfAppearanceEditor168
         row.Children.Add(slider);row.Children.Add(value);C.Grid.SetColumn(value,1);row.Children.Add(reset);C.Grid.SetColumn(reset,2);
         bool primary=id is "RimWidth" or "SeaAmplitude" or "WaveWidth" or "SunlightWidth" or "GlassStrength";
         var block=Row(primary?controls:advanced,label,row);
-        updates.Add(()=>{block.Visibility=visible()?W.Visibility.Visible:W.Visibility.Collapsed;slider.Value=read();value.Text=read().ToString("0.##",UiLanguage.DisplayCulture);reset.ToolTip=UiLanguage.Text("恢复默认");W.Automation.AutomationProperties.SetName(reset,UiLanguage.Text("恢复默认")+" "+UiLanguage.Text(label));W.Automation.AutomationProperties.SetName(slider,UiLanguage.Text(label));});
+        updates.Add(()=>{block.Visibility=visible()?W.Visibility.Visible:W.Visibility.Collapsed;var current=read();slider.Value=current;value.Text=current.ToString("0.##",UiLanguage.DisplayCulture);reset.ToolTip=UiLanguage.Text("恢复默认");W.Automation.AutomationProperties.SetName(reset,UiLanguage.Text("恢复默认")+" "+UiLanguage.Text(label));W.Automation.AutomationProperties.SetName(slider,UiLanguage.Text(label));});
         slider.ValueChanged+=(_,_)=>{if(updating)return;SetEditingRim(write(slider.Value));value.Text=slider.Value.ToString("0.##",UiLanguage.DisplayCulture);RimChanged();};
         slider.PreviewMouseWheel+=(_,e)=>{WpfScrollRouting.RouteToParent(slider,e);e.Handled=true;};
     }

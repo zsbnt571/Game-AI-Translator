@@ -270,7 +270,8 @@ internal sealed class WpfGameTextSamples : C.StackPanel, IDisposable
 
     internal static Sample[] Read(GameInfo game, ApiSettings settings, CancellationToken token) =>
         ReadLines(game, settings, token, false);
-    private static Sample[] ReadLines(GameInfo game, ApiSettings settings, CancellationToken token, bool includeRuntime)
+    internal static Sample[] ReadLines(GameInfo game, ApiSettings settings, CancellationToken token, bool includeRuntime,
+        IReadOnlySet<string>? encountered=null)
     {
         var catalog = includeRuntime && !OfflineTranslationCapabilities.Inspect(game).CanRead
             ? null : CatalogTranslationPreparation.ReadCatalog(game, settings, token);
@@ -323,6 +324,9 @@ internal sealed class WpfGameTextSamples : C.StackPanel, IDisposable
                     distinct.TryAdd(pair.Key,new(pair.Key,pair.Value,UiLanguage.Text("当前方案的本地译文缓存"),"",false));
             }
         var store=TranslationWorkspaceStore.For(game.ExePath,settings);
+        if(encountered is {Count:>0}&&catalog is not null&&CatalogTranslationPreparation.SupportsSelection(game))
+            foreach(string text in RuntimeCatalogSelection.Additional(catalog,settings,encountered,store,token))
+                distinct.TryAdd(text,new(text,cache.GetValueOrDefault(text,""),UiLanguage.Text("本次游戏已遇到"),"",true));
         var receipts=TranslationFallbackReceipts.Read(store);
         var issues=store.Issues().GroupBy(i=>i.Source,StringComparer.Ordinal).ToDictionary(g=>g.Key,g=>g.Last(),StringComparer.Ordinal);
         var branches=catalog?.SourceCatalog?.LanguageBranches??(catalog is null?[]:CatalogLanguageBranches.FromEntries(catalog.Entries));
@@ -416,14 +420,16 @@ internal sealed class WpfGameTextSamples : C.StackPanel, IDisposable
         try
         {
             var settings = ApiSettingsSnapshot.Copy(profile(path));
+            var witnessed=missingView&&paths.Length==1&&encountered.Count>0&&
+                StringComparer.OrdinalIgnoreCase.Equals(path,currentGame())?encountered:null;
             var value = await Task.Run(() =>
             {
                 var game = GameDetector.Detect(path);
-                return (lines: ReadLines(game, settings, request.Token, review is not null), pref: GameFontSettings.Read(path),
+                return (lines: ReadLines(game, settings, request.Token, review is not null,witnessed), pref: GameFontSettings.Read(path),
                     support: GameFontCapabilities.ForGame(game), access: review is null ? null : OfflineTranslationCapabilities.Inspect(game), game);
             }, request.Token);
             if (request.IsCancellationRequested || disposed) return;
-            all = encountered.Count==0 ? value.lines : value.lines.OrderByDescending(line=>encountered.Contains(line.Source)).ToArray();
+            all = witnessed is null ? value.lines : value.lines.OrderByDescending(line=>witnessed.Contains(line.Source)).ToArray();
             preference = value.pref;
             scannedGame=value.game; scannedSettings=settings;
             if(lines is C.DataGrid)WpfThemeResources.SetButton(scan,"重新读取","refresh");
@@ -526,7 +532,7 @@ internal sealed class WpfGameTextSamples : C.StackPanel, IDisposable
             "可以提前翻"=>"可以选中这句并加入预译。",_=>row.Reason});
         origin.Text = row is null ? "" : string.IsNullOrEmpty(row.File) ? UiLanguage.Text("资源位置未知") : row.File + "  " + row.Location;
         if(row is {Occurrences:>1})origin.Text=string.Format(UiLanguage.Text("同一原文出现 {0:N0} 次"),row.Occurrences)+" · "+origin.Text;
-        if(row is not null && encountered.Contains(row.Source))origin.Text=UiLanguage.Text("本次游戏已遇到")+" · "+origin.Text;
+        if(row is not null && encountered.Contains(row.Source)&&row.File!=UiLanguage.Text("本次游戏已遇到"))origin.Text=UiLanguage.Text("本次游戏已遇到")+" · "+origin.Text;
     }
     internal void Cancel() { review?.Stop(); var prior = operation; operation = null; prior?.Cancel(); if (!disposed) scan.IsEnabled = games.SelectedIndex >= 0; }
     public void Dispose() { disposed = true; Cancel(); review?.Dispose(); }

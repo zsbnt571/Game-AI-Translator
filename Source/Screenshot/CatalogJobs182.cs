@@ -43,6 +43,7 @@ internal sealed class CatalogJobs182 : IDisposable
     private readonly string path;
     private readonly List<CatalogJob182> jobs=[];
     private readonly Dictionary<string,ApiSettings> profiles=[];
+    private readonly Dictionary<string,WeakReference<RpgTranslationSession>> runtimeSelections=[];
     private readonly Func<GameInfo,ApiSettings,CancellationToken,ExperimentalRpgCatalog.Result> read;
     private readonly Func<string,ApiSettings,CancellationToken,Task<string>> translate;
     private Task? worker;
@@ -154,7 +155,8 @@ internal sealed class CatalogJobs182 : IDisposable
          hashes.Distinct(StringComparer.OrdinalIgnoreCase).Count() == hashes.Length);
 
     internal string Enqueue(GameInfo game,ApiSettings settings,string profileId,CatalogJobKind182 kind,
-        IReadOnlyCollection<string>? selectedSources=null,EditionPreparationScope? editionScope=null,bool manuallyRequested=false,decimal? estimatedUsd=null,CatalogEstimate? estimate=null)
+        IReadOnlyCollection<string>? selectedSources=null,EditionPreparationScope? editionScope=null,bool manuallyRequested=false,decimal? estimatedUsd=null,CatalogEstimate? estimate=null,
+        RpgTranslationSession? runtimeSession=null)
     {
         if(kind==CatalogJobKind182.Prepare&&GameNativeLocalization.OnlyVisible(game.ExePath,settings))
             throw new InvalidOperationException(GameNativeLocalization.Notice(settings.TargetLanguage));
@@ -189,6 +191,7 @@ internal sealed class CatalogJobs182 : IDisposable
             string id=Guid.NewGuid().ToString("N");profiles[id]=ApiSettingsSnapshot.Copy(settings);
             jobs.Add(new(id,game,kind,profileId,stamp,settings.Model,settings.TargetLanguage){EstimatedUsd=estimatedUsd,HasEstimateRequest=estimate!=null,EstimatePending=estimate!=null,ManuallyRequested=manuallyRequested||selectedSources!=null||editionScope!=null,Capability=capability,SelectedSourceHashes=scope,EditionScope=editionScope});
             try { Save(); } catch { jobs.RemoveAt(jobs.Count-1); profiles.Remove(id); throw; }
+            if(runtimeSession is not null&&scope is not null)runtimeSelections[id]=new(runtimeSession);
             if(estimate!=null){estimates[id]=estimate;_ = RecordEstimate(id,estimate);}
             if(kind==CatalogJobKind182.Prepare && TranslationQuota.IsPaused)PauseForQuota();
             Start();Notify();return id;
@@ -238,7 +241,7 @@ internal sealed class CatalogJobs182 : IDisposable
             jobs.RemoveAt(index);
             try { Save(); }
             catch { jobs.Insert(index,removed); throw; }
-            profiles.Remove(id);estimates.Remove(id);
+            profiles.Remove(id);estimates.Remove(id);runtimeSelections.Remove(id);
             if(activeId==id)active?.Cancel();
         }
         Notify();
@@ -269,11 +272,13 @@ internal sealed class CatalogJobs182 : IDisposable
         while(true)
         {
             CatalogJob182 job;ApiSettings settings;CancellationToken token;CatalogEstimate? estimate;
+            WeakReference<RpgTranslationSession>? runtime;
             lock(gate)
             {
                 var next=jobs.FirstOrDefault(j=>j.State==CatalogJobState182.Queued);
                 if(disposed||next is null){worker=null;return;}
                 job=next;estimates.Remove(job.Id,out estimate);settings=profiles[job.Id];active=new();activeId=job.Id;token=active.Token;
+                runtimeSelections.TryGetValue(job.Id,out runtime);
                 jobs[jobs.IndexOf(next)]=next with{State=CatalogJobState182.Running,Attempts=next.Attempts+1,Detail="正在核对资源",CountingPending=false,Failed=0,Updated=DateTime.UtcNow};
             }
             TranslationService.CatalogUsageJob.Value=job.Id;
@@ -318,7 +323,7 @@ internal sealed class CatalogJobs182 : IDisposable
                     CatalogVersions182.Capture(job.Game,settings,catalog,"预译前");
                     long notified=-1000;
                     bool countingPending=false;
-                    var result=await CatalogTranslationPreparation.PrepareAsync(job.Game.ExePath,catalog,settings,translate,p=>
+                    var result=await CatalogTranslationPreparation.PrepareWithChoiceRetryAsync(job.Game.ExePath,catalog,settings,translate,p=>
                     {
                         if(countingPending==p.CountingPending && elapsed.ElapsedMilliseconds-notified<250)return;
                         countingPending=p.CountingPending;
@@ -330,7 +335,8 @@ internal sealed class CatalogJobs182 : IDisposable
                             Ready=p.CountingPending?j.Ready:p.Ready,
                             Failed=p.CountingPending?j.Failed:p.Failed,
                             Seconds=job.Seconds+elapsed.Elapsed.TotalSeconds,Detail=p.Status},persist);
-                    },token,job.SelectedSourceHashes?.ToHashSet(StringComparer.OrdinalIgnoreCase),job.EditionScope,gameTitle:job.Game.Name).ConfigureAwait(false);
+                    },token,job.SelectedSourceHashes?.ToHashSet(StringComparer.OrdinalIgnoreCase),job.EditionScope,gameTitle:job.Game.Name,
+                        runtimeSelection:runtime is not null&&CatalogTranslationPreparation.SupportsSelection(job.Game)?runtime:null).ConfigureAwait(false);
                     CatalogVersions182.Capture(job.Game,settings,catalog,"预译后");
                     string textName=job.EditionScope?.EditionName??MixedGameTranslation.Read(job.Game.ExePath).Editions.FirstOrDefault(e=>e.Id==settings.TranslationEditionId)?.Name??settings.Model;
                     GameTranslationFiles.AfterSave(job.Game.ExePath,job.Game.Name,settings,textName);
@@ -352,7 +358,7 @@ internal sealed class CatalogJobs182 : IDisposable
         TranslationQuota.Paused-=PauseForQuota;
         lock(gate)
         {
-            disposed=true;active?.Cancel();estimates.Clear();
+            disposed=true;active?.Cancel();estimates.Clear();runtimeSelections.Clear();
             for(int i=0;i<jobs.Count;i++)
             {
                 if(jobs[i].EstimatePending)jobs[i]=jobs[i] with{EstimatePending=false};

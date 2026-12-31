@@ -11,7 +11,7 @@ namespace ScreenshotTranslationUiTester;
 internal sealed record EmbeddedCatalogSource(string Text,string Kind,string File,string ContentHash,
     string ModuleId,int MethodToken,int Offset,string Sink,string[] DisplayPath);
 
-internal static class UnityManagedDisplayCatalog
+internal static partial class UnityManagedDisplayCatalog
 {
     internal sealed record Limits(int Assemblies=256,int AssemblyBytes=32*1024*1024,int TotalBytes=256*1024*1024,
         int Types=100000,int Methods=200000,int Instructions=4000000,int MethodInstructions=100000,
@@ -54,6 +54,7 @@ internal static class UnityManagedDisplayCatalog
         var watch=Stopwatch.StartNew();var sources=new List<EmbeddedCatalogSource>();var warnings=new List<string>();var issues=new List<CatalogReadIssue>();
         cancellation.ThrowIfCancellationRequested();
         int files=0,bytes=0,types=0,methods=0,instructions=0,textCharacters=0;bool complete=true;
+        var stored=new List<EmbeddedCatalogSource>();var fieldTime=new Stopwatch();int storedChars=0;bool storedLimit=false;
         void Check()
         {
             cancellation.ThrowIfCancellationRequested();
@@ -184,6 +185,29 @@ internal static class UnityManagedDisplayCatalog
                             if(!string.IsNullOrWhiteSpace(display.Literal.Text)&&SinkPath(display.Call,assembly,wrappers,out var sinkPath))
                                 AddSource(display.Literal.Text,display.Literal.Offset,sinkPath,"managed-display-flow-literal");
                     }
+                    // Use the same metadata image, with a separate, short time
+                    // budget. Reserve space for the established passes first.
+                    if(flowPass&&!storedLimit)
+                    {
+                        watch.Stop();fieldTime.Start();
+                        try
+                        {
+                            ReadStored(bodies,assembly,limits,name,hash,()=>
+                            {
+                                cancellation.ThrowIfCancellationRequested();
+                                if(fieldTime.ElapsedMilliseconds>Math.Min(2400,limits.Milliseconds))
+                                    throw new BudgetExceeded("脚本字段显示文字分析达到时间上限");
+                            },source=>
+                            {
+                                if(known.Contains(Key(source)))return;
+                                if(stored.Count>=limits.Entries||source.Text.Length>limits.TextCharacters-storedChars)
+                                    throw new BudgetExceeded("脚本字段显示文字达到本次容量上限");
+                                storedChars+=source.Text.Length;stored.Add(source);
+                            });
+                        }
+                        catch(BudgetExceeded ex){storedLimit=true;Warn(ex.Message,CatalogIssueKind.Limited);}
+                        finally{fieldTime.Stop();watch.Start();}
+                    }
                 }
                 catch(OperationCanceledException){throw;}
                 catch(BudgetExceeded){throw;}
@@ -194,6 +218,18 @@ internal static class UnityManagedDisplayCatalog
         catch(OperationCanceledException){throw;}
         catch(BudgetExceeded ex){Warn(ex.Message,CatalogIssueKind.Limited);}
         catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){Warn("脚本目录未能完整读取");}
+        if(stored.Count!=0)
+        {
+            foreach(var source in sources)known.Add(Key(source));
+            foreach(var source in stored)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if(!known.Add(Key(source)))continue;
+                if(sources.Count>=limits.Entries||source.Text.Length>limits.TextCharacters-textCharacters)
+                {Warn("脚本字段显示文字达到本次容量上限",CatalogIssueKind.Limited);break;}
+                textCharacters+=source.Text.Length;sources.Add(source);
+            }
+        }
         return new(sources.ToArray(),files,warnings.ToArray(),complete){Issues=issues.Distinct().ToArray()};
     }
     private static bool PlatformAssembly(string name)=>name is "mscorlib" or "netstandard" or "System" or "Microsoft.CSharp" or "0Harmony"

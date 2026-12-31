@@ -32,8 +32,24 @@ internal static class GameTerminologyClassification
         RegexOptions.Compiled|RegexOptions.CultureInvariant);
     private static readonly HashSet<string> GenericAddresses = new(StringComparer.Ordinal)
         {"皆","皆々","客","客様","父","母","姉","兄","爺","婆","奥","嬢","旦那","医者","勇者","神","王","先生","お客","店員","兵士","店長","女王","王子","姫","赤","子供","奥方","坊","御主人","主人","誰","通行人","お前"};
+    // Explicit self-introductions of a relation and direct forms of address.
+    // Keep the source clause as evidence. Never infer sex, global family
+    // links, or identity across saves from this context.
+    private static readonly Regex PersonalAddress=new(
+        @"(?:^|[.!?]\s+)(?:(?:My|This is my|Meet my) (?:older |younger |little |big )?(?:brother|sister|father|mother|cousin|uncle|aunt|friend|partner|mentor|teacher)(?: is named | is called |, )|(?:Dr\.|Professor|Captain|Mr\.|Ms\.|Mrs\.) )(?<name>[A-Z][a-z]{2,22})(?=[,!.?](?:\s|$))",
+        RegexOptions.Compiled|RegexOptions.CultureInvariant);
+    internal static IEnumerable<string> RelatedNames(string text)
+    {
+        if(text.Length>2048||text.IndexOf(' ')<0||text.IndexOfAny(['\n','[','{','<','\\'])>=0)yield break;
+        foreach(Match m in PersonalAddress.Matches(text))
+        {
+            string name=m.Groups["name"].Value;
+            if(SpeakerName(name)&&!GenericAddresses.Contains(name))yield return name;
+        }
+    }
     internal static IEnumerable<string> AddressedNames(string text)
     {
+        foreach(string name in RelatedNames(text))yield return name;
         foreach(Match match in AddressedName.Matches(text)){
             var name=match.Groups["name"].Value;
             if(!GenericAddresses.Contains(name))yield return name;
@@ -76,6 +92,11 @@ internal static class GameTerminologyClassification
                 "weapons" => "武器", "armors" => "防具", "skills" => "技能",
                 "states" => "状态", "mapinfos" => "地点", _ => ""
             };
+        if(origin.Kind is "display-field" or "json-string" or "godot-json" or "json-field" &&
+           Regex.Match(at,@"(?:^|[/\.])(?<set>items|skills|weapons|armors|locations|spells)(?:\[\d+\]|[/\.]\d+)[/\.](?:name|display_?name)$",
+               RegexOptions.IgnoreCase|RegexOptions.CultureInvariant) is {Success:true} label)
+            return label.Groups["set"].Value.ToLowerInvariant() switch
+                {"skills" or "spells"=>"技能","locations"=>"地点",_=>"物品"};
         if (origin.Kind != "wolf-database-string") return "";
         string field = Field(origin.Context, "field"), type = Field(origin.Context, "type");
         string typeWords=Regex.Replace(type,@"[_-]"," ");

@@ -83,7 +83,7 @@ internal static class UnitySteamLaunch175
     // A Steam URL is used only for an unambiguous locally installed App ID.
     // The returned handle must be the requested image, never steam.exe or a
     // previously running game. A timeout does not terminate any process.
-    internal static async Task<Process> LaunchAsync(string exe, string appId, CancellationToken cancellation, Action<string>? launch = null, TimeSpan? budget = null, string[]? runtimes = null)
+    internal static async Task<Process> LaunchAsync(string exe, string appId, CancellationToken cancellation, Action<string>? launch = null, TimeSpan? budget = null, string[]? runtimes = null, bool requirePlayerWindow = false)
     {
         string expected = Path.GetFullPath(exe);
         cancellation.ThrowIfCancellationRequested();
@@ -106,12 +106,22 @@ internal static class UnitySteamLaunch175
                 {
                     if (!candidate.HasExited && UnityLaunchBroker175.Matches(path, since, candidate.MainModule?.FileName ?? "", candidate.StartTime.ToUniversalTime()))
                     {
-                        // Steam can replace the first launcher with a fresh
-                        // instance of the same executable. Do not bind the
-                        // connection to a process that already exited.
-                        var remaining=(budget??TimeSpan.FromSeconds(120))-clock.Elapsed;
-                        if(remaining>TimeSpan.FromMilliseconds(300))
-                            await Task.Delay(300,cancellation).ConfigureAwait(false);
+                        if(requirePlayerWindow)
+                        {
+                            // A platform relay may use the same path, remain alive
+                            // for seconds and then hand off to a different PID.
+                            // Keep polling all matching images until one owns a
+                            // responsive game window. Do not guess a startup delay.
+                            if(GameLaunchTiming.ResponsiveWindow(candidate,requirePlayer:true)==IntPtr.Zero)continue;
+                        }
+                        else
+                        {
+                            // Other adapters may need their connection to create
+                            // the first window. Preserve their pre-window handoff.
+                            var remaining=(budget??TimeSpan.FromSeconds(120))-clock.Elapsed;
+                            if(remaining>TimeSpan.FromMilliseconds(300))
+                                await Task.Delay(300,cancellation).ConfigureAwait(false);
+                        }
                         cancellation.ThrowIfCancellationRequested();
                         if(candidate.HasExited)continue;
                         keep = true; return candidate;

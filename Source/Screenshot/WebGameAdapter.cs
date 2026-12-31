@@ -18,12 +18,14 @@ internal static class WebGameAdapter
     internal static string Isolate(string source)=>Resource("ScriptIsolation.js").Replace("/* FUSION_COMPONENT */",source,StringComparison.Ordinal);
     internal static string Renderer(WebGame game)=>Isolate(PreviousRenderer(game));
     private static string PreviousRenderer(WebGame game)=>game.Engine=="Construct 2"?
-        "window.__fusionC2Catalog="+JsonSerializer.Serialize(Construct2TextCatalog.Read(game,CancellationToken.None).Texts)+";\n"+Resource("TranslationPairsHash.js")+"\n"+Resource("Construct2Translation.js"):Resource("ComponentFieldFormats.js")+"\n"+Resource("MenuTranslationParts.js")+"\n"+Resource("GameCharacterRuntimeBridge.js")+"\n"+Resource("GameFontPolicy.js")+"\n"+Resource("TranslationPairsHash.js")+"\n"+(game.Engine=="Construct 3"?"window.__fusionWebEngine='construct3';\n"+Resource("ConstructGameSpeed.js")+"\n":"")+(game.Engine.StartsWith("RPG Maker",StringComparison.Ordinal)?Resource("RpgMakerDataModel.js")+"\n"+Resource("RpgMakerPlayerMovement.js")+"\n"+Resource("RpgMakerGallery.js")+"\n"+Resource("RpgMakerGameSpeed.js")+"\n"+Resource("RpgMakerTranslationBridge.js")+"\n":NovelWebCatalog.IsNovel(game.Engine)?"window.__fusionNovelEngine="+JsonSerializer.Serialize(NovelWebCatalog.Id(game.Engine))+";\n"+Resource("NovelWebTranslation.js")+"\n"+Resource("NovelGameData.js")+"\n"+Resource("NovelStateBridge.js")+"\n":"")+Resource("WebGameTranslation.js");
+        "window.__fusionC2Catalog="+JsonSerializer.Serialize(Construct2TextCatalog.Read(game,CancellationToken.None).Texts)+";\n"+Resource("TranslationPairsHash.js")+"\n"+Resource("Construct2Translation.js"):Resource("ComponentFieldFormats.js")+"\n"+Resource("MenuTranslationParts.js")+"\n"+Resource("GameCharacterRuntimeBridge.js")+"\n"+Resource("GameFontPolicy.js")+"\n"+Resource("TranslationPairsHash.js")+"\n"+(game.Engine==GDevelopCatalog.Engine?"window.__fusionWebEngine='gdevelop';\n"+Resource("GDevelopTranslation.js")+"\n":game.Engine=="Construct 3"?"window.__fusionWebEngine='construct3';\n"+Resource("ConstructGameSpeed.js")+"\n":"")+(game.Engine.StartsWith("RPG Maker",StringComparison.Ordinal)?Resource("RpgMakerDataModel.js")+"\n"+Resource("RpgMakerPlayerMovement.js")+"\n"+Resource("RpgMakerGallery.js")+"\n"+Resource("RpgMakerGameSpeed.js")+"\n"+Resource("RpgMakerTranslationBridge.js")+"\n":NovelWebCatalog.IsNovel(game.Engine)?"window.__fusionNovelEngine="+JsonSerializer.Serialize(NovelWebCatalog.Id(game.Engine))+";\n"+Resource("NovelWebTranslation.js")+"\n"+Resource("NovelGameData.js")+"\n"+Resource("NovelStateBridge.js")+"\n":"")+Resource("WebGameTranslation.js");
     private static string Transport()=>Resource("WebGameTransport.js")+"\n(function(){var t=createFusionWebTransport();if(t){window.__fusionWebTransport=t;}})();\n";
     internal static string Startup(WebGame game)=>Isolate(Transport())+Renderer(game);
     internal static string PayloadHash()=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Isolate(string.Concat(Scripts.Select(Resource))))));
-    private static string PayloadHash(WebGame game)=>game.Engine=="Construct 2"?
+    private static string PayloadHash(WebGame game)=>game.Engine==GDevelopCatalog.Engine?
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(PayloadHash()+Resource("GDevelopTranslation.js")))):game.Engine=="Construct 2"?
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Isolate(Resource("Construct2Translation.js")+Resource("WebGameTransport.js")+Resource("TranslationPairsHash.js"))))):PayloadHash();
+    internal static string AdapterId(WebGame w)=>w.Engine==ElectronDialogueCatalog.Engine?ElectronDialogueCatalog.Id:w.Engine.StartsWith("RPG Maker",StringComparison.Ordinal)?"web-rpg":w.Engine==GDevelopCatalog.Engine?"web-gdevelop":w.Engine=="Construct 2"?"web-construct2":NovelWebCatalog.IsNovel(w.Engine)?"web-"+NovelWebCatalog.Id(w.Engine):"web-construct";
     private static bool IntegrityEnabled(string exe)
     {
         // Respect Electron's integrity fuse. Do not disable it or alter the executable.
@@ -47,9 +49,18 @@ internal static class WebGameAdapter
             if(!json.RootElement.TryGetProperty("main",out var prop)||prop.ValueKind!=JsonValueKind.String)return null;
             string main=WebGameArchive.SafeName(prop.GetString()!);if(!a.Contains(main))return null;
             string entryPrefix=main[..(main.LastIndexOf('/')+1)];
+            if(GDevelopCatalog.Detect(a,host,main) is {} gdPrefix)
+            {
+                bool candidate=host=="NW.js"?main==gdPrefix+"index.html":
+                    host=="Electron"&&File.Exists(archive)&&a.UnreadableEntries==0&&
+                    LooseElectronGameAdapter.Candidate(exe,a,main,gdPrefix)&&!IntegrityEnabled(exe);
+                return new(archive,host,GDevelopCatalog.Engine,gdPrefix,main,null,candidate,
+                    candidate?"剧情文字预译与内嵌显示测试接入":"已识别文字引擎；此启动结构尚未接入");
+            }
             if(NovelWebCatalog.Detect(a,entryPrefix) is {} novel)
             {
-                bool candidate=host=="NW.js"&&main.EndsWith(".html",StringComparison.OrdinalIgnoreCase)||host=="Electron"&&Directory.Exists(archive)&&LooseElectronGameAdapter.Candidate(exe,a,main);
+                bool candidate=host=="NW.js"&&main.EndsWith(".html",StringComparison.OrdinalIgnoreCase)||host=="Electron"&&entryPrefix.Length==0&&LooseElectronGameAdapter.Candidate(exe,a,main)
+                    &&(Directory.Exists(archive)||a.UnreadableEntries==0&&!IntegrityEnabled(exe));
                 return new(archive,host,novel,entryPrefix,main,null,candidate,candidate?"剧情文字预译与内嵌显示测试接入":"已识别文字引擎；此启动结构尚未接入");
             }
             foreach(string core in a.Names.Where(n=>n.EndsWith("js/rmmz_core.js",StringComparison.Ordinal)||n.EndsWith("js/rpg_core.js",StringComparison.Ordinal)).Take(16))
@@ -64,7 +75,19 @@ internal static class WebGameAdapter
                     string code=a.Text(main,1024*1024);
                     var m=Regex.Match(code,"preload\\s*:\\s*(?:\\w+\\.)?(?:join|resolve)\\(\\s*(app\\.getAppPath\\(\\)|__dirname)\\s*,\\s*[\"']([^\"']+)[\"']\\s*\\)");
                     if(m.Success){preload=WebGameArchive.SafeName((m.Groups[1].Value=="__dirname"?main[..(main.LastIndexOf('/')+1)]:"")+m.Groups[2].Value);capable=a.Contains(preload)&&a.Text(preload,1024*1024).Contains("contextBridge",StringComparison.Ordinal)&&!Regex.IsMatch(code,@"sandbox\s*:\s*true");}
-                    if(capable&&IntegrityEnabled(exe))capable=false;
+                    // Loose games use the renderer's existing Node access. The
+                    // preload route only applies to the packed installer.
+                    if(Directory.Exists(archive))
+                    {
+                        capable=prefix.Length==0&&LooseElectronGameAdapter.Candidate(exe,a,main);
+                        preload=null;
+                    }
+                    else
+                    {
+                        if(!capable&&prefix.Length==0&&a.UnreadableEntries==0&&LooseElectronGameAdapter.Candidate(exe,a,main))
+                        {capable=true;preload=null;}
+                        if(capable&&IntegrityEnabled(exe))capable=false;
+                    }
                 }
                 return new(archive,host,engine,prefix,main,preload,capable,capable?"资源包剧情预译与内嵌显示测试接入":"已识别资源包；此启动或安全配置尚未接入");
             }
@@ -90,7 +113,7 @@ internal static class WebGameAdapter
     }
     internal static GameInfo? Game(string exe,string architecture)
     {
-        var w=Detect(exe);return w is null?null:new(exe,Path.GetFileNameWithoutExtension(exe),w.Engine+" / "+w.Host,architecture,w.Detail,w.Candidate?SupportLevel.Candidate:SupportLevel.Planned,Directory.Exists(w.Archive)?w.Archive:Path.GetDirectoryName(w.Archive),w.Candidate?(w.Engine==ElectronDialogueCatalog.Engine?ElectronDialogueCatalog.Id:w.Engine.StartsWith("RPG Maker",StringComparison.Ordinal)?"web-rpg":w.Engine=="Construct 2"?"web-construct2":NovelWebCatalog.IsNovel(w.Engine)?"web-"+NovelWebCatalog.Id(w.Engine):"web-construct"):null);
+        var w=Detect(exe);return w is null?null:new(exe,Path.GetFileNameWithoutExtension(exe),w.Engine+" / "+w.Host,architecture,w.Detail,w.Candidate?SupportLevel.Candidate:SupportLevel.Planned,Directory.Exists(w.Archive)?w.Archive:Path.GetDirectoryName(w.Archive),w.Candidate?AdapterId(w):null);
     }
     private sealed record Ledger(string Exe,string Archive,string Before,string After,string Payload,Dictionary<string,string>? Files=null);
     private static string Record(string exe)=>Path.Combine(Storage(exe),"install.json");
@@ -109,7 +132,7 @@ internal static class WebGameAdapter
         }else if(r.Files is not null)throw new IOException("资源包记录无效。");
         return r;
     }
-    internal static bool IsInstalled(string exe){if(LooseElectronGameAdapter.HasRecord(exe))return LooseElectronGameAdapter.IsInstalled(exe);try{var r=Read(exe);return (r.Payload==PayloadHash()||Detect(exe) is {Engine:"Construct 2"} c2&&r.Payload==PayloadHash(c2))&&Hash(InGame(exe,r.Archive))==r.After&&(r.Files is null||r.Files.All(p=>Hash(InGame(exe,p.Key))==p.Value));}catch{return false;}}
+    internal static bool IsInstalled(string exe){if(LooseElectronGameAdapter.HasRecord(exe))return LooseElectronGameAdapter.IsInstalled(exe);try{var r=Read(exe);return (r.Payload==PayloadHash()||Detect(exe) is {Engine:"Construct 2" or GDevelopCatalog.Engine} specific&&r.Payload==PayloadHash(specific))&&Hash(InGame(exe,r.Archive))==r.After&&(r.Files is null||r.Files.All(p=>Hash(InGame(exe,p.Key))==p.Value));}catch{return false;}}
     internal static string InspectionStamp(string exe)=>exe+"|"+LooseElectronGameAdapter.Stamp(exe)+"|"+string.Join("|",new[]{Record(exe),InGame(exe,"package.nw"),InGame(exe,"resources/app.asar"),InGame(exe,"package.json"),InGame(exe,"package.nw/package.json"),InGame(exe,".fusion-web-start.js"),InGame(exe,"package.nw/.fusion-web-start.js")}.Select(p=>{var f=new FileInfo(p);return f.Exists?f.Length+":"+f.LastWriteTimeUtc.Ticks:"missing";}));
     private static void Stopped(string exe){if(FusionAdapterInstaller.ProcessState(new(exe,"","网页游戏","","",SupportLevel.Candidate,null))!=FusionGameProcessState.Stopped)throw new IOException("请先退出游戏，再准备或恢复翻译。");}
     internal static bool MovedRecord(string exe,bool claim=false)
@@ -175,6 +198,10 @@ internal static class WebGameAdapter
         bool Known(string key,byte[] file)=>ArchivedTranslationComponents.Release(key,Convert.ToHexString(SHA256.HashData(file)))!=null;
         if(!bootstrap.AsSpan().EndsWith(renderer)||
             !(Known(start,bootstrap)&&Known(script,renderer))&&
+            // The Construct 2 catalogue is game-specific. Prove both pieces:
+            // an exact old transport prefix and this game's entire renderer.
+            !(w.Engine=="Construct 2"&&Known("web-transport-prefix",bootstrap[..^renderer.Length])&&
+                renderer.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Renderer(w))))&&
             !(bootstrap.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Transport()+PreviousRenderer(w)))&&renderer.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(PreviousRenderer(w))))&&
             !(bootstrap.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Startup(w)))&&renderer.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Renderer(w)))))return false;
         bool c3=w.Engine=="Construct 3";
@@ -220,6 +247,9 @@ internal static class WebGameAdapter
         if(trio==("366C1E99180ADF64D6C01180F448BD48EFAB2890B1B419C0BBE636D7F74182A7",
                   "34F32581CA7A5E29B528C18C441E67D766D11FC733BB7B0FA4FD7375BC741DB8",
                   "37E770B13D704AC8E5AB37F158F39C1C311C48C1B69CD11A49FE968950CC18D4"))return true;
+        if(ArchivedTranslationComponents.Release(".fusion-web-main.js",trio.Item1)=="1.6.2"&&
+            ArchivedTranslationComponents.Release(".fusion-web-preload.js",trio.Item2)=="1.6.2"&&
+            ArchivedTranslationComponents.Release("electron-rpg-renderer",trio.Item3)=="1.6.2")return true;
         return trio.Item1==Current(Resource("WebGameMain.js"))&&
             trio.Item2==Current(Resource("WebGameTransport.js")+"\n"+Resource("WebGamePreload.js"))&&
             (trio.Item3==Current(Renderer(w))||trio.Item3==Current(PreviousRenderer(w))||trio.Item3 is
@@ -338,12 +368,20 @@ internal static class WebGameAdapter
                 string script=w.Prefix+".fusion-web-renderer.js",pre=w.Preload is null?"":w.Preload[..(w.Preload.LastIndexOf('/')+1)]+".fusion-web-preload.js";
                 bool reuse=ExistingElectronBridge(w,a);
                 if(!reuse&&a.Names.Any(n=>n.Split('/').Last().StartsWith(".fusion-web-",StringComparison.OrdinalIgnoreCase)))throw new IOException(LibraryComponentInventory.Refusal("资源包已有同名组件，未覆盖。"));
-                string renderer=Renderer(w);
-                Add(script,renderer);
+                // An existing Node-enabled page can use the same bounded
+                // transport as a loose distribution. Never change Electron
+                // privileges or replace an existing preload to create access.
+                bool pageTransport=w.Host=="Electron"&&w.Preload is null;
+                if(pageTransport&&(!LooseElectronGameAdapter.Candidate(exe,a,w.Main,w.Prefix)||IntegrityEnabled(exe)))
+                    throw new IOException("当前 Electron 启动配置尚未接入。");
+                Add(script,pageTransport?Startup(w):Renderer(w));
                 if(w.Host=="Electron")
                 {
-                    Add(pre,Resource("WebGameTransport.js")+"\n"+Resource("WebGamePreload.js"));
-                    if(!reuse)Add(w.Preload!,a.Text(w.Preload!,1024*1024)+"\nrequire('./.fusion-web-preload.js');\n");
+                    if(w.Preload is {} existingPreload)
+                    {
+                        Add(pre,Resource("WebGameTransport.js")+"\n"+Resource("WebGamePreload.js"));
+                        if(!reuse)Add(existingPreload,a.Text(existingPreload,1024*1024)+"\nrequire('./.fusion-web-preload.js');\n");
+                    }
                     string bootstrap=w.Main[..(w.Main.LastIndexOf('/')+1)]+".fusion-web-main.js";Add(bootstrap,Resource("WebGameMain.js"));
                     if(!reuse)Add(w.Main,"require('./.fusion-web-main.js');\n"+a.Text(w.Main,1024*1024));
                     string html=w.Prefix+"index.html",content=a.Text(html,1024*1024);var match=Regex.Match(content,"<head(?:\\s[^>]*)?>",RegexOptions.IgnoreCase);if(!match.Success)throw new IOException("未找到可接入的页面入口。");

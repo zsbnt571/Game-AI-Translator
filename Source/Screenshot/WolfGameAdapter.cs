@@ -63,8 +63,10 @@ internal static class WolfGameAdapter
         }
         return result;
     }
-    internal static bool Candidate(string exe)
+    internal static bool Candidate(string exe)=>Candidate(exe,out _);
+    internal static bool Candidate(string exe,out string reason)
     {
+        reason="此 WOLF 版本尚未找到已验证的文字入口，未修改或启动游戏。";
         try
         {
             var version=FileVersionInfo.GetVersionInfo(exe);if(version.FileMajorPart is not (2 or 3))return false;
@@ -76,6 +78,7 @@ internal static class WolfGameAdapter
             if(version.FileMajorPart==3&&magic[9]==0x55)return FindLayoutRva(exe)!=0;
             return version.FileMajorPart==2&&magic[9]==0&&FindLegacyLayoutRva(exe)!=0&&FindPatternRva(exe,LegacyConvertPattern.Value)!=0;
         }
+        catch(WolfResources.EvidenceException e){reason=e.Message;return false;}
         catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or BadImageFormatException or ArgumentException or NotSupportedException){return false;}
     }
     private static void Stopped(string exe)
@@ -136,7 +139,7 @@ internal static class WolfGameAdapter
     internal static void Install(string exe)
     {
         Stopped(exe);if(IsInstalled(exe))return;
-        if(!Candidate(exe))throw new EmbeddedCompatibilityException("此 WOLF 版本尚未找到已验证的文字入口，未修改或启动游戏。");
+        if(!Candidate(exe,out var reason))throw new EmbeddedCompatibilityException(reason);
         GameFontCoverage.RequireChinesePayload(Payload("bridge-font.otf"));
         string folder=InGame(exe,Folder);string? priorHash=null;
         if(TransferredFiles(exe) is {} transferred)

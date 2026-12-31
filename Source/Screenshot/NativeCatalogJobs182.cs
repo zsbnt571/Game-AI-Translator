@@ -257,7 +257,8 @@ internal sealed class NativeCatalogJobs182:NativeDialogWindow
             if(IsDisposed)return;
             Enqueue(item);
         }
-        status.Text=$"已加入 {added} 个{(kind==CatalogJobKind182.Read?"读取":"预译")}任务。"+(skipped.Count>0?"\n未加入："+string.Join("；",skipped):"");
+        status.Text=UiLanguage.Format($"已加入 {added} 个{UiLanguage.Text(kind==CatalogJobKind182.Read?"读取":"预译")}任务。")
+            +(skipped.Count>0?UiLanguage.Text("\n未加入：")+string.Join(Environment.NewLine,skipped):"");
         if(added>0){ResetTaskFilters();tabs.SelectedIndex=1;}
     }
     private Task Resume(CatalogJob182 job)
@@ -409,7 +410,8 @@ public sealed partial class MainForm
     {
         var active=W.Application.Current?.Windows.OfType<NativeDialogWindow>().FirstOrDefault(w=>w.IsActive);
         return ConfirmMissingSelection((IWin32Window?)active??this,game,scanned,chosen,()=>NativeGameTextProfile(game.ExePath),
-            current=>OfflineJobs().Enqueue(game,current,_fusion?.GameProfileId(game.ExePath)??"",CatalogJobKind182.Prepare,chosen));
+            current=>OfflineJobs().Enqueue(game,current,_fusion?.GameProfileId(game.ExePath)??"",CatalogJobKind182.Prepare,chosen,
+                runtimeSession:CompactTranslation(game)));
     }
     internal static bool ConfirmMissingSelection(IWin32Window? owner,GameInfo game,ApiSettings scanned,string[] chosen,Func<ApiSettings> currentProfile,Action<ApiSettings> enqueue)
     {

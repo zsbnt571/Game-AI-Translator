@@ -21,12 +21,17 @@ internal static class SteamTranslationLaunch
                 bool valid=game.AdapterId switch
                 {
                     "unity-mono"=>UnityEmbeddedAdapter.Detect(path) is { Backend:"Mono" } mono&& !UnityMonoLaunchPath.NeedsAlias(mono),
-                    "unity-il2cpp"=>UnityEmbeddedAdapter.Detect(path) is { Backend:"IL2CPP",Architecture:"x64" },
+                    "unity-il2cpp"=>UnityEmbeddedAdapter.Detect(path) is { Backend:"IL2CPP" } il2cpp&&UnityEmbeddedPayload.Supports(il2cpp),
                     "godot3" or "godot4"=>GodotGameAdapter.Detect(path)?.AdapterId==game.AdapterId,
                     "unreal"=>UnrealGameAdapter.Detect(path) is {} ue&&UnrealGameAdapter.Candidate(ue)
                         &&File.Exists(ue.Runtime)&&NativeGameSessionFiles.SteamAppIdFor(ue.Runtime)==app,
+                    GalRuntime.Artemis or GalRuntime.Kiri=>GalRuntime.Available()&&GalRuntime.Family(game)==game.AdapterId,
+                    KiriLivePatch.Id=>KiriLivePatch.HasRecord(game)?KiriLivePatch.IsInstalled(game):KiriLivePatch.Candidate(game)&&KiriDrawing.Read(path)==null,
+                    ArtemisScenario.LiveId=>ArtemisScenario.HasLive(game)?ArtemisScenario.Installed(game):ArtemisScenario.CanLive(game),
                     "wolf"=>WolfGameAdapter.Candidate(path)&&(option=WolfSteamLaunch.Option(app))!=null,
                     "renpy"=>RenpyGameAdapter.Detect(path)!=null,
+                    "web-construct" or "web-construct2" or "web-gdevelop" or "web-tyrano" or "web-vnmaker" or "web-choicescript" or "web-rpg" =>
+                        WebGameAdapter.Detect(path) is {Candidate:true,Host:"NW.js"} web&&WebGameAdapter.AdapterId(web)==game.AdapterId,
                     "rpg-maker-mv" or "rpg-maker-mz"=>RpgMakerDataAdapter.Detect(path)!=null,
                     "gamemaker"=>GameMakerGameAdapter.Detect(path) is { Candidate:true },
                     "defold"=>DefoldTextCatalog.Detect(path)!=null&&DefoldGameAdapter.Candidate(path),
@@ -54,7 +59,11 @@ internal static class SteamTranslationLaunch
             case GameMakerTranslationConnection maker:maker.SteamLaunch=viaSteam;break;
             case DefoldTranslationConnection defold:defold.SteamLaunch=viaSteam;break;
             case GodotTranslationConnection godot:godot.SteamLaunch=viaSteam;break;
+            case WebTranslationConnection web:web.SteamLaunch=viaSteam;break;
             case UnrealTranslationConnection unreal:unreal.SteamLaunch=viaSteam;break;
+            case ArtemisLiveConnection artemis:artemis.SteamLaunch=viaSteam;break;
+            case GalRuntimeConnection gal:gal.SteamLaunch=viaSteam;break;
+            case KiriLiveConnection kag:kag.SteamLaunch=viaSteam;break;
             case WolfTranslationConnection wolf:wolf.SteamLaunch=viaSteam;break;
             default:if(viaSteam)throw new IOException(Unavailable);break;
         }

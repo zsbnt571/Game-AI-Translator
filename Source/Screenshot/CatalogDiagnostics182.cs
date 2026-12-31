@@ -23,7 +23,10 @@ internal static class CatalogDiagnostics182
         bool available=cached.TryGetValue(source,out var translation)&&TranslationWorkspaceStore.Valid(source,translation,CatalogTranslationPreparation.Syntax(game.Engine));
         if(available)
         {
-            if(OfflineResourceCatalog181.Supports(game)||BenxStoryCatalog180.Supports(game)||(VisionaireCatalog183.Supports(game)&&game.AdapterId!="visionaire"))
+            if(ScenarioFilePatch.Hint(game) is {} hint)
+                return Result("已有译文；显示结果待核对","本地存在合格译文。仅凭缓存无法判断对应场景是否已取词、完成回填或正确显示。",hint);
+            if(!GameCapabilities.EmbeddedTranslation(game)&&(OfflineResourceCatalog181.Supports(game)||BenxStoryCatalog180.Supports(game)||
+                game.Engine=="GameMaker"||VisionaireCatalog183.Supports(game)))
                 return Result("已有译文；游戏内回填未接入","译文已保存，可以导出记录。当前接入只能读取、预译与导出，不能据此声称游戏已经显示译文。","使用记录导出；游戏内替换需后续引擎适配。");
             return Result("已有译文；显示结果待核对","本地存在合格译文。仅凭缓存无法判断对应场景是否已取词、完成回填或正确显示。","翻译启动后检查当前原句的连接、回填和字体诊断。");
         }

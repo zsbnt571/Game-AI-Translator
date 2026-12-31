@@ -7,7 +7,10 @@ internal sealed partial class WpfAppearanceEditor168
 {
     private string? borderGameId;
     private LibraryBorderState borderState=LibraryBorderState.Running;
-    private LibraryBorderProfile EditingBorder=>LibraryBorderProfiles.Resolve(draft,borderGameId??"",borderState);
+    // A refresh reads the same normalized border from each slider, checkbox and
+    // swatch. Outside the refresh, edits must always see the latest draft.
+    private LibraryBorderProfile? refreshBorder;
+    private LibraryBorderProfile EditingBorder=>refreshBorder??LibraryBorderProfiles.Resolve(draft,borderGameId??"",borderState);
     private void SetEditingBorder(LibraryBorderProfile profile)=>draft=LibraryBorderProfiles.Set(draft,borderGameId,borderState,profile);
     private void SetEditingRim(LibraryRimSettings value)=>SetEditingBorder(EditingBorder with{Rim=value});
     private LibraryPreferences PreviewPreferences()
@@ -20,30 +23,59 @@ internal sealed partial class WpfAppearanceEditor168
             LibraryBorderProfiles.Resolve(draft,borderGameId,LibraryBorderState.Running),
             LibraryBorderProfiles.Resolve(draft,borderGameId,LibraryBorderState.Hover))]};
     }
+    private sealed record ScopeGame(string? Id,string Name,string? Path)
+    {
+        public override string ToString()=>Name;
+    }
+    // Create controls only for visible rows. Refresh the tooltip whenever
+    // WPF reuses a row, including when it becomes the global option.
+    private sealed class GameScopeBox : C.ComboBox
+    {
+        protected override void PrepareContainerForItemOverride(W.DependencyObject element,object item)
+        {
+            base.PrepareContainerForItemOverride(element,item);
+            if(element is C.ComboBoxItem row)row.ToolTip=(item as ScopeGame)?.Path;
+        }
+    }
     private void BuildBorderScope()
     {
         Section("游戏边框");
-        var scope=new C.ComboBox{MinHeight=32,HorizontalAlignment=W.HorizontalAlignment.Stretch};
+        var scope=new GameScopeBox{MinHeight=32,HorizontalAlignment=W.HorizontalAlignment.Stretch};
+        scope.ItemsPanel=(C.ItemsPanelTemplate)System.Windows.Markup.XamlReader.Parse("""
+            <ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <VirtualizingStackPanel/>
+            </ItemsPanelTemplate>
+            """);
+        C.VirtualizingPanel.SetIsVirtualizing(scope,true);
+        C.VirtualizingPanel.SetVirtualizationMode(scope,C.VirtualizationMode.Recycling);
         Id(scope,"BorderGameScope");Row(controls,"应用范围",scope);
-        string[] ids=[];string[] titles=[];
+        ScopeGame[] entries=[];
+        (string Id,string Name,string Path)[] previous=[];
+        string? priorTitle=null,priorCulture=null;
         updates.Add(()=>
         {
-            var games=host.NativeAppearanceGames.OrderBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
-            var newIds=new[]{""}.Concat(games.Select(x=>x.Id)).ToArray();
-            var newTitles=new[]{UiLanguage.Text("全部游戏（全局）")}.Concat(games.Select(x=>x.Name)).ToArray();
-            if(!newIds.SequenceEqual(ids)||!newTitles.SequenceEqual(titles))
+            var games=host.NativeAppearanceGames;
+            var title=UiLanguage.Text("全部游戏（全局）");
+            var culture=System.Globalization.CultureInfo.CurrentCulture.Name;
+            bool changed=title!=priorTitle||culture!=priorCulture||games.Length!=previous.Length;
+            for(int i=0;!changed&&i<games.Length;i++)
+                changed=previous[i]!=(games[i].Id,games[i].Name,games[i].ExePath);
+            if(changed)
             {
-                ids=newIds;titles=newTitles;
-                scope.ItemsSource=games.Select(x=>new C.ComboBoxItem{Content=x.Name,ToolTip=x.ExePath})
-                    .Prepend(new C.ComboBoxItem{Content=titles[0]}).ToArray();
+                previous=games.Select(x=>(x.Id,x.Name,x.ExePath)).ToArray();
+                priorTitle=title;priorCulture=culture;
+                entries=games.OrderBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase)
+                    .Select(x=>new ScopeGame(x.Id,x.Name,x.ExePath)).Prepend(new(null,title,null)).ToArray();
+                scope.ItemsSource=entries;
             }
-            int index=Array.IndexOf(ids,borderGameId??"");
+            int index=borderGameId is null?0:Array.FindIndex(entries,x=>x.Id==borderGameId);
             if(index<0){borderGameId=null;index=0;}scope.SelectedIndex=index;
+            refreshBorder=LibraryBorderProfiles.Resolve(draft,borderGameId??"",borderState);
         });
         scope.SelectionChanged+=(_,_)=>
         {
             if(updating||scope.SelectedIndex<0)return;
-            borderGameId=scope.SelectedIndex==0?null:ids[scope.SelectedIndex];Refresh();
+            borderGameId=entries[scope.SelectedIndex].Id;Refresh();
         };
         scope.PreviewMouseWheel+=(_,e)=>{if(!scope.IsDropDownOpen){WpfScrollRouting.RouteToParent(scope,e);e.Handled=true;}};
         Help(controls,"选择游戏可单独设置；修改下方选项会建立该状态的专属设置。勾选沿用可恢复全局设置。");

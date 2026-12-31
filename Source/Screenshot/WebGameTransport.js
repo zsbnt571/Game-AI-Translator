@@ -1,7 +1,28 @@
 /* Local bounded JSON channel. No credentials, arbitrary paths or Node API cross the renderer boundary. */
 function createFusionWebTransport(){
     "use strict";
-    const env=process.env,dir=env.FUSION_WEB_SESSION,secret=env.FUSION_WEB_SECRET;
+    let env=process.env;
+    // The Steam client does not inherit Fusion's environment. The NW player
+    // can adopt only a recent launch for this app and this executable.
+    if(!env.FUSION_WEB_SESSION&&!env.FUSION_WEB_SECRET&&process.platform==='win32'&&
+        /^[1-9][0-9]{0,9}$/.test(env.SteamAppId||'')&&env.LOCALAPPDATA){
+        try{
+            const f=require('fs'),p=require('path');
+            if(!p.isAbsolute(env.LOCALAPPDATA)||!p.isAbsolute(process.execPath))return null;
+            const root=p.join(env.LOCALAPPDATA,'FusionWebLaunch'),file=p.join(root,env.SteamAppId+'.json');
+            const st=f.lstatSync(file);
+            if(!st.isFile()||st.isSymbolicLink()||st.size>16384||f.lstatSync(root).isSymbolicLink())return null;
+            const record=JSON.parse(f.readFileSync(file,'utf8')),age=Math.floor(Date.now()/1000)-Number(record.issued);
+            const session=record.FUSION_WEB_SESSION;
+            if(!Number.isFinite(age)||age<0||age>180||record.FUSION_WEB_START!=='1'||
+               typeof record.exe!=='string'||p.resolve(record.exe).toLowerCase()!==p.resolve(process.execPath).toLowerCase()||
+               typeof session!=='string'||!p.isAbsolute(session)||p.normalize(session)!==session||
+               !/[\\/]web-adapters[\\/][a-f0-9]{64}[\\/]sessions[\\/][a-f0-9]{32}$/i.test(session)||
+               f.lstatSync(session).isSymbolicLink()||!f.lstatSync(session).isDirectory())return null;
+            env=record;
+        }catch(_){return null;}
+    }
+    const dir=env.FUSION_WEB_SESSION,secret=env.FUSION_WEB_SECRET;
     if(!dir||!secret||!/^[A-Fa-f0-9]{64}$/.test(secret))return null;
     const fs=require('fs'),path=require('path');if(!path.isAbsolute(dir))return null;
     function read(name,max){const p=path.join(dir,name);try{const st=fs.lstatSync(p);if(!st.isFile()||st.isSymbolicLink()||st.size>max)return null;return JSON.parse(fs.readFileSync(p,'utf8'));}catch(_){return null;}}

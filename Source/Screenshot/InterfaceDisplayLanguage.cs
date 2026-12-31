@@ -7,12 +7,14 @@ internal static class InterfaceDisplayLanguage
     {
         ApplicationLanguage.English=>"en",ApplicationLanguage.Russian=>"ru",ApplicationLanguage.TraditionalChinese=>"zh-TW",
         ApplicationLanguage.Japanese=>"ja",ApplicationLanguage.Korean=>"ko",ApplicationLanguage.Spanish=>"es",ApplicationLanguage.French=>"fr",ApplicationLanguage.German=>"de",ApplicationLanguage.Polish=>"pl",
+        ApplicationLanguage.PortugueseBrazil=>"pt-BR",
         ApplicationLanguage.FollowSystem=>Code(UiLanguage.Resolve(language)),_=>"zh"
     };
     internal static string Name(ApplicationLanguage language) => language switch
     {
         ApplicationLanguage.English=>"English",ApplicationLanguage.Russian=>"Russian",ApplicationLanguage.TraditionalChinese=>"Traditional Chinese",
         ApplicationLanguage.Japanese=>"Japanese",ApplicationLanguage.Korean=>"Korean",ApplicationLanguage.Spanish=>"Spanish",ApplicationLanguage.French=>"French",ApplicationLanguage.German=>"German",ApplicationLanguage.Polish=>"Polish",
+        ApplicationLanguage.PortugueseBrazil=>"Brazilian Portuguese",
         ApplicationLanguage.FollowSystem=>Name(UiLanguage.Resolve(language)),_=>"Simplified Chinese"
     };
     internal static ApiSettings Settings(ApiSettings source, ApplicationLanguage? language = null)

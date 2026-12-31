@@ -4,6 +4,27 @@ internal sealed partial class RpgTranslationSession
 {
     private sealed partial class SessionLoop
     {
+        // The first language confirmation rebuilds the Ren'Py catalogue. Its
+        // old page can disappear between dispatch and reply even when the
+        // exact same line is about to be admitted again. Only the session
+        // loop owns these slots. A slot is bounded to a job already in flight.
+        private sealed record HeldAnswer(Job Owner,Dictionary<string,string> Results);
+        private readonly Dictionary<string,HeldAnswer?> confirming=new(StringComparer.Ordinal);
+
+        private void ResetConfirmingAnswers(bool firstLocale=false)
+        {
+            foreach(var (source,answer) in confirming)
+                if(answer!=null)active.Remove(source);
+            confirming.Clear();
+            if(firstLocale&&remote&&session.UsesRenpy)
+                foreach(var source in active)
+                    if(catalog.Contains(source))confirming[source]=null;
+        }
+
+        private bool AwaitingConfirmation(string source)=>
+            !catalogDone&&!discoveredCatalog.Contains(source)&&!userSkipped.Contains(source)&&
+            Environment.TickCount64-lastCatalogProgress<30000&&!MayTranslate(source);
+
         private async Task AcceptResultsAsync(Dictionary<string,string> updates)
         {
             // Cached directory entries can become ready even when the game
@@ -14,7 +35,16 @@ internal sealed partial class RpgTranslationSession
             var completedRequests=new Dictionary<string,string>(StringComparer.Ordinal);
             long revisionBefore=Interlocked.Read(ref session.formatRevision);
             var readyJobs=jobs.Where(j=>j.HasResults).ToArray();
-            var previousLabels=readyJobs.Length>0?session.generatedLabels.ToArray():[];
+            var resumed=confirming.Count==0?[]:confirming.Where(item=>item.Value!=null&&!AwaitingConfirmation(item.Key)).ToArray();
+            var previousLabels=readyJobs.Length>0||resumed.Length>0?session.generatedLabels.ToArray():[];
+            foreach(var (source,answer) in resumed)
+            {
+                confirming.Remove(source);
+                // Reuse only a re-admitted source. All normal language, term,
+                // role, manual edit and retry checks still run on delivery.
+                if(MayTranslate(source))Deliver(answer!.Owner,answer.Results,[source]);
+                else active.Remove(source);
+            }
             foreach(var job in readyJobs)
             {
                 Dictionary<string,string> results;
@@ -34,9 +64,18 @@ internal sealed partial class RpgTranslationSession
                     }
                     finally{jobs.Remove(job);job.Cancellation.Dispose();}
                     deliveredSources=job.PendingSources.ToArray();
-                    if(session.providerProbeSource is {} probe&&job.Sources.Contains(probe)){
-                        bool received=results.Count>0||results is RpgTranslationBatchResult detail&&detail.Failures.Count>0&&detail.Failures.Values.All(c=>!TranslationProviderPause.Transient(c));
-                        session.providerPause.EndProbe(received,DateTime.UtcNow);session.providerProbeSource=null;
+                    if(ReferenceEquals(session.providerProbe,job.Progress))
+                    {
+                        session.providerProbe=null;
+                        var failures=(results as RpgTranslationBatchResult)?.Failures.Values;
+                        // A local template hit, cancelled job or request limit
+                        // tells us nothing about connectivity. Do not declare
+                        // recovery or give a stale job ownership of a new probe.
+                        if(!job.Progress.ProviderStarted||job.Work.IsCanceled)
+                            session.providerPause.ReleaseUnusedProbe();
+                        else
+                            session.providerPause.EndProbe(failures?.Any(TranslationProviderPause.Transient)!=true&&
+                                (job.Progress.ProviderReturned||failures?.Count>0),DateTime.UtcNow);
                     }
                 }
                 else
@@ -47,17 +86,27 @@ internal sealed partial class RpgTranslationSession
                     // Final completion cannot remove or overwrite a newer job for these sources.
                     job.Delivered.UnionWith(deliveredSources);
                 }
-                if(!sourceEpoch.Accept(job.Locale,job.LocaleGeneration,session.SourceLocale)){foreach(var source in deliveredSources){active.Remove(source);if(results.ContainsKey(source))session.presentation.Discard("locale",source);}continue;}
+                Deliver(job,results,deliveredSources);
+            }
+
+            void Deliver(Job job,Dictionary<string,string> results,string[] deliveredSources)
+            {
+                if(!sourceEpoch.Accept(job.Locale,job.LocaleGeneration,session.SourceLocale)){foreach(var source in deliveredSources){confirming.Remove(source);active.Remove(source);if(results.ContainsKey(source))session.presentation.Discard("locale",source);}return;}
                 foreach(var source in deliveredSources)
                 {
                     CharacterGenderEnhancementPolicy.ThrowIfRevoked(session.cacheSettings);
                     session.lifetime.Token.ThrowIfCancellationRequested();
+                    if(confirming.Remove(source)&&results.ContainsKey(source)&&AwaitingConfirmation(source))
+                    {
+                        confirming[source]=new(job,results);
+                        continue;
+                    }
                     active.Remove(source);
                     // A newer retry must not be satisfied by an older request.
                     var currentDocument=session.EffectiveWorkspace();
                     bool hasManual=session.TryManual(source,currentDocument,out var corrected);
                     if(hasManual)
-                    {forced.Remove(source);session.failures.Remove(source);session.provisional.Remove(source);SetCompletion(source,true);updates[source]=corrected;resolvedIssues.Add(source);continue;}
+                    {forced.Remove(source);session.failures.Remove(source);session.provisional.Remove(source);SetCompletion(source,true);updates[source]=corrected;session.lineHistory.Ready(source,corrected,LineOrigin.Manual);resolvedIssues.Add(source);continue;}
                     string requestToken=currentDocument.Requests.GetValueOrDefault(source,"");
                     bool hadContext=job.Contexts.TryGetValue(source,out var previousContext);
                     // Late role metadata must not discard a usable ordinary
@@ -86,7 +135,7 @@ internal sealed partial class RpgTranslationSession
                     if(changed!=null&&results.ContainsKey(source)&&churnRetries.GetValueOrDefault(source)<2)
                     {
                         churnRetries[source]=churnRetries.GetValueOrDefault(source)+1;
-                        session.presentation.Discard(changed,source);forced.Add(source);visible.Enqueue(source);
+                        session.lineHistory.Note(source,LineState.Replaced);session.presentation.Discard(changed,source);forced.Add(source);visible.Enqueue(source);
                         if(changed=="terms"||changed=="context"&&!session.HasRoleContext(source)&&previousContext?.HasAgreement!=true)session.failures.Remove(source);
                         continue;
                     }
@@ -126,10 +175,12 @@ internal sealed partial class RpgTranslationSession
                             {text=previousValue;retainedPrevious=true;}
                             session.provisional.Add(source);forced.Add(source);
                             int count=session.failures.GetValueOrDefault(source).Attempts+1;
-                            session.failures[source]=(count,count<4?DateTime.UtcNow.AddSeconds(Math.Min(60,2*Math.Pow(3,count-1))):DateTime.MaxValue,soft);
-                            newIssues.Add(TranslationAttemptStatus.Evidence(source,soft,count,quality!.Replies.GetValueOrDefault(source,text),acceptedTerms,true,text));
+                            session.failures[source]=(count,count<4&&session.requestBudget.Blocked(source,false)==null?DateTime.UtcNow.AddSeconds(Math.Min(60,2*Math.Pow(3,count-1))):DateTime.MaxValue,soft);
+                            newIssues.Add(session.requestBudget.Track(TranslationAttemptStatus.Evidence(source,soft,count,quality!.Replies.GetValueOrDefault(source,text),acceptedTerms,true,text)));
                         }
-                        else{forced.Remove(source);session.provisional.Remove(source);session.failures.Remove(source);resolvedIssues.Add(source);}
+                        else{session.requestBudget.Succeeded(source);forced.Remove(source);session.provisional.Remove(source);session.failures.Remove(source);resolvedIssues.Add(source);}
+                        session.lineHistory.Ready(source,text,retainedPrevious?LineOrigin.Cache:
+                            job.Progress.ProviderStarted?LineOrigin.Provider:LineOrigin.Local,soft);
                         if(!retainedPrevious)session.MarkTranslationChanged(source);
                         session.latency.Accepted(source);
                         if(decoratedWaiting.Remove(source,out var views))
@@ -174,14 +225,20 @@ internal sealed partial class RpgTranslationSession
                         session.pageEvidence.Reply(source,false);
                         if(count>=4||results is RpgTranslationBatchResult rejected&&rejected.Replies.ContainsKey(source))session.pageEvidence.Problem("quality",source);
                         session.providerPause.IntervalSeconds=session.ReconnectInterval();
-                        session.openingFailed=true;session.providerPause.Observe(reason,DateTime.UtcNow);
-                        session.presentation.Step("failed",source);
-                        session.failures[source]=(count,TranslationProviderPause.Transient(reason)?session.providerPause.EligibleAt:count<4&&reason!="provider-refusal"&&session.requestBudget.Blocked(source,false)==null?DateTime.UtcNow.AddSeconds(Math.Min(60,2*Math.Pow(3,count-1))):DateTime.MaxValue,reason);
+                        session.openingFailed=true;session.providerPause.Observe(reason,DateTime.UtcNow,(results as RpgTranslationBatchResult)?.RetryAt??default);
+                        session.lineHistory.Note(source,LineState.Failed,reason);session.presentation.Step("failed",source);
+                        bool retry=count<4&&reason is not ("provider-refusal" or "provider-authentication" or "request-limit")
+                            &&session.requestBudget.Blocked(source,false)==null;
+                        var due=!retry?DateTime.MaxValue:TranslationProviderPause.Transient(reason)
+                            ?session.providerPause.EligibleAt:DateTime.UtcNow.AddSeconds(Math.Min(60,2*Math.Pow(3,count-1)));
+                        session.failures[source]=(count,due,reason);
                         string reply=results is RpgTranslationBatchResult evidence?evidence.Replies.GetValueOrDefault(source,""):"";
                         bool retainRoleFallback=job.Contexts.TryGetValue(source,out var failedContext)&&failedContext.HasAgreement;
                         string? retained=session.provisional.Contains(source)||retainRoleFallback
                             ?session.TryNativeUnwrapped(source,out var oldValue)?oldValue:session.displayCache.GetValueOrDefault(source):null;
-                        newIssues.Add(TranslationAttemptStatus.Evidence(source,reason,count,reply,acceptedTerms,session.provisional.Contains(source),retained));}
+                        if(retained is null&&session.connection is IScriptTranslationActivity script)
+                            script.RetryScheduled(epoch,source,due);
+                        newIssues.Add(session.requestBudget.Track(TranslationAttemptStatus.Evidence(source,reason,count,reply,acceptedTerms,session.provisional.Contains(source),retained)));}
                 }
             }
             if(newIssues.Count>0||resolvedIssues.Count>0)session.workspace.RecordIssues(newIssues,resolvedIssues);

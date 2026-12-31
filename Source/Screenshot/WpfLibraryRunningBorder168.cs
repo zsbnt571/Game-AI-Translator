@@ -144,7 +144,7 @@ internal sealed partial class NativeGameLibraryGrid
             {
                 if(!grid.BatchSelection && grid.selection.Contains(layer.Tile.Game.Id))
                 {
-                    var box=layer.Bounds;var tick=new W.Rect(box.Right-29,box.Top+9,20,20);
+                    var box=layer.LocalBounds;var tick=new W.Rect(box.Right-29,box.Top+9,20,20);
                     mark.DrawRoundedRectangle(Brush(grid.Palette.Accent),null,tick,5,5);
                     mark.DrawLine(Pen(Color.White,2),new(tick.X+5,tick.Y+10),new(tick.X+9,tick.Y+14));
                     mark.DrawLine(Pen(Color.White,2),new(tick.X+9,tick.Y+14),new(tick.X+16,tick.Y+6));
@@ -158,7 +158,7 @@ internal sealed partial class NativeGameLibraryGrid
         private RimEntry PrepareRim(CardVisual layer, LibraryBorderProfile profile, bool running, bool alternate)
         {
             bool selected = grid.selection.Contains(layer.Tile.Game.Id);
-            var box = layer.Bounds;
+            var box = layer.LocalBounds;
             double coverTop = grid.ListMode ? CoverBox(new(0,0,box.Width,box.Height)).Top : 0;
             var entry = alternate ? layer.HoverMaterial : layer.NormalMaterial;
             if (entry is not null && entry.Bounds == box && entry.Profile == profile && entry.Scale == Scale &&
@@ -206,7 +206,7 @@ internal sealed partial class NativeGameLibraryGrid
             var hover=layer.HasHoverRim && layer.HoverMaterial is {} alternate?alternate:normal;
             var outside=TransitionOutside(normal.Profile,hover.Profile,blend);
             var inside=MixContours(ContentContour(normal.Profile),ContentContour(hover.Profile),blend);
-            var box=layer.Bounds;
+            var box=layer.LocalBounds;
             var outerBox=outside.Bounds(box);var innerBox=inside.Bounds(box);
             Place(normal);
             if(hover!=normal)Place(hover);

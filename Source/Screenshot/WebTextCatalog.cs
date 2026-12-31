@@ -33,6 +33,7 @@ internal static class WebTextCatalog
     {
         var w=WebGameAdapter.Detect(exe)??throw new IOException("未识别网页资源包。");
         if(w.Engine.StartsWith("RPG Maker",StringComparison.Ordinal))return RpgTextCatalog.ReadPackaged(exe,w,token,mode,preferredLanguage);
+        if(w.Engine==GDevelopCatalog.Engine)return GDevelopCatalog.Read(w,token);
         if(w.Engine==ElectronDialogueCatalog.Engine)return ElectronDialogueCatalog.Read(w,token);
         if(w.Engine=="Cocos")return CocosLabelCatalog.Read(w,token);
         if(w.Engine=="Construct 2")return Construct2TextCatalog.Read(w,token);

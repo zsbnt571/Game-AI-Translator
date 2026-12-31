@@ -6,7 +6,27 @@ namespace ScreenshotTranslationUiTester;
 public sealed partial class MainForm
 {
     private GameCrashMonitor? _gameCrashMonitor;
-    private GameCrashMonitor CrashMonitor=>_gameCrashMonitor??=new((game,start,end)=>GameDiagnosticLogs.Collect(game,start,end));
+    private GameCrashMonitor CrashMonitor=>_gameCrashMonitor??=new((game,start,end)=>GameDiagnosticLogs.Collect(game,start,end))
+    {RuntimeEnded=RefreshAfterGameExit};
+
+    private void RefreshAfterGameExit(string path)
+    {
+        if(IsDisposed||Disposing)return;
+        BeginInvoke(new Action(()=>
+        {
+            if(IsDisposed||Disposing||_gameCrashMonitor?.IsTracking(path)!=false)return;
+            // The game can wait in its own confirmation dialog long after the
+            // short close poll ends. Re-inspect its real state, never mark a
+            // newer launch stopped or infer exit from a disconnected provider.
+            if(SameGame(path,_selectedGame?.ExePath))
+            {
+                _gameQueryEpoch++;
+                _gameForceQuery=true;
+                RefreshGameState();
+            }
+            else _=RefreshOtherGameSessionsAsync();
+        }));
+    }
     internal static byte[] LocalizedGameDiagnosticReport(byte[] json)
     {
         var snapshot=System.Text.Json.JsonSerializer.Deserialize<GameExitReport>(json)??throw new IOException("诊断报告缺失或超过读取限制。");

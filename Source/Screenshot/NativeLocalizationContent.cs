@@ -30,6 +30,15 @@ internal static class NativeLocalizationContent
         string? root=Path.GetDirectoryName(exe);
         if(root is null||!Directory.Exists(root))return "";
         string data=Path.Combine(root,Path.GetFileNameWithoutExtension(exe)+"_Data");
+        if(Directory.Exists(data))
+        {
+            string external="";
+            UnityLocaleFiles.Read(root,default,pack=>
+            {
+                if(UnityLocaleFiles.HasText(pack))external=Path.GetRelativePath(root,pack.Path);
+            },_=>{},locale);
+            if(external.Length>0)return external;
+        }
         // Pairs in author-provided text tables are evidence; third-party tools and
         // code, binaries, DLL resources and arbitrary Han bytes in textures are not.
         foreach(string file in TableFiles(root,0))

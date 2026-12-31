@@ -42,13 +42,28 @@ internal static class TranslationVersionSuggestions
             yield return entry.Text;
         }
     }
-    private static HashSet<string> GameOriginals(string exe) =>
-        GameOriginals(SavedCatalog(exe)?.Snapshot.Catalog.Entries ?? []).ToHashSet(StringComparer.Ordinal);
+    private static HashSet<string> OriginalsFor(ExperimentalRpgCatalog.Result? catalog) =>
+        GameOriginals(catalog?.Entries ?? []).ToHashSet(StringComparer.Ordinal);
+
+    // MV and MZ projects can share hundreds of default database labels. Without
+    // a matching title, require independent evidence from distinct dialogue.
+    private static HashSet<string>? DialogueFor(ExperimentalRpgCatalog.Result? catalog) =>
+        catalog?.Engine is "RPG Maker MV" or "RPG Maker MZ"
+            ? catalog.Entries.Where(e=>e.Kind=="dialogue"&&!string.IsNullOrWhiteSpace(e.Text))
+                .Select(e=>e.Text).ToHashSet(StringComparer.Ordinal)
+            : null;
+
+    private static bool CompatibleDialogue(HashSet<string>? current,ExperimentalRpgCatalog.Result? previous)
+    {
+        var prior=DialogueFor(previous);
+        return current==null ? prior==null : prior!=null&&Overlaps(current,prior);
+    }
 
     internal sealed class ImportComparison
     {
         internal sealed record Summary(int Entries,string? Content);
-        internal sealed record Snapshot(Summary Summary,HashSet<string> Originals,HashSet<string> All,string? Stamp);
+        internal sealed record Snapshot(Summary Summary,HashSet<string> Originals,HashSet<string> All,string? Stamp,
+            HashSet<string>? Dialogue);
         private GameInfo? incoming;
         private Lazy<Snapshot?>? snapshot;
 
@@ -65,8 +80,9 @@ internal static class TranslationVersionSuggestions
                     using var scan=new CatalogScan182(game.ExePath,comparisonOnly:true);
                     var catalog=CatalogTranslationPreparation.ReadCatalog(game,basis,token);
                     if(stamp!=null&&stamp!=Stamp(game,token))return null;
-                    return new(Describe(catalog),GameOriginals(catalog.Entries).ToHashSet(StringComparer.Ordinal),
-                        catalog.Entries.Select(e=>e.Text).Where(t=>!string.IsNullOrWhiteSpace(t)).ToHashSet(StringComparer.Ordinal),stamp);
+                    return new(Describe(catalog),OriginalsFor(catalog),
+                        catalog.Entries.Select(e=>e.Text).Where(t=>!string.IsNullOrWhiteSpace(t)).ToHashSet(StringComparer.Ordinal),
+                        stamp,DialogueFor(catalog));
                 }
                 catch(Exception e)when(e is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
                 {
@@ -77,7 +93,7 @@ internal static class TranslationVersionSuggestions
 
         private static string? Stamp(GameInfo game,CancellationToken token)
         {
-            try {return CatalogPersistence182.Stamp(CatalogPersistence182.Inputs(game,token));}
+            try {return CatalogPersistence182.GameStamp(game,token);}
             catch(IOException){return null;}
             catch(UnauthorizedAccessException){return null;}
         }
@@ -131,7 +147,9 @@ internal static class TranslationVersionSuggestions
     }
     internal static RecentGame[] Find(RecentGame game,IEnumerable<RecentGame> games,CancellationToken token)
     {
-        var set=GameOriginals(game.ExePath);
+        var catalog=SavedCatalog(game.ExePath)?.Snapshot.Catalog;
+        var set=OriginalsFor(catalog);
+        var dialogue=DialogueFor(catalog);
         var result=new List<RecentGame>();
         foreach(var g in games){
             token.ThrowIfCancellationRequested();
@@ -140,8 +158,11 @@ internal static class TranslationVersionSuggestions
                 !File.Exists(g.ExePath) || !MixedGameTranslation.Read(g.ExePath).Editions.Any()) continue;
             if(NameMatch(game.Name,g.Name)||NameMatch(Path.GetFileNameWithoutExtension(game.ExePath),Path.GetFileNameWithoutExtension(g.ExePath))){result.Add(g);continue;}
             if(set.Count<8)continue;
-            var other=GameOriginals(g.ExePath);int needed=Math.Max(8,(Math.Min(set.Count,other.Count)+3)/4);
-            if(other.Count>=needed&&other.Where(set.Contains).Take(needed).Count()==needed)result.Add(g);
+            var previous=SavedCatalog(g.ExePath)?.Snapshot.Catalog;
+            var other=OriginalsFor(previous);
+            int needed=Math.Max(8,(Math.Min(set.Count,other.Count)+3)/4);
+            if(other.Count>=needed&&other.Where(set.Contains).Take(needed).Count()==needed&&
+                CompatibleDialogue(dialogue,previous))result.Add(g);
         }
         return result.ToArray();
     }
@@ -165,16 +186,19 @@ internal static class TranslationVersionSuggestions
             {
                 var editions=MixedGameTranslation.Read(old.ExePath).Editions.Where(e=>MixedGameTranslation.SameLanguage(e.Settings,basis)).ToArray();
                 if(editions.Length==0)continue;
-                var before=GameOriginals(old.ExePath);
-                if(before.Count<8&&NameMatch(old.Name,game.Name))
+                var previous=SavedCatalog(old.ExePath)?.Snapshot.Catalog;
+                var before=OriginalsFor(previous);
+                bool sameName=NameMatch(old.Name,game.Name);
+                if(before.Count<8&&sameName)
                 {
                     using var scan=new CatalogScan182(old.ExePath,comparisonOnly:true);
-                    before=GameOriginals(CatalogTranslationPreparation.ReadCatalog(GameDetector.Detect(old.ExePath),editions[0].Settings,token).Entries).ToHashSet(StringComparer.Ordinal);
+                    before=OriginalsFor(CatalogTranslationPreparation.ReadCatalog(GameDetector.Detect(old.ExePath),editions[0].Settings,token));
                 }
                 if(before.Count<8)continue;
                 current??=comparison.ForVersion(game,basis,token);
                 if(current==null||current.Originals.Count<8)return null;
                 if(!Overlaps(current.Originals,before))continue;
+                if(!sameName&&!CompatibleDialogue(current.Dialogue,previous))continue;
                 foreach(var edition in editions)
                 {
                     var stats=TranslationVersionLinks.Compare(new(old.Id,edition.Id),new(added.Id,""),basis,current.All);

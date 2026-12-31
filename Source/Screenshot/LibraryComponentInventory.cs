@@ -82,7 +82,10 @@ internal static class LibraryComponentInventory
             var latest=Latest(game,name);
             bool authenticated=PrivateComponentEvidence.Matches(name,original);
             bool known=release!=null || authenticated || original.AsSpan().SequenceEqual(latest);
-            if(!known || name==RenpyGameAdapter.ScriptName && !RenpyGameAdapter.HasTransferred(exe))
+            // Transferred RPG Maker games also need the matching launch entry.
+            // A known script next to an unrelated custom launcher must be preserved.
+            if(!known || name==RenpyGameAdapter.ScriptName && !RenpyGameAdapter.HasTransferred(exe)
+                || name==RpgMakerDataAdapter.ScriptName && !RpgMakerDataAdapter.HasTransferred(exe))
                 return Keep(Other,privateFile);
             if(original.AsSpan().SequenceEqual(latest))return new(game,Leave,"SHA-256 · Fusion",[privateFile],true);
             string[] files=[privateFile];

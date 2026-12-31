@@ -10,7 +10,8 @@ internal sealed record OfflineTranslationCapability(OfflineResourceState State, 
 {
     public bool CanRead => State == OfflineResourceState.Ready;
     public bool CanPrepare => CanRead;
-    public bool SupportsEmbeddedAsset => CanRead;
+    public bool SupportsEmbeddedAsset => CanRead && CanAttach;
+    internal bool CanAttach { get; init; }=true;
     internal string OfflineUse => Format == "VIS3" && CanRead
         ? "老版 Visionaire 仅在通过 Fusion 启动翻译时显示游戏内译文。"
         : "可读取文本并准备译文。游玩时可使用屏幕翻译。";
@@ -25,6 +26,7 @@ internal sealed record OfflineTranslationCapability(OfflineResourceState State, 
 
 internal static class OfflineTranslationCapabilities
 {
+    internal const string RuntimeScan = "可以扫描原文。能否预译取决于实际读到的文本。";
     internal const string NoReader = "此引擎暂无离线读取接入；该任务不会启动游戏或自动切换屏幕翻译。";
     internal static bool TracksMainResource(string engine) => engine is "Visionaire Studio" or "GameMaker";
 
@@ -32,10 +34,28 @@ internal static class OfflineTranslationCapabilities
 
     internal static OfflineTranslationCapability Inspect(GameInfo game)
     {
+        // The optional player reads the current page. An independent reader
+        // can still find loose scenarios next to packaged or signed data.
+        // Neither the player nor an available scan permits an asset patch.
+        if(game.NeedsGalComponent||
+           (game.AdapterId==GalRuntime.Kiri&&KiriScenario.Supports(game.Engine))||
+           (game.AdapterId==GalRuntime.Artemis&&game.Engine=="Artemis"))
+            return new(OfflineResourceState.Ready,"","",RuntimeScan){CanAttach=false};
+        if(game.Engine==ScenarioCatalog.LegacyTyrano && game.AdapterId==null)
+            return new(OfflineResourceState.Ready,game.ExePath,"TyranoScript",ScenarioCatalog.Plain){CanAttach=false};
+        if(game.Engine==PygameDisplayCatalog.Engine)
+            return new(OfflineResourceState.Ready,game.ExePath,"Pygame",ScenarioCatalog.Plain){CanAttach=false};
         if (game.Engine == "Visionaire Studio") return InspectVisionaire(game.ExePath);
         if (game.Engine == "GameMaker") return InspectGameMaker(game.ExePath);
         if (game.AdapterId == "renpy") return RenpyOfflineCatalog.Inspect(game.ExePath);
         if (game.AdapterId is "godot3" or "godot4") return GodotOfflineCatalog.Inspect(game.ExePath);
+        if(KiriScenario.Supports(game.Engine)&&game.Details==ScenarioCatalog.Plain)
+            return new(OfflineResourceState.Ready,game.ExePath,"TJS",ScenarioCatalog.Plain){CanAttach=false};
+        if(KiriScenario.Supports(game.Engine)&&game.Details==KiriScenario.ProtectedNotice)
+            return new(OfflineResourceState.Unavailable,"","XP3",KiriScenario.ProtectedNotice){CanAttach=false};
+        if(game.Details is KiriScenario.SignatureNotice or ArtemisScenario.AstNotice or ArtemisScenario.LayoutNotice &&
+           (KiriScenario.Supports(game.Engine)||game.Engine=="Artemis"))
+            return new(OfflineResourceState.Ready,"","","已接入离线读取；提取范围以读取回执为准。"){CanAttach=false};
         bool supported = CatalogTranslationPreparation.RegisteredReader(game);
         return new(supported ? OfflineResourceState.Ready : OfflineResourceState.Unsupported, "", "",
             supported ? "已接入离线读取；提取范围以读取回执为准。" : NoReader);
@@ -94,10 +114,16 @@ internal static class OfflineTranslationCapabilities
         {
             path = GameMakerGameAdapter.InGame(exe, "data.win");
             var engine = GameMakerGameAdapter.ProbeResource(path);
+            if(engine.CustomDrawing)
+                return new(OfflineResourceState.Ready,path,$"GameMaker FORM / VM 字节码 {engine.Bytecode}",GameMakerGameAdapter.CustomDrawing){CanAttach=false};
             if (engine.Candidate)
                 return new(OfflineResourceState.Ready, path, $"GameMaker FORM / VM 字节码 {engine.Bytecode}", GameMakerGameAdapter.CatalogBoundary);
             if(!engine.HasVmCode&&GameMakerEventText.Detect(exe))
-                return new(OfflineResourceState.Ready,path,"GameMaker FORM / TXT",ScenarioFilePatch.Boundary);
+                return GameMakerFontTable.Detect(exe)
+                    ?new(OfflineResourceState.Ready,path,"GameMaker FORM / CSV",ExternalLocaleCatalog.Boundary){CanAttach=false}
+                    :new(OfflineResourceState.Ready,path,"GameMaker FORM / TXT",ScenarioFilePatch.Boundary){CanAttach=false};
+            if(GameMakerLocaleJson.HasExternalTable(path))
+                return new(OfflineResourceState.Ready,path,GameMakerLocaleJson.Format,GameMakerGameAdapter.CatalogBoundary){CanAttach=false};
             string format = $"GameMaker FORM（字节码 {engine.Bytecode}）";
             string reason = engine.HasVmCode
                 ? "当前 GameMaker 读取器支持 2.3+ 的 VM 字节码 17。"

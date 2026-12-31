@@ -33,12 +33,15 @@ internal static class AiStoragePaths147
             applicationRoot = Path.GetFullPath(applicationDirectory ?? AppContext.BaseDirectory);
         }
     }
+    private static string DefaultLocation(string app) =>
+        FusionPortableLayout.IsApp(app)
+            ? Path.Combine(FusionPortableLayout.DefaultData, "ai") : "AI chat";
     internal static string BrowseRoot()
     {
         if(IsIsolated)return Path.Combine(AppDataPaths.Root,"ai-tools");
         var app=applicationRoot??AppContext.BaseDirectory;
         var location=ReadLocation(app);
-        return ResolvePath(location?.CopyFrom??location?.Path??"AI chat",app);
+        return ResolvePath(location?.CopyFrom??location?.Path??DefaultLocation(app),app);
     }
     internal static string Root
     {
@@ -71,7 +74,7 @@ internal static class AiStoragePaths147
         catch (Exception ex) when (ex is AiToolsException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             error = ex is AiToolsException known ? known.Code : "ai_storage_unavailable";
-            root = activeRoot ?? (IsIsolated ? Path.Combine(AppDataPaths.Root, "ai-tools") : Path.Combine(app, "AI chat"));
+            root = activeRoot ?? (IsIsolated ? Path.Combine(AppDataPaths.Root, "ai-tools") : Path.Combine(app, DefaultLocation(app)));
             try { if (!IsIsolated && ReadLocation(app) is { } location) root = ResolvePath(location.CopyFrom ?? location.Path, app); }
             catch (Exception invalid) when (invalid is AiToolsException or IOException or UnauthorizedAccessException or ArgumentException) { }
         }
@@ -112,7 +115,7 @@ internal static class AiStoragePaths147
         if (isolated) return ValidateRoot(Path.Combine(dataRoot, "ai-tools"));
         using var operation = LocationLock(app);
         var location = ReadLocation(app);
-        string target = ResolvePath(location?.Path ?? "AI chat", app);
+        string target = ResolvePath(location?.Path ?? DefaultLocation(app), app);
         if (location?.CopyFrom is { } sourceValue)
         {
             if (!Guid.TryParseExact(location.MigrationId, "N", out _)) throw new AiToolsException("ai_storage_invalid");
@@ -147,7 +150,8 @@ internal static class AiStoragePaths147
     }
     internal static bool Same(string left, string right) => string.Equals(Path.GetFullPath(left).TrimEnd('\\'), Path.GetFullPath(right).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
     private static string ResolvePath(string path, string app) => ValidateRoot(Path.GetFullPath(path, app));
-    private static string PortablePath(string path, string app) => path.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(app)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+    private static string PortablePath(string path, string app) =>
+        FusionPortableLayout.IsPortableData(path, app) || path.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(app)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
         ? Path.GetRelativePath(app, path) : path;
     private static string LocationPath(string app) => Path.Combine(app, "ai-location.json");
     private static Location? ReadLocation(string app)

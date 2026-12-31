@@ -6,7 +6,7 @@ namespace ScreenshotTranslationUiTester;
 internal sealed record TranslationStageTiming(long Samples,double LastMs,double MaxMs,double MeanMs,long Failures,int Active,double OldestActiveMs,double? P50Ms=null,double? P95Ms=null,int WindowSamples=0);
 internal sealed record TranslationLatencySnapshot(TranslationStageTiming ForegroundQueue,TranslationStageTiming Provider,
     TranslationStageTiming BridgePoll,TranslationStageTiming BridgeApply,int WaitingForeground,double OldestForegroundMs,
-    long UntrackedForeground,IReadOnlyDictionary<string,double> Runtime,TranslationStageTiming? CacheSave=null,TranslationStageTiming? ForegroundProvider=null,TranslationStageTiming? ObservedToReady=null);
+    long UntrackedForeground,IReadOnlyDictionary<string,double> Runtime,TranslationStageTiming? CacheSave=null,TranslationStageTiming? ForegroundProvider=null,TranslationStageTiming? ObservedToReady=null,TranslationOutcomes? Outcomes=null);
 
 // Fixed-size aggregate counters and at most 2048 pending visible source keys.
 // No prompt, source, translation, path, credential or object address is exported.
@@ -35,12 +35,13 @@ internal sealed class TranslationLatency
     private long untracked;
     private IReadOnlyDictionary<string,double> runtime=new Dictionary<string,double>();
     private static double Ms(long since)=>(Stopwatch.GetTimestamp()-since)*1000d/Stopwatch.Frequency;
-    internal void ObserveVisible(string source,bool cached)
+    internal void ObserveVisible(string source,bool cached,bool active=false)
     {
         lock(gate)
         {
             if(cached){Remove(source,false);awaitingReady.Remove(source);return;}
             if(!awaitingReady.ContainsKey(source)){if(awaitingReady.Count==2048)awaitingReady.Remove(awaitingReady.Keys.First());awaitingReady[source]=Stopwatch.GetTimestamp();}
+            if(active){Remove(source,false);return;}
             if(pending.ContainsKey(source))return;
             if(pending.Count==2048){Remove(order.First!.Value.Source,false);untracked++;}
             pending.Add(source,order.AddLast((source,Stopwatch.GetTimestamp())));

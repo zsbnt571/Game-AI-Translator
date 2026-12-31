@@ -60,6 +60,7 @@ public sealed partial class MainForm
             }
             var observation=new GameComponentObservation(ticket!);
             pipe.SteamLaunch=viaSteam;
+            if(viaSteam)ShowSteamLaunchProgress(session);
             using var process=await pipe.LaunchAsync(action=="launch",_desktopLifetime.Token);
             session.Launched(action=="launch"?GameLaunchMode.Translation:action=="modify"?GameLaunchMode.Modification:GameLaunchMode.Ordinary,settings is null?null:profileId,settings is null?null:profileName,settings is null?null:FusionConfiguration.EditIdentity(playback?.Edition?.CurrentProfile??settings),startedAt:startedAt,viaSteam:viaSteam);
             launched=true;GameComponentSafety.Arm(ticket!,process);

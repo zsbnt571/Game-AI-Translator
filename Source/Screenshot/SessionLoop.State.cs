@@ -24,6 +24,10 @@ internal sealed partial class RpgTranslationSession
         private string extractionSummary = "";
         private bool hasDesktopCatalog;
         private DialoguePageLookahead? pageOrder;
+        private readonly TranslationOutcomeTracker outcomes=new();
+        private readonly DialoguePace pace=new();
+        private readonly DialoguePageSignal pageSignal=new();
+        private Task<DialoguePageLookahead>? pendingOrder;
         private EmbeddedSourceLanguagePolicy language = default!;
         private VisibleResourcePacks visiblePacks = default!;
         private string extractionHint = default!;
@@ -63,7 +67,7 @@ internal sealed partial class RpgTranslationSession
         private bool seenDialogue;
         private long lastDialogue;
         private long lastCatalogProgress;
-        private (int, int, bool) previousProgress = (-1,-1,false);
+        private (int, int, bool, int, int) previousProgress = (-1,-1,false,-1,-1);
         private ScreenTraceRow[] screenTrace = [];
         private Dictionary<string, (CatalogTextOrigin[] Rows, int Offset)?> originPositions = new(StringComparer.Ordinal);
         private Dictionary<string, string> reportedSlots = new(StringComparer.Ordinal);
@@ -117,8 +121,7 @@ internal sealed partial class RpgTranslationSession
         private VisibleTextStability readOnlyStability = default!;
 
         // Scheduling
-        private Queue<string> upcoming = new();
-        private HashSet<string> aheadQueued = new(StringComparer.Ordinal);
+        private readonly ForegroundQueue upcoming = new();
         private int epoch;
         private int applyEpoch;
         private int writebackPagesSinceCatalog;
@@ -138,6 +141,7 @@ internal sealed partial class RpgTranslationSession
         private GameTerminology terminology = default!;
         private bool terminologyDirty;
         private int pendingNames;
+        private string preparationWarning="";
         private DateTime nextNameCount;
         private HashSet<string> terminologyObserved = new(StringComparer.Ordinal);
         private string preparedFile = default!;

@@ -29,7 +29,7 @@ internal sealed class WpfCompactGameWindow : NativeDialogWindow
     private readonly C.TextBlock moveLabel=NativeDialogControls.Text("角色移速");
     private readonly C.Button moveDown,moveReset,moveUp;
     private CompactRpgRow? movement;
-    private readonly C.Button connect, apply, undo, previous, next, translate, steamTranslate, speed;
+    private readonly C.Button connect, apply, undo, previous, next, translate, steamPlain, steamTranslate, speed;
     private readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
     private GameDataSession? observed;
     private CompactRpgPage? page;
@@ -80,6 +80,7 @@ internal sealed class WpfCompactGameWindow : NativeDialogWindow
         translationPanel.Visibility=W.Visibility.Collapsed;
         scroller.Content=pages;frame.Children.Add(scroller);Content=frame;
         connect=Button("修改并启动","CompactConnect",()=>Run(()=>main.CompactConnect(Game)));
+        steamPlain=Button("Steam 启动","CompactSteamLaunch",()=>{if(main.CompactCurrent(Game))main.NativeGameAction(GameDetailAction.SteamLaunch);});
         steamTranslate=Button("Steam 翻译启动","CompactSteamTranslate",()=>{if(main.CompactCurrent(Game))main.NativeGameAction(GameDetailAction.SteamTranslateLaunch);});
         translate=Button("开启翻译","CompactTranslate",()=>{if(main.CompactCurrent(Game)){var s=main.GameDetail;main.NativeGameAction(s.ToggleTranslation.Visible?GameDetailAction.Toggle:GameDetailAction.TranslateLaunch);}});
         var full=Button("完整修改","CompactFull",()=>main.CompactFullWorkspace(Game));full.ToolTip=UiLanguage.Text("完整修改页");
@@ -96,6 +97,7 @@ internal sealed class WpfCompactGameWindow : NativeDialogWindow
         });
         versions.Visibility=Show(MixedGameTranslation.Supports(Game));
         translationPanel.Children.Add(CompactGameLayout.Actions(translate,versions));
+        translationPanel.Children.Add(steamPlain);
         translationPanel.Children.Add(steamTranslate);
         applyEdition=Button("使用此文本","CompactApplyEdition",()=>Run(async()=>
         {
@@ -106,7 +108,7 @@ internal sealed class WpfCompactGameWindow : NativeDialogWindow
             message.Text="已切换所显示的译文。";
         },currentRequired:false));
         AutomationProperties.SetAutomationId(editions,"CompactEditionChoice");
-        AutomationProperties.SetName(editions,"已保存的译文版本");
+        WpfUiLanguage.Property(editions,AutomationProperties.NameProperty,"已保存的译文版本");
         var editionRow=CompactGameLayout.FieldAction(editions,applyEdition);
         CompactGameLayout.Add(translationPanel,editionRow);
         editions.SelectionChanged+=(_,_)=>applyEdition.IsEnabled=!busy&&editions.SelectedIndex>=0;
@@ -127,14 +129,14 @@ internal sealed class WpfCompactGameWindow : NativeDialogWindow
         moveUp=Button("＋","CompactMoveUp",()=>Run(()=>StepMovement(1)));
         WpfThemeResources.FitCaption(moveReset);
         moveDown.ToolTip=UiLanguage.Text("减一档");moveUp.ToolTip=UiLanguage.Text("加一档");
-        AutomationProperties.SetName(moveDown,UiLanguage.Text("减一档"));AutomationProperties.SetName(moveUp,UiLanguage.Text("加一档"));
+        WpfUiLanguage.Property(moveDown,AutomationProperties.NameProperty,"减一档");WpfUiLanguage.Property(moveUp,AutomationProperties.NameProperty,"加一档");
         AutomationProperties.SetAutomationId(moveLabel,"CompactMovementValue");
         CompactGameLayout.Add(tools,CompactGameLayout.Setting(moveLabel,CompactGameLayout.Actions(moveDown,moveReset,moveUp)));
         CompactGameLayout.Add(tools,CompactGameLayout.Divider());
         var categories=CompactGameLayout.FieldAction(scope,Button("刷新","CompactRefresh",()=>_=ReadPage()));CompactGameLayout.Add(tools,categories);
         AutomationProperties.SetAutomationId(scope,"CompactCategory");AutomationProperties.SetAutomationId(items,"CompactItems");
-        AutomationProperties.SetAutomationId(search,"CompactSearch");AutomationProperties.SetName(search,UiLanguage.Text("搜索道具"));
-        AutomationProperties.SetAutomationId(value,"CompactValue");AutomationProperties.SetName(value,UiLanguage.Text("目标数量"));
+        AutomationProperties.SetAutomationId(search,"CompactSearch");WpfUiLanguage.Property(search,AutomationProperties.NameProperty,"搜索道具");
+        AutomationProperties.SetAutomationId(value,"CompactValue");WpfUiLanguage.Property(value,AutomationProperties.NameProperty,"目标数量");
         search.ToolTip=UiLanguage.Text("搜索原名、译名或编号");
         var find=CompactGameLayout.FieldAction(search,Button("搜索","CompactFind",()=>{offset=0;_=ReadPage();}));
         CompactGameLayout.Add(tools,find);CompactGameLayout.SizeControl(items);CompactGameLayout.Add(tools,items);
@@ -144,7 +146,7 @@ internal sealed class WpfCompactGameWindow : NativeDialogWindow
         amount.FontSize=12;amount.Margin=new(0);CompactGameLayout.Add(tools,amount);
         apply=Button("应用","CompactApply",()=>Run(Apply),true);
         undo=Button("撤销","CompactUndo",()=>Run(async()=>{if(page is {} snapshot){await main.CompactWrite(Game,snapshot,null,null);message.Text=UiLanguage.Text("已撤销上次修改。");await ReadPage();}}));
-        undo.ToolTip=UiLanguage.Text("撤销上次修改");AutomationProperties.SetName(undo,UiLanguage.Text("撤销上次修改"));
+        undo.ToolTip=UiLanguage.Text("撤销上次修改");WpfUiLanguage.Property(undo,AutomationProperties.NameProperty,"撤销上次修改");
         CompactGameLayout.Add(tools,CompactGameLayout.Actions(value,apply,undo));toolsContent.Children.Add(tools);
         scope.SelectionChanged+=(_,_)=>{if(!initialized)return;find.Visibility=Show(scope.SelectedIndex==1);offset=0;_=ReadPage();};
         find.Visibility=W.Visibility.Collapsed;
@@ -191,13 +193,19 @@ internal sealed class WpfCompactGameWindow : NativeDialogWindow
         if(closed)return;
         bool current=main.CompactCurrent(Game);
         var state=main.CompactConnection(Game,rpg);var session=state.Session;var detail=main.GameDetail;
-        status.Text=LibraryDisplayText.Engine(Game.Engine)+" · "+(current?detail.Status.Text:UiLanguage.Text("小窗仍绑定此游戏"));
-        status.ToolTip=status.Text;returnButton.Visibility=Show(!current);
+        var notice=current&&!detail.SelectionPending?detail.SourceNotice:null;
+        string label=notice is not null?UiLanguage.Text(detail.Badge.Text):
+            current?detail.Status.Text:UiLanguage.Text("小窗仍绑定此游戏");
+        status.Text=LibraryDisplayText.Engine(Game.Engine)+" · "+label;
+        status.ToolTip=notice is not null?UiLanguage.Text(notice):status.Text;
+        returnButton.Visibility=Show(!current);
         if(translationPanel.Visibility==W.Visibility.Visible)review.CheckContext();
         gallery.Refresh(current);
         connect.Visibility=Show(state.Supported);connect.IsEnabled=!busy&&!state.Busy&&(session is not null||state.CanLaunch);
         connect.Content=UiLanguage.Text(session is null?"修改并启动":state.Enabled?"关闭修改":"开启修改");
         var action=detail.ToggleTranslation.Visible?detail.ToggleTranslation:detail.TranslateLaunch;
+        steamPlain.Visibility=Show(current&&detail.SteamLaunch.Visible);
+        steamPlain.IsEnabled=!busy&&current&&detail.SteamLaunch.Enabled;
         steamTranslate.Visibility=Show(current&&detail.Launch.Visible&&!detail.ScreenTranslationPrimary&&detail.SteamTranslateLaunch.Visible);
         steamTranslate.IsEnabled=!busy&&current&&detail.SteamTranslateLaunch.Enabled;
         translate.Visibility=Show(current&&action.Visible);translate.Content=UiLanguage.Text(action.Text);translate.IsEnabled=!busy&&current&&action.Enabled;
@@ -211,7 +219,7 @@ internal sealed class WpfCompactGameWindow : NativeDialogWindow
                 rates.SelectedItem=velocity.Value;
             confirmedRate=velocity.Value;
         }
-        speed.ToolTip=velocity.Feedback.Length>0?velocity.Feedback:velocity.Reason;
+        speed.ToolTip=UiLanguage.Text(velocity.Feedback.Length>0?velocity.Feedback:velocity.Reason);
         bool enabled=current&&rpg&&state.Enabled;
         tools.Visibility=Show(enabled);
         if(!enabled){SetMovement(null);if(page is not null||reading){revision++;reading=false;ClearPage();}observed=null;return;}
@@ -271,7 +279,7 @@ internal sealed class WpfCompactGameWindow : NativeDialogWindow
     {
         if(items.SelectedItem is CompactRpgRow row){
             bool movement=row.Key=="option:move";
-            AutomationProperties.SetName(value,UiLanguage.Text(movement?"角色移速加值":"目标数量"));
+            WpfUiLanguage.Property(value,AutomationProperties.NameProperty,movement?"角色移速加值":"目标数量");
             amount.Text=string.Format(UiLanguage.Text(movement?"角色移速 {0:+0;-0;0}　范围 {1} 至 +{2}，0 为原速":"当前 {0}　可设范围 {1} – {2}"),row.Value,row.Minimum,row.Maximum);
             value.Text=row.Value.ToString(CultureInfo.CurrentCulture);
         }else{value.Clear();amount.Text=page is null?"":UiLanguage.Text(scope.SelectedIndex==2?"此游戏未提供角色移速。":"没有匹配的道具。");}

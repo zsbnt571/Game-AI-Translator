@@ -17,7 +17,7 @@ internal static class TargetNameGrammar
             "ja" => Regex.IsMatch(value, @"[\u3041-\u3096\u30A1-\u30FA\uFF66-\uFF9D\u3400-\u9FFF]"),
             "ko" => Regex.IsMatch(value, @"[\u1100-\u11FF\u3131-\u318E\uAC00-\uD7A3\u3400-\u9FFF]"),
             "ru" => Regex.IsMatch(value, @"[\u0400-\u052F]"),
-            "en" or "de" or "es" or "fr" or "pl" => Regex.IsMatch(value, @"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]"),
+            "en" or "de" or "es" or "fr" or "pl" or "pt" => Regex.IsMatch(value, @"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]"),
             _ => false
         };
     }

@@ -287,6 +287,18 @@ internal static partial class RgssScriptCatalog
                     if(!closed)throw new InvalidDataException("Ruby 正则字面量未闭合。");
                     while(p<code.Length&&char.IsAsciiLetter(code[p]))p++;Add("regexp",'v');continue;
                 }
+                // Arithmetic surrounded by spaces, a numeric LHS, or an
+                // immediately adjacent receiver is not a command regexp.
+                // For << only accept an explicit space after the operator
+                // (a heredoc delimiter must directly follow its introducer).
+                bool operand=tokens.Count>0 && (tokens[^1].Kind is 'n' or 's' or 'i' ||
+                    tokens[^1].Value is ")" or "]" or "}");
+                if(c=='/'&&operand&&p+1<code.Length &&
+                    (code[p+1] is ' ' or '\t' ||tokens[^1].Kind=='n' ||
+                    p>0 && !char.IsWhiteSpace(code[p-1]) && tokens[^1].Value is not ("if" or "unless" or "while" or "until" or "and" or "or" or "not")))
+                {p++;Add("/");continue;}
+                if(c=='<'&&operand&&p+2<code.Length&&code[p+1]=='<'&&code[p+2] is ' ' or '\t')
+                {p+=2;Add("<<");continue;}
                 if(c=='/')throw new NotSupportedException("Ruby 除法/命令式正则歧义保留为运行时采集。");
                 if(c=='<'&&p+1<code.Length&&code[p+1]=='<')
                     throw new NotSupportedException("含 Ruby heredoc/位移的脚本保留为运行时采集。");

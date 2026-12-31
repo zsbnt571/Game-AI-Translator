@@ -6,7 +6,7 @@ namespace ScreenshotTranslationUiTester;
 // never use fuzzy matching, change the stored translation, or guess a branch.
 internal static class WolfLanguageBranches
 {
-    private static readonly string[] Markers=["[ENG]","[EN]","[JPN]","[JP]","[CHS]","[CHT]","[KOR]"];
+    private static readonly string[] Markers=["[ENG]","[EN]","[JPN]","[JP]","[CHS]","[CHT]","[KOR]","[JA]","[KO]","[ZH-CN]","[ZH-TW]","[ENGLISH]","[JAPANESE]"];
     private static readonly Regex Prefix=new(@"^@[0-9]{1,3}(?![0-9])",RegexOptions.CultureInvariant);
     private static string Clean(string value)=>value.Replace("\r\n","\n").Trim(' ','\t','\r','\n');
     private static (string Marker,string[] Parts)? Split(string source)
@@ -29,7 +29,7 @@ internal static class WolfLanguageBranches
     internal static IEnumerable<(string Text,string Language)> Alternatives(string source)
     {
         if(Split(source) is not {} split)yield break;
-        string locale=split.Marker switch{"[ENG]" or "[EN]"=>"en","[JPN]" or "[JP]"=>"ja","[CHS]"=>"zh","[CHT]"=>"zh-Hant","[KOR]"=>"ko",_=>""};
+        string locale=split.Marker switch{"[ENG]" or "[EN]" or "[ENGLISH]"=>"en","[JPN]" or "[JP]" or "[JA]" or "[JAPANESE]"=>"ja","[CHS]" or "[ZH-CN]"=>"zh","[CHT]" or "[ZH-TW]"=>"zh-Hant","[KOR]" or "[KO]"=>"ko",_=>""};
         string prefix=Prefix.Match(split.Parts[0]).Value;
         bool paired=prefix.Length>0&&Prefix.Match(split.Parts[1]).Value==prefix;
         for(int i=0;i<split.Parts.Length;i++)

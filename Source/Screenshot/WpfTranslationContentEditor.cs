@@ -11,6 +11,7 @@ internal sealed class WpfTranslationContentEditor : IDisposable
     private readonly TranslationContentEditorState state;
     private readonly List<Action> chrome = [];
     private readonly WC.ComboBox target = Choice("TargetLanguage"), source = Choice("SourceLanguageMode"), style = Choice("TranslationStyle");
+    private readonly WC.ComboBox offlineBatch=Choice("OfflineBatchSize"),backgroundBatch=Choice("BackgroundBatchSize");
     private readonly WC.WrapPanel languages = new();
     private readonly Dictionary<string, WC.CheckBox> languageChecks = [];
     private readonly WC.TextBlock description = Note(), status = Note();
@@ -126,6 +127,22 @@ internal sealed class WpfTranslationContentEditor : IDisposable
         context.Margin=new(26,0,0,10);gameOptions.Children.Add(context);
         gameOptions.Children.Add(Check("游戏自带目标语言时也照常翻译",nameof(state.TranslateBundledByDefault)));
         Row(body,"游戏翻译",gameOptions);
+        var batches=new WC.WrapPanel();
+        void BatchField(string label,WC.ComboBox box,Action<int> changed)
+        {
+            var column=new WC.StackPanel{Margin=new(0,0,18,8)};
+            box.Width=192;box.MaxDropDownHeight=300;
+            column.Children.Add(Heading(label));column.Children.Add(box);
+            chrome.Add(()=>W.Automation.AutomationProperties.SetName(box,UiLanguage.Text(label)));
+            box.SelectionChanged+=(_,_)=>{
+                if(!syncing&&box.SelectedValue is string value&&int.TryParse(value,out int size))changed(size);
+            };
+            batches.Children.Add(column);
+        }
+        BatchField("离线预译",offlineBatch,size=>state.OfflineBatchSize=size);
+        BatchField("后台预读",backgroundBatch,size=>state.BackgroundBatchSize=size);
+        Row(body,"每批最多句数",batches);
+        Row(body,"",Text("当前对白立即发送。长句和选项可能分成更小的批次。保存后对新任务和新开启的游戏翻译生效。"));
         var protections=new WC.WrapPanel();
         protections.Children.Add(Check("保留 ID / Code",nameof(state.PreserveIdentifiers)));
         protections.Children.Add(Check("保留数字",nameof(state.PreserveNumbers)));
@@ -163,7 +180,7 @@ internal sealed class WpfTranslationContentEditor : IDisposable
     private void StateChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is null) { RefreshChoices(); RefreshStatus(); return; }
-        if (e.PropertyName is nameof(state.TargetLanguage) or nameof(state.SourceMode) or nameof(state.SourceLanguages) or nameof(state.Style) or nameof(state.PresetId) or nameof(state.PresetText)) RefreshChoices();
+        if (e.PropertyName is nameof(state.TargetLanguage) or nameof(state.SourceMode) or nameof(state.SourceLanguages) or nameof(state.Style) or nameof(state.PresetId) or nameof(state.PresetText) or nameof(state.OfflineBatchSize) or nameof(state.BackgroundBatchSize)) RefreshChoices();
         else if (e.PropertyName == nameof(state.Status)) RefreshStatus();
     }
     internal void Refresh() { foreach (var apply in chrome) apply(); RefreshChoices(); RefreshStatus(); }
@@ -176,6 +193,10 @@ internal sealed class WpfTranslationContentEditor : IDisposable
             Fill(target, UiTargetLanguageDisplay.DisplayNames.Select(label => new Item(UiTargetLanguageDisplay.CodeFromDisplay(label), UiLanguage.Text(label))), state.TargetLanguage);
             Fill(source, Enum.GetValues<SourceLanguageMode>().Select(value => new Item(value.ToString(), UiLanguage.Text(UiStrings.SourceLanguageName(value)))), state.SourceMode.ToString());
             var selectedId=TranslationLibrary.PresetId(state.Snapshot());
+            static IEnumerable<Item> Sizes(int automatic)=>Enumerable.Range(0,GameBatchPolicy.Maximum+1)
+                .Select(n=>new Item(n.ToString(),n==0?$"{UiLanguage.Text("自动")} (≤{automatic})":n.ToString()));
+            Fill(offlineBatch,Sizes(GameBatchPolicy.OfflineDefault),state.OfflineBatchSize.ToString());
+            Fill(backgroundBatch,Sizes(GameBatchPolicy.BackgroundDefault),state.BackgroundBatchSize.ToString());
             var presets=TranslationLibrary.Presets().Where(p=>p.LegacyStyle!=TranslationStyle.Literal||p.Id==selectedId).ToList();
             if(!presets.Any(p=>p.Id==selectedId))presets.Add(new(selectedId,"已保存的自定义预设","已保留这份预设的内容。",state.PresetText));
             Fill(style, presets.Select(p=>new Item(p.Id,TranslationLibrary.DisplayName(p))),selectedId);

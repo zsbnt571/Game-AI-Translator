@@ -9,10 +9,11 @@ internal static class LooseElectronGameAdapter
     internal static bool HasTransferred(string exe)=>OwnedGameFiles.HasPrior(exe,Record(exe));
     internal static bool HasRecord(string exe)=>File.Exists(Record(exe));
     private static void Stopped(string exe){if(FusionAdapterInstaller.ProcessState(new(exe,"","Electron","","",SupportLevel.Candidate,null))!=FusionGameProcessState.Stopped)throw new IOException("请先退出游戏，再准备或恢复翻译。");}
-    internal static bool Candidate(string exe,WebGameArchive archive,string main)
+    internal static bool Candidate(string exe,WebGameArchive archive,string main,string prefix="")
     {
-        if(!main.EndsWith(".js",StringComparison.OrdinalIgnoreCase)||!archive.Contains("index.html"))return false;
+        if(!main.EndsWith(".js",StringComparison.OrdinalIgnoreCase)||!archive.Contains(prefix+"index.html"))return false;
         string code=archive.Text(main,1024*1024);
+        if(prefix.Length>0&&(prefix!="app/"||!Regex.IsMatch(code,@"\.loadFile\s*\(\s*[""'](?:\./)?app/index\.html[""']\s*[,)]")))return false;
         // Support Node-enabled renderer configurations only. Do not lower sandbox,
         // context isolation or integrity settings in order to gain access.
         bool node=Regex.IsMatch(code,@"\bnodeIntegration\s*:\s*true\b"),isolated=Regex.IsMatch(code,@"\bcontextIsolation\s*:\s*true\b"),sandbox=Regex.IsMatch(code,@"\bsandbox\s*:\s*true\b");

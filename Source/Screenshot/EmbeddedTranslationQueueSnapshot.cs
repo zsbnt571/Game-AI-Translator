@@ -26,12 +26,14 @@ internal sealed record EmbeddedTranslationQueueSnapshot(
 {
     // Transient game-detail display. These source strings are not part of diagnostic exports.
     internal TranslationProviderKind ProviderKind {get;init;}
+    internal string TerminologyWarning {get;init;}="";
     internal string Adapter {get;init;}="";
     internal bool WaitingForDialogue {get;init;}
     internal string LoopActivity {get;init;}="";
     internal bool CatalogStalled {get;init;}
     internal bool CheckingRenpyCatalog {get;init;}
     internal int RemoteCatalogReceived {get;init;}
+    internal long RemoteCatalogScanWork {get;init;}
     internal int RemoteCatalogTotal {get;init;}
     internal bool RemoteCatalogScanning {get;init;}
     internal CatalogReadIssue? ReadFailure {get;init;}
@@ -39,8 +41,10 @@ internal sealed record EmbeddedTranslationQueueSnapshot(
     internal int? LiveActiveTexts {get;init;}
     internal int? ScreenActive {get;init;}
     internal int AheadActive {get;init;}
+    internal LocalModelTraffic.Activity LocalModel {get;init;}
     internal string? CurrentDialogue {get;init;}
     internal string ActiveSample {get;init;}="";
+    internal TranslationLine[] RecentLines {get;init;}=[];
     internal ScreenTraceRow[] VisibleTrace {get;init;}=[];
     internal string SelectedService {get;init;}="";
 }

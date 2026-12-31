@@ -116,9 +116,76 @@ internal sealed class RpgScriptCatalog(Action check,Action limit)
         Journal?.Invoke(new("rpg-script",[script]));
         var ts=Lex(script);var locals=new Dictionary<string,Expr>(StringComparer.Ordinal);
         bool Boundary(int p)=>p==ts.Count||ts[p].Value is ";" or "}";
+        // Keep only strings that reach setChoices in this script. No JS,
+        // conditions, getters, callbacks or game variables are evaluated.
+        var arrays=new Dictionary<string,List<Expr>>(StringComparer.Ordinal);
+        bool ListEnd(ref int p,string listName)
+        {
+            for(int extra=0;extra<2&&Eat(ts,ref p,",");extra++)
+            {
+                int pos=p;
+                if(Integer(ts,ref p,out _))continue;
+                p=pos;
+                if(!Eat(ts,ref p,listName)||!Eat(ts,ref p,".")||!Eat(ts,ref p,"length")||
+                   !Eat(ts,ref p,"-")||!Integer(ts,ref p,out int delta)||delta!=1)return false;
+            }
+            return Eat(ts,ref p,")")&&Boundary(p);
+        }
+        bool ListItems(ref int p,string closing,List<Expr> found)
+        {
+            if(Eat(ts,ref p,closing))return true;
+            while(found.Count<64)
+            {
+                var expr=Expression(ts,ref p,locals);
+                if(expr is null)return false;
+                found.Add(expr);
+                if(Eat(ts,ref p,closing))return true;
+                if(!Eat(ts,ref p,","))return false;
+            }
+            return false;
+        }
         for(int i=0;i<ts.Count;i++)
         {
             if((i&63)==0)check();int p=i;
+            bool direct=i==0||ts[i-1].Value is not ("." or "?.");
+            if(direct && Id(ts[i]) && (ts[i].Value is "var" or "let" or "const") && i+1<ts.Count && Id(ts[i+1]))
+            {
+                string declared=ts[i+1].Value;
+                arrays.Remove(declared);p=i+2;
+                if(Eat(ts,ref p,"=")&&Eat(ts,ref p,"["))
+                {
+                    var items=new List<Expr>();
+                    if(ListItems(ref p,"]",items)&&Boundary(p))
+                    {locals.Remove(declared);arrays[declared]=items;i=p-1;continue;}
+                }
+            }
+            if(direct && Id(ts[i]) && arrays.TryGetValue(ts[i].Value,out var existing))
+            {
+                p=i+1;
+                if(Eat(ts,ref p,"."))
+                {
+                    if(Eat(ts,ref p,"push")&&Eat(ts,ref p,"("))
+                    {
+                        var added=new List<Expr>();
+                        if(ListItems(ref p,")",added)&&Boundary(p)&&existing.Count+added.Count<=64)
+                        {existing.AddRange(added);i=p-1;continue;}
+                    }
+                    else if(!Eat(ts,ref p,"length"))arrays.Remove(ts[i].Value);
+                }
+                else if(Eat(ts,ref p,"[")||Eat(ts,ref p,"="))arrays.Remove(ts[i].Value);
+            }
+            p=i;
+            if(direct&&Eat(ts,ref p,"$gameMessage")&&Eat(ts,ref p,".")&&Eat(ts,ref p,"setChoices")&&
+               Eat(ts,ref p,"(")&&p<ts.Count&&Id(ts[p])&&arrays.TryGetValue(ts[p].Value,out var options))
+            {
+                string name=ts[p++].Value;
+                if(ListEnd(ref p,name))
+                {
+                    foreach(var choice in options){Count();displays.Add(choice);}
+                    i=p-1;continue;
+                }
+            }
+            p=i;
             if(Eat(ts,ref p,"$gameVariables")&&Eat(ts,ref p,".")&&Eat(ts,ref p,"setValue")&&Eat(ts,ref p,"(")
                 &&Integer(ts,ref p,out int id)&&Eat(ts,ref p,","))
             {
@@ -127,7 +194,41 @@ internal sealed class RpgScriptCatalog(Action check,Action limit)
                 continue;
             }
             p=i;
-            if(Eat(ts,ref p,"$gameMessage")&&Eat(ts,ref p,".")&&Eat(ts,ref p,"add")&&Eat(ts,ref p,"("))
+            // Read author supplied labels only at known display calls. Variable indexes,
+            // cancellation targets and internal choice identifiers are not messages.
+            if(Eat(ts,ref p,"$gameMessage")&&Eat(ts,ref p,".")&&Eat(ts,ref p,"setChoices")
+                &&Eat(ts,ref p,"(")&&Eat(ts,ref p,"["))
+            {
+                var choices=new List<Expr>();
+                bool closed=false;
+                while(choices.Count<64)
+                {
+                    var choice=Expression(ts,ref p,locals);
+                    if(choice is null)break;
+                    choices.Add(choice);
+                    if(Eat(ts,ref p,"]")){closed=true;break;}
+                    if(!Eat(ts,ref p,","))break;
+                }
+                if(closed)
+                {
+                    // Optional default and cancel indices are numbers, never evaluate JS.
+                    int extra=0;
+                    while(extra<2&&Eat(ts,ref p,",")){if(!Integer(ts,ref p,out _)){closed=false;break;}extra++;}
+                    if(closed&&Eat(ts,ref p,")")&&Boundary(p))
+                    {foreach(var choice in choices){Count();displays.Add(choice);}i=p-1;}
+                }
+                continue;
+            }
+            p=i;
+            bool target=Eat(ts,ref p,"$gameMessage")&&Eat(ts,ref p,".")&&
+                (Eat(ts,ref p,"add")||Eat(ts,ref p,"addText")||Eat(ts,ref p,"setSpeakerName"));
+            if(!target)
+            {
+                p=i;
+                target=Eat(ts,ref p,"BattleManager")&&Eat(ts,ref p,".")&&Eat(ts,ref p,"_logWindow")
+                    &&Eat(ts,ref p,".")&&Eat(ts,ref p,"addText");
+            }
+            if(target&&Eat(ts,ref p,"("))
             {
                 var value=Expression(ts,ref p,locals);
                 if(value is not null&&Eat(ts,ref p,")")&&Boundary(p)){Count();displays.Add(value);i=p-1;}

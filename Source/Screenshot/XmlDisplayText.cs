@@ -7,7 +7,9 @@ internal static class XmlDisplayText
     internal static bool Read(string name,string body,Action<string,string?> add,CancellationToken cancellation,Action<CatalogIssueKind,string>? report)
     {
         body=body.TrimStart('\uFEFF');
-        if(!new[]{".xml",".resx"}.Contains(Path.GetExtension(name),StringComparer.OrdinalIgnoreCase)&&!body.TrimStart().StartsWith("<?xml",StringComparison.Ordinal))return false;
+        bool panel=Path.GetExtension(name).Equals(".uxml",StringComparison.OrdinalIgnoreCase)
+            ||body.TrimStart().StartsWith("<ui:UXML",StringComparison.Ordinal)||body.TrimStart().StartsWith("<UXML",StringComparison.Ordinal);
+        if(!panel&&!new[]{".xml",".resx"}.Contains(Path.GetExtension(name),StringComparer.OrdinalIgnoreCase)&&!body.TrimStart().StartsWith("<?xml",StringComparison.Ordinal))return false;
         try
         {
             // Bound depth and work before constructing an XML tree.
@@ -22,6 +24,16 @@ internal static class XmlDisplayText
             foreach(var element in document.Descendants())
             {
                 cancellation.ThrowIfCancellationRequested();if(++nodes>200000){report?.Invoke(CatalogIssueKind.Limited,"XML 文本节点超过本次读取上限");break;}
+                if(document.Root?.Name.LocalName=="UXML")
+                {
+                    if(element.Name.NamespaceName is not ("UnityEngine.UIElements" or ""))continue;
+                    foreach(var attribute in element.Attributes())
+                    {
+                        if(attribute.IsNamespaceDeclaration||attribute.Name.NamespaceName.Length>0)continue;
+                        if(UnityFrameworkText.Caption(element.Name.LocalName,attribute.Name.LocalName,attribute.Value))add(attribute.Value,null);
+                    }
+                    continue;
+                }
                 if(element.HasElements)continue;
                 string field=element.Name.LocalName,parent=element.Parent?.Name.LocalName??"";
                 bool resourceValue=field.Equals("value",StringComparison.OrdinalIgnoreCase)&&parent is "data" or "entry" or "string";

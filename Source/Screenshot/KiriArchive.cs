@@ -47,7 +47,7 @@ internal static class KiriArchive
     // Search only the bounded gap after the last PE section, never the image.
     internal static long AttachedOffset(string exe)
     {
-        if(!Regular(exe) || KiriScenario.Version(exe)=="KiriKiri")return 0;
+        if(!Regular(exe) || KiriScenario.LayoutVersion(exe)=="KiriKiri")return 0;
         using var f=File.OpenRead(exe);
         try
         {
@@ -75,7 +75,8 @@ internal static class KiriArchive
     }
 
     internal static void Read(string file,ScenarioCatalog scan,Action<string,byte[]> parse,long origin=0,
-        Action<byte[]>? inspectLoader=null,bool probeKag=false)
+        Action<byte[]>? inspectLoader=null,bool probeKag=false,Action<bool>? indexOnly=null,Action<byte[]>? inspectStartup=null,
+        Action<byte[]>? inspectKagStartup=null,KiriNativeQuestions? presentation=null)
     {
         using var stream=File.OpenRead(file);
         if(origin<0 || origin>stream.Length-19)throw new InvalidDataException();
@@ -83,6 +84,7 @@ internal static class KiriArchive
         using var archive=new BinaryReader(stream);
         if(!Bytes(stream,Header.Length).AsSpan().SequenceEqual(Header))throw new InvalidDataException();
         int budget=IndexMax,records=0;
+        byte[]? startupBytes=null;
         for(int chain=0;chain<8;chain++)
         {
             long index=archive.ReadInt64();
@@ -100,7 +102,7 @@ internal static class KiriArchive
                 scan.Token.ThrowIfCancellationRequested();
                 if(++records>150000 || entry.Tag!="File")throw new InvalidDataException();
                 string name="";long raw=-1,packed=-1,start=-1,end=-1;
-                uint protection=0;uint? sum=null;
+                uint protection=0;uint? sum=null;bool timestamp=false;
                 foreach(var chunk in Chunks(r,entry.End))
                 {
                     if(chunk.Tag=="info" && raw==-1)
@@ -110,23 +112,47 @@ internal static class KiriArchive
                         name=Utf16.GetString(Bytes(r.BaseStream,count*2,2048)).Replace('\\','/');
                     }
                     else if(chunk.Tag=="segm" && start<0){start=r.BaseStream.Position;end=chunk.End;}
+                    else if(chunk.Tag=="time"&&!timestamp&&chunk.End-r.BaseStream.Position==8)timestamp=true;
                     else if(chunk.Tag=="adlr" && sum==null)sum=r.ReadUInt32();
                     else throw new InvalidDataException();
                 }
+                // An optional, separate pass over exactly three known system
+                // members. Skip scenarios and every other member in this pass.
+                bool dialog=presentation!=null;
+                if(dialog&&!presentation!.Accept(name,raw,protection==0))continue;
                 // Inspect only the standard, plain KAG initializer when checking a
                 // patch install. Never pass engine code to the scenario parser.
                 bool loader=inspectLoader!=null && protection==0 && raw is >0 and <=1048576 &&
                     (name.Equals("system/initialize.tjs",StringComparison.OrdinalIgnoreCase) ||
                      name.Equals("initialize.tjs",StringComparison.OrdinalIgnoreCase));
-                if(!loader && !name.EndsWith(".ks",StringComparison.OrdinalIgnoreCase))continue;
-                if(probeKag&&!loader)
+                bool startup=inspectStartup!=null&&records==1&&protection==0&&raw is >0 and <=262144&&
+                    name.Equals("startup.tjs",StringComparison.OrdinalIgnoreCase);
+                if(inspectStartup!=null&&!startup)return;
+                // The KAG probe is distinct from the pure-TJS, single-file
+                // startup probe above. Neither may admit protected scripts.
+                bool boot=probeKag && inspectKagStartup!=null &&
+                    name.Equals("startup.tjs",StringComparison.OrdinalIgnoreCase);
+                if(probeKag && inspectKagStartup!=null &&
+                    (name.Equals("initialize.tjs",StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("first.ks",StringComparison.OrdinalIgnoreCase) ||
+                     Path.GetFileName(name).Equals(KiriLiveScript.Helper,StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("system/initialize.tjs",StringComparison.OrdinalIgnoreCase)&&!loader ||
+                     boot && (protection!=0 || raw is <=0 or >262144)))throw new InvalidDataException();
+                if(!dialog && !loader && !startup && !boot && !name.EndsWith(".ks",StringComparison.OrdinalIgnoreCase))continue;
+                if(indexOnly!=null){indexOnly(protection!=0);continue;}
+                if(probeKag&&!loader&&!boot)
                 {
                     if(protection!=0)throw new InvalidDataException();
                     if(!name.Equals("scenario/first.ks",StringComparison.OrdinalIgnoreCase))continue;
                 }
+                if(protection!=0)
+                {
+                    scan.Issue(file+"::"+name,KiriScenario.ProtectedNotice);
+                    continue;
+                }
                 scan.Try(file+"::"+name,()=>
                 {
-                    if(protection!=0 || (!loader && !SafeName(name)) || start<0 || end-start is <=0 or >28672 || (end-start)%28!=0)throw new InvalidDataException();
+                    if((!dialog && !loader && !startup && !boot && !SafeName(name)) || start<0 || end-start is <=0 or >28672 || (end-start)%28!=0)throw new InvalidDataException();
                     scan.Reserve(raw);
                     using var data=new MemoryStream();
                     r.BaseStream.Position=start;
@@ -139,11 +165,18 @@ internal static class KiriArchive
                     }
                     var bytes=data.ToArray();
                     if(bytes.Length!=raw || packed!=0 || sum!=Check(bytes))throw new InvalidDataException();
-                    if(loader)inspectLoader!(bytes);
+                    if(dialog)presentation!.Inspect(name,bytes);
+                    else if(startup)startupBytes=bytes;
+                    else if(boot)inspectKagStartup!(bytes);
+                    else if(loader)inspectLoader!(bytes);
                     else parse(name,bytes);
                 });
             }
-            if((flags&128)==0)return;
+            if((flags&128)==0)
+            {
+                if(records==1&&startupBytes!=null)inspectStartup!(startupBytes);
+                return;
+            }
             stream.Position=pointer;
         }
         throw new InvalidDataException();

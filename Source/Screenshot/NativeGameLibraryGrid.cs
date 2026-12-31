@@ -48,13 +48,11 @@ internal sealed partial class NativeGameLibraryGrid:ILibraryGridSession
     // The icon and title share one line. Engine information lives in the tag strip.
     private double CardNameHeight=>Math.Max(24,fontPixelHeight*96d/DeviceDpi+1);
     private int CoverCellHeight(int width)=>(int)(width*(Portrait?1.24f:.52f))+(ShowNames?(int)Math.Ceiling((CardNameHeight+12)*DeviceDpi/96d):(ShowTags||ShowFrames?S(6):0))+CardTagHeight;
-    private Size Cell
+    private Size Cell=>CellFor(Columns);
+    private Size CellFor(int columns)
     {
-        get
-        {
-            int width=ShelfMode?ShelfCellWidth(ViewportSize.Width):ListMode?ListWidth:Math.Max(1,(GridWidth-(Columns-1)*S(12))/Columns);
-            return new(width,ListMode?Math.Max(ListCoverHeight+S(12),fontPixelHeight*3+S(24)):CoverCellHeight(width));
-        }
+        int width=ShelfMode?ShelfCellWidth(ViewportSize.Width):ListMode?ListWidth:Math.Max(1,(GridWidth-(columns-1)*S(12))/columns);
+        return new(width,ListMode?Math.Max(ListCoverHeight+S(12),fontPixelHeight*3+S(24)):CoverCellHeight(width));
     }
     private int ShelfContentWidthForCell(int cellWidth)=>S(4+HorizontalInset*2)+tiles.Length*cellWidth+Math.Max(0,tiles.Length-1)*S(12);
     private int ShelfContentWidth=>ShelfContentWidthForCell(Cell.Width);
@@ -68,16 +66,21 @@ internal sealed partial class NativeGameLibraryGrid:ILibraryGridSession
     private Rectangle BoundsFor(int i)
     {
         if(ListMode){EnsureListRows();return new(S(2+HorizontalInset),S(3)+listStarts[i]+(pageScrollEnabled?pageLeadingHeight:0)-scrollOffset.Y,CoverOnlyList?ListCoverWidth+S(12):ListWidth,listHeights[i]);}
-        var c=Cell;int column=i%Columns;
-        int remainder=ListMode||ShelfMode?0:Math.Max(0,GridWidth-(Columns-1)*S(12)-Columns*c.Width);
-        return new(S(2+HorizontalInset)+(ListMode?Math.Max(0,(GridWidth-c.Width)/2):0)+column*(c.Width+S(12))+Math.Min(column,remainder)-scrollOffset.X,
-            S(3)+(i/Columns)*(c.Height+S(12))+(pageScrollEnabled?pageLeadingHeight:0)-scrollOffset.Y,c.Width+(column<remainder?1:0),c.Height);
+        int columns=Columns;
+        return CardBounds(i,columns,CellFor(columns));
+    }
+    private Rectangle CardBounds(int i,int columns,Size c)
+    {
+        int column=i%columns;
+        int remainder=ShelfMode?0:Math.Max(0,GridWidth-(columns-1)*S(12)-columns*c.Width);
+        return new(S(2+HorizontalInset)+column*(c.Width+S(12))+Math.Min(column,remainder)-scrollOffset.X,
+            S(3)+(i/columns)*(c.Height+S(12))+(pageScrollEnabled?pageLeadingHeight:0)-scrollOffset.Y,c.Width+(column<remainder?1:0),c.Height);
     }
     private void Reflow(){resizeAnchor=null;pageHeaderResizeAnchor=null;UpdateScrollRange();wpfCanvas?.InvalidateMeasure();Invalidate();NotifyPageScroll();RefreshPointerPosition();}
 
     private int Hit(Point point){if(!ContentViewport.Contains(point))return -1;if(wpfCanvas?.HitRetainedCard(point) is int hit && hit>=-1)return hit;foreach(int i in VisibleTileIndices(ContentViewport))if(BoundsFor(i).Contains(point))return i;return -1;}
     private void OnMouseMove(MouseEventArgs e){if(activateOnRelease&&(Math.Abs(e.X-pressedPoint.X)>S(5)||Math.Abs(e.Y-pressedPoint.Y)>S(5)))activateOnRelease=false;if(selecting){UpdateBoxSelection(e.Location);return;}if(MoveScroll(e.Location))return;var i=Hit(e.Location);PointerHover(i,e.Location);}
-    private void OnMouseLeave(EventArgs e){PointerHover(-1,Point.Empty);if(scrollHover){scrollHover=false;Invalidate();}}
+    private void OnMouseLeave(EventArgs e){PointerHover(-1,Point.Empty);if(scrollHover){scrollHover=false;wpfCanvas?.DrawScrollBar();}}
     private void PointerHover(int index,Point point)
     {
         ClearKeyboardFocus();

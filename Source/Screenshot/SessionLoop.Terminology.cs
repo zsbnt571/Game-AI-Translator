@@ -98,14 +98,21 @@ internal sealed partial class RpgTranslationSession
                     AppLog.Write("game-terminology",nameSaveWarning,ex);
                 }
             }
-            if(DateTime.UtcNow>=nextNameCount){pendingNames=terminology.PendingCount(session.cacheSettings);nextNameCount=DateTime.UtcNow.AddSeconds(1);}
+            if(DateTime.UtcNow>=nextNameCount)
+            {
+                pendingNames=terminology.PendingCount(session.cacheSettings);
+                preparationWarning=pendingNames>0?terminology.PreparationWarning(session.cacheSettings):"";
+                nextNameCount=DateTime.UtcNow.AddSeconds(1);
+            }
             if(terminologyWork?.IsCompleted==true)
             {
                 try{await terminologyWork;}catch(OperationCanceledException)when(session.lifetime.IsCancellationRequested){throw;}
                 catch(Exception ex){AppLog.Write("game-terminology","统一译名准备暂未完成；当前对白继续处理",ex);}
                 terminologyWork=null;
             }
-            if(nativeMissing is null&&session.AllowProvider&&terminologyWork is null&&hasPoll&&extractionLoaded&&catalogDone&&(terminologyDirty||DateTime.UtcNow>=nextWorkspaceRefresh&&terminology.HasPending(session.cacheSettings)))
+            if(nativeMissing is null&&session.AllowProvider&&terminologyWork is null&&hasPoll&&DesktopReady&&catalogDone&&
+               !session.providerPause.Reconnecting&&!session.providerPause.Blocked(DateTime.UtcNow)&&
+               (terminologyDirty||DateTime.UtcNow>=nextWorkspaceRefresh&&terminology.HasPending(session.cacheSettings)))
             {
                 terminologyDirty=false;
                 terminologyWork=Task.Run(()=>terminology.PrepareAsync(session.exe,session.options.Syntax,session.cacheSettings,(prompt,profile,ct)=>{

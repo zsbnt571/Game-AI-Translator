@@ -325,11 +325,17 @@ local function isDisplay(source)
  if key and (displayTranslations[key] or translations[key])==source then return true end
  return not source:find('[A-Za-z]') and existingChinese({source=source})
 end
+-- A lookup candidate remains available for instant cache hits and live
+-- confirmation. Its mere presence in an executable does not justify sending
+-- editor descriptions or internal diagnostics to a translation provider.
+local function enqueueText(source)
+ if not catalog[source] then catalog[source]=true;catalog[#catalog+1]=source end
+end
 local function prepareSource(source)
  if bounded(source,24000,false) then textStream.add(source,false) end
- if preparedSources[source] or bySource[source] or preparedCount>=100000
+ if catalog[source] or preparedCount>=100000
   or not bounded(source,24000,false) or existingChinese({source=source}) then return end
- preparedSources[source]=true;preparedCount=preparedCount+1;catalog[#catalog+1]=source
+ preparedSources[source]=true;preparedCount=preparedCount+1;enqueueText(source)
 end
 slate=slateFactory.new({folder=folder,script=script,secret=secret,engine=engineVersion,
  parse=parse,write=write,prepare=prepareSource})
@@ -560,8 +566,25 @@ local function retryCachedIdentities(visible)
   local id=e.ns..'\0'..e.key
   if not attempted[id] then attempted[id]=true;apply(e,nativeTranslation(e,activeSource(e,culture) or '')) end
  end
+ -- Keep the lookup cursor independent. Advancing sixteen slots for a
+ -- two-probe quota would permanently starve later unloaded candidates.
+ if candidateLookup=='unavailable' then return end
+ local probes=0
+ for _=1,math.min(16,#candidates) do
+  local pos=candidates.cursor or 1
+  local e=candidates[pos];candidates.cursor=pos%#candidates+1
+  if e.provenance=='nativeLocalizedCandidate' then
+   local id=e.ns..'\0'..e.key;local source=activeSource(e,culture)
+   if source and not catalog[source] and not blockedIdentities[id] and not candidateConflicts[id] and
+      not cultureProtected(id,culture) then
+    probes=probes+1
+    if existingLookup(e)==source then enqueueText(source) end
+    if probes==2 or candidateLookup=='unavailable' then break end
+   end
+  end
+ end
 end
-local function admitEntry(e,resolvedSource)
+local function admitEntry(e,resolvedSource,pendingNative)
  local source=resolvedSource or activeSource(e,culture)
  if not source or not bounded(source,24000,false) then return end
  -- Only a game localization resource whose current display was resolved can be prefetched.
@@ -579,10 +602,11 @@ local function admitEntry(e,resolvedSource)
   e.fusionAdmitted=true;entries[#entries+1]=e
   if isCandidate(e) then candidates[#candidates+1]=e end
  end
+ if not pendingNative then enqueueText(source) end
  e.fusionSources=e.fusionSources or {};if e.fusionSources[source] then return end
  e.fusionSources[source]=true;textStream.add(source)
  if not bySource[source] then
-  bySource[source]={};if not preparedSources[source] then catalog[#catalog+1]=source end
+  bySource[source]={}
  end
  table.insert(bySource[source],e)
 end
@@ -831,7 +855,7 @@ local function ensureTranslationCatalog(activate)
      local value=original(e,culture)
      local source=activeSource(e,culture)
      if source and (value==source or (isCandidate(e) and value==nil)) then
-      admitEntry(e,source)
+      admitEntry(e,source,e.provenance=='nativeLocalizedCandidate' and value==nil)
      else skipped=skipped+1;preserved[#preserved+1]={e=e,value=value};protectDisplay(value) end
     end
    end)

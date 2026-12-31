@@ -10,7 +10,12 @@ public enum SupportLevel
 	Planned,
 	Unknown
 }
-public sealed record GameInfo(string ExePath, string Name, string Engine, string Architecture, string Details, SupportLevel Support, string? DataDirectory, string? AdapterId = null);
+public sealed record GameInfo(string ExePath, string Name, string Engine, string Architecture, string Details, SupportLevel Support, string? DataDirectory, string? AdapterId = null)
+{
+    // A supported layout with no verified optional package is not an active adapter.
+    // This is transient detection state, never part of a saved library record.
+    internal bool NeedsGalComponent {get;init;}
+}
 public static class GameDetector
 {
 	public static GameInfo Detect(string exePath)
@@ -31,7 +36,7 @@ public static class GameDetector
             string text2=ReadUnityVersion(Path.Combine(text,"globalgamemanagers"));
 			if(UnityEmbeddedAdapter.Detect(exePath) is {} unity)
 			{
-				bool available=unity.Backend=="Mono"||unity.Architecture=="x64";
+				bool available=UnityEmbeddedPayload.Supports(unity);
 				return new(exePath,stem,"Unity "+unity.Backend,architecture,"Unity "+unity.UnityVersion+(available?" · 通用文本提取与内嵌翻译测试适配":" · 当前架构尚无翻译组件"),available?SupportLevel.Candidate:SupportLevel.Planned,text,available?"unity-"+unity.Backend.ToLowerInvariant():null);
 			}
 			if (File.Exists(path2))
@@ -51,11 +56,16 @@ public static class GameDetector
 		}
 		if(YukarGameAdapter.Detect(exePath) is {} yukar)return new(exePath,stem,"RPG Developer Bakin","64 位","文字绘制与变量修改测试接入；需要实机验证",SupportLevel.Candidate,yukar.Directory,"yukar-bakin");
 		if(WebGameAdapter.Game(exePath,architecture) is {} web)return web;
+        if(RpgMakerDataAdapter.ReadOnlyDatabase(exePath) is {} looseRpg)
+            return new(exePath,stem,"RPG Maker "+looseRpg.Engine,architecture,"入口文件不完整，仅能预读现有游戏文本。",SupportLevel.Planned,looseRpg.DataRoot);
         if(DefoldTextCatalog.Detect(exePath) is not null){bool candidate=DefoldGameAdapter.Candidate(exePath);return new(exePath,stem,"Defold",architecture,candidate?"游戏内文字翻译与中文字库接入（测试）":"已识别引擎，当前资源包或脚本环境尚未接入",candidate?SupportLevel.Candidate:SupportLevel.Planned,directoryName,candidate?"defold":null);}
-        if(ExperimentalRpgCatalog.Detect(exePath) is {} experimental&&experimental=="WOLF RPG Editor"&&WolfGameAdapter.Candidate(exePath))return new(exePath,stem,experimental,architecture,"游戏内文字翻译接入（测试）",SupportLevel.Candidate,Path.Combine(directoryName,"Data"),"wolf");
+        string? readOnlyEngine=ExperimentalRpgCatalog.Detect(exePath);
+        string reason="实验性只读文本提取；内嵌翻译与写回尚未接入";
+        if(readOnlyEngine=="WOLF RPG Editor"&&WolfGameAdapter.Candidate(exePath,out reason))
+            return new(exePath,stem,readOnlyEngine,architecture,"游戏内文字翻译接入（测试）",SupportLevel.Candidate,Path.Combine(directoryName,"Data"),"wolf");
         if(RgssGameAdapter.Detect(exePath) is {} rgss)return new(exePath,stem,"RPG Maker "+rgss.Name,architecture,(rgss.Mkxp?"mkxp-z":"RGSS "+rgss.Version)+" · 通用文字内嵌翻译测试接入",SupportLevel.Candidate,Path.Combine(directoryName,"Data"),"rgss");
-        if(ExperimentalRpgCatalog.Detect(exePath) is {} readOnlyEngine)return new(exePath,stem,readOnlyEngine,architecture,"实验性只读文本提取；内嵌翻译与写回尚未接入",SupportLevel.Planned,Path.Combine(directoryName,"Data"));
-		if(GameMakerGameAdapter.Detect(exePath) is {} gm)return new(exePath,stem,"GameMaker",architecture,"GameMaker "+gm.Version+(gm.Candidate?" · 通用脚本文字内嵌翻译测试接入":" · 已识别引擎，当前编译格式尚未接入"),gm.Candidate?SupportLevel.Candidate:SupportLevel.Planned,directoryName,gm.Candidate?"gamemaker":null);
+        if(readOnlyEngine!=null)return new(exePath,stem,readOnlyEngine,architecture,reason,SupportLevel.Planned,Path.Combine(directoryName,"Data"));
+		if(GameMakerGameAdapter.Detect(exePath) is {} gm)return new(exePath,stem,"GameMaker",architecture,gm.CustomDrawing?GameMakerGameAdapter.CustomDrawing:"GameMaker "+gm.Version+(gm.Candidate?" · 通用脚本文字内嵌翻译测试接入":" · 已识别引擎，当前编译格式尚未接入"),gm.Candidate?SupportLevel.Candidate:SupportLevel.Planned,directoryName,gm.Candidate?"gamemaker":null);
 		if(GodotGameAdapter.Detect(exePath) is {} godot)return new(exePath,stem,"Godot",architecture,"Godot "+godot.Version+" · 文本提取与内嵌翻译测试适配",SupportLevel.Candidate,directoryName,godot.AdapterId);
 		if(ToolStructureDetection.Detect(exePath,architecture) is {} tool)return tool;
         if (EngineStructureDetection.Detect(exePath, stem, architecture) is { } packed)

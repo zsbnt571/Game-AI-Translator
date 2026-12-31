@@ -164,7 +164,7 @@ internal sealed class GodotBinaryCatalog
             for(int i=0;i<n;i++){string key=Name();properties[key]=Variant(0);}
             if(type=="PackedScene")
             {
-                if(properties.GetValueOrDefault("_bundled") is Dictionary<string,object?> bundle)Scene(bundle);
+                if(properties.GetValueOrDefault("_bundled") is Dictionary<string,object?> bundle)Scene(bundle,major);
                 continue;
             }
             string locale=ScriptOfflineCatalog.Locale(properties.GetValueOrDefault("locale") as string??Path.GetFileNameWithoutExtension(file).Split('.').Last());
@@ -183,11 +183,25 @@ internal sealed class GodotBinaryCatalog
                 }
         }
     }
-    internal static bool DisplayProperty(string key)=>key is "text" or "bbcode_text" or "tooltip_text" or "hint_tooltip" or "placeholder_text" ||
-        key.StartsWith("popup/item_",StringComparison.Ordinal)&&key.EndsWith("/text",StringComparison.Ordinal);
+    internal static bool DisplayProperty(string key)=>key is "text" or "bbcode_text" or "tooltip_text" or "hint_tooltip" or "placeholder_text" or "dialog_text" or "window_title" ||
+        key.StartsWith("popup/item_",StringComparison.Ordinal)&&key.EndsWith("/text",StringComparison.Ordinal) ||
+        key.Length>10 && key.StartsWith("item_",StringComparison.Ordinal)&&key.EndsWith("/text",StringComparison.Ordinal)&&
+            key.AsSpan(5,key.Length-10).IndexOfAnyExceptInRange('0','9')<0;
     internal static bool DisplayValue(string value)=>value.Any(char.IsLetter)&&!value.StartsWith("res://",StringComparison.Ordinal)&&
         !(value.Contains('_')&&!value.Any(char.IsWhiteSpace)&&value.All(c=>char.IsAsciiLetterOrDigit(c)||c=='_'));
-    private void Scene(Dictionary<string,object?> bundle)
+    // In Godot 3, the "items" property is a flattened sequence, with a
+    // control-dependent stride. Icons, custom metadata and actions stay opaque.
+    internal static IEnumerable<(int Index,string Caption)> CollectionCaptions(string type,object?[] cells)
+    {
+        int stride=type switch {"ItemList"=>3,"OptionButton"=>5,"PopupMenu"=>10,_=>0};
+        if(stride==0||cells.Length%stride!=0)yield break;
+        for(int i=0;i<cells.Length;i+=stride)
+            if(cells[i] is not string||cells[i+2] is not int)yield break;
+        for(int i=0;i<cells.Length;i+=stride)
+            if(cells[i] is string s&&DisplayValue(s)&&!GameResourcePath.IsFile(s)&&!GameResourcePath.IsProgram(s))
+                yield return(i/stride,s);
+    }
+    private void Scene(Dictionary<string,object?> bundle,int major)
     {
         if(bundle.GetValueOrDefault("names") is not string[] labels || bundle.GetValueOrDefault("nodes") is not int[] nodes ||
             bundle.GetValueOrDefault("variants") is not object?[] variants || bundle.GetValueOrDefault("node_count") is not int count)throw Invalid();
@@ -196,11 +210,15 @@ internal sealed class GodotBinaryCatalog
         for(int i=0;i<count;i++)
         {
             if(cursor>nodes.Length-6)throw Invalid();
-            int node=nodes[cursor+3]&0x3ffff,fields=nodes[cursor+5];cursor+=6;
+            int type=nodes[cursor+2],node=nodes[cursor+3]&0x3ffff,fields=nodes[cursor+5];cursor+=6;
             if(fields<0||fields*2L+1>nodes.Length-cursor)throw Invalid();
             for(int j=0;j<fields;j++)
             {
                 int k=nodes[cursor++]&0x3fffffff,v=nodes[cursor++]&0x3fffffff;
+                if(major==3 && (uint)type<labels.Length && k<labels.Length && labels[k]=="items" &&
+                   v<variants.Length && variants[v] is object?[] cells)
+                    foreach(var (index,caption) in CollectionCaptions(labels[type],cells))
+                        catalog.Add(caption,file,$"node:{i}/items/{index}/text",hash,"godot-scene");
                 if(k<labels.Length&&v<variants.Length&&variants[v] is string text&&
                    (DisplayProperty(labels[k])?DisplayValue(text):includeDisplay&&GodotDisplayData.Field(labels[k])&&GodotDisplayData.NamedValue(labels[k],text)))
                     catalog.Add(text,file,$"node:{i}/{(node<labels.Length?labels[node]:"")}/{labels[k]}",hash,"godot-scene");

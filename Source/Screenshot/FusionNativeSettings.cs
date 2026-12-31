@@ -133,7 +133,7 @@ public sealed partial class MainForm
     internal async Task NativeFillLibraryArtwork()
     { _artworkAttempted.Clear(); var store = await RecentStore(); await FillDefaultArtworkAsync(store.SnapshotAll().Select(x => x.ExePath)); if (!IsDisposed) ScheduleLibraryRefresh(); }
     internal async Task NativeRetryLibraryNames()
-    { _libraryNameAttempts.Clear(); var store = await RecentStore(); await FillLibraryChineseNamesAsync(store.SnapshotAll(), true); }
+    { var store = await RecentStore(); await FillLibraryChineseNamesAsync(store.SnapshotAll(), true); }
     internal Task NativeEditLibraryRetention() => EditLibraryRetentionAsync();
     internal string? NativeChooseMigrationSource()
     {

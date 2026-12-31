@@ -9,9 +9,16 @@ namespace ScreenshotTranslationUiTester;
 // terms qualify; this never infers character names or evaluates game variables.
 internal static class GameTranslationLiterals
 {
-    private sealed record Dialect(string Exe,bool Godot);
+    private sealed record Dialect(string Exe,bool Godot)
+    {
+        internal readonly Lazy<HashSet<string>> Captions=new(()=>UnityStructuredLanguage.PairedCaptions(Exe));
+        internal readonly Lazy<NumberedGameTitle?> Title=new(()=>NumberedGameTitle.Read(Exe));
+    }
+    internal static bool PairedUnityCaption(string text)=>current.Value is {Godot:false} state &&
+        UnityStructuredLanguage.LooksLikeCaption(text)&&state.Captions.Value.Contains(text);
     private static readonly AsyncLocal<Dialect?> current=new();
     internal static bool GodotText=>current.Value?.Godot==true;
+    internal static NumberedGameTitle? Title=>current.Value?.Title.Value;
     private sealed class Scope(IDisposable wolf,IDisposable rgss,Dialect? previous):IDisposable
     {public void Dispose(){current.Value=previous;rgss.Dispose();wolf.Dispose();}}
     internal static IDisposable ForGame(string exe)
@@ -64,6 +71,7 @@ internal static class GameTranslationLiterals
             foreach(Match connector in connectors){result.Append(Add(literal[position..connector.Index])).Append(connector.Value);position=connector.Index+connector.Length;}
             return result.Append(Add(literal[position..])).ToString();
         }
+        text=SocialDisplayLabel.Protect(text,Add);
         text=OutsideTokens(text,part=>TranslationGlossary.ProgramField.Replace(part,m=>
             syntax==EmbeddedTextSyntax.Renpy&&IsDirection(m.Value)&&!text.Contains("</"+m.Value[1..].Split(' ','\t')[0]+">",StringComparison.OrdinalIgnoreCase)
                 ?m.Value:Add(m.Value)));
@@ -129,18 +137,81 @@ internal static class GameTranslationLiterals
         try { return Direction.IsMatch(value); }
         catch(RegexMatchTimeoutException) { return false; }
     }
-    private static bool MatchesNumbers(string source,string target)=>NumericFidelityV2.Matches(source,target)||EquivalentRatio(source,target);
+    // A translated interval can be a single compact quantity even when the
+    // source used two scalars. Require the explicit "between ... and ..."
+    // construction and compare every normalized quantity in order. An
+    // ordinary list joined by "and" must remain a list.
+    private const string Endpoint=@"[+\-−±]?(?:[0-9]+(?:[.,][0-9]+)?|\.[0-9]+)(?:\s*[%％])?";
+    private static readonly Regex BetweenRange=new(
+        @"\bbetween\s+("+Endpoint+@")\s+and\s+("+Endpoint+@")(?![0-9]|[.,][0-9]|\s*[/：:]\s*[0-9])",
+        RegexOptions.CultureInvariant|RegexOptions.IgnoreCase,TimeSpan.FromMilliseconds(100));
+    private static bool EquivalentBetweenRange(string source,string target)
+    {
+        if(!source.Contains("between",StringComparison.OrdinalIgnoreCase))return false;
+        string canonical;
+        try { canonical=BetweenRange.Replace(source,"between $1~$2"); }
+        catch(RegexMatchTimeoutException) { return false; }
+        if(canonical==source)return false;
+        var expected=NumericFidelityV2.Tokens(canonical,target,true).Select(t=>t.Value);
+        var actual=NumericFidelityV2.Tokens(target,canonical,false).Select(t=>t.Value);
+        return expected.SequenceEqual(actual,StringComparer.Ordinal);
+    }
+    // In a multiline changelog "- 3 items" and "- 商店新增 3 件" share
+    // a bullet. Compare the unsigned bodies only when both lines are list
+    // entries and neighbouring non-numeric bullets disambiguate the sign.
+    private static bool MatchesBulletList(string source,string target)
+    {
+        if(!source.Contains("\n- ",StringComparison.Ordinal)||!target.Contains("\n- ",StringComparison.Ordinal))return false;
+        var a=source.Split('\n');var b=target.Split('\n');
+        if(a.Length!=b.Length)return false;
+        int textBullets=0,items=0;
+        for(int i=0;i<a.Length;i++)
+        {
+            bool bullet=a[i].StartsWith("- ",StringComparison.Ordinal);
+            if(bullet!=b[i].StartsWith("- ",StringComparison.Ordinal))return false;
+            var x=bullet?a[i][2..]:a[i];var y=bullet?b[i][2..]:b[i];
+            if(bullet)
+            {
+                items++;
+                if(!x.Any(char.IsLetter)||!y.Any(char.IsLetter))return false;
+                if(char.IsLetter(x[0])&&char.IsLetter(y[0]))textBullets++;
+            }
+            var original=NumericFidelityV2.Tokens(x,y,true).Select(n=>n.Value);
+            var translated=NumericFidelityV2.Tokens(y,x,false).Select(n=>n.Value);
+            if(!original.SequenceEqual(translated,StringComparer.Ordinal))return false;
+        }
+        return items>=3&&textBullets>=2;
+    }
+    private static bool MatchesNumbers(string source,string target)=>NumericFidelityV2.Matches(source,target)
+        ||MatchesBulletList(source,target)
+        ||EquivalentRatio(source,target)||EquivalentBetweenRange(source,target);
+    // Earlier releases protected the abbreviation dot together with its digits.
+    // Accept those exact cached captions without rewriting a user's translation.
+    // A new provider reply still has to pass NumbersPreservedForRequest.
+    private static bool LegacyDottedCaption(string source,string translated,EmbeddedTextSyntax syntax)
+    {
+        if (!source.Contains('.') || !translated.Contains('.') ||
+            CorePipelineV2.NumericFidelityV2.IndexCaption(Visible(source,syntax)) is not {} match)return false;
+        var digits=match.Groups["digits"].Value;
+        var value=Visible(translated,syntax).Trim();
+        if(!value.EndsWith("."+digits,StringComparison.Ordinal))return false;
+        string label=value[..^(digits.Length+1)];
+        return match.Groups["label"].Value.Equals("No",StringComparison.OrdinalIgnoreCase)
+            ? label is "编号" or "編號" : label is "等级" or "等級";
+    }
     internal static bool NumbersPreserved(string source,string translated,ApiSettings settings,EmbeddedTextSyntax syntax)
         =>NumbersPreservedForRequest(source,translated,settings,syntax)||MatchesNumbers(
-            NormalizeRange(Visible(source,syntax),"~"),NormalizeRange(Visible(translated,syntax),"~"));
+            NormalizeRange(Visible(source,syntax),"~"),NormalizeRange(Visible(translated,syntax),"~"))||
+            LegacyDottedCaption(source,translated,syntax);
     internal static bool NumbersPreservedForRequest(string source,string translated,ApiSettings settings,EmbeddedTextSyntax syntax)
         =>!settings.PreserveNumbers||MatchesNumbers(NormalizeRange(TranslationGlossary.FoldWidth(Visible(source,syntax)),"~"),NormalizeRange(TranslationGlossary.FoldWidth(Visible(translated,syntax)),"~"));
-    internal static bool RecoveredRatio(TranslationWorkspaceStore.Issue issue,TranslationWorkspaceStore.Document document,ApiSettings settings,EmbeddedTextSyntax syntax)
+    internal static bool CanRecoverNumber(TranslationWorkspaceStore.Issue issue,TranslationWorkspaceStore.Document document,ApiSettings settings,EmbeddedTextSyntax syntax)
     {
         if(issue.Code!="numeric-mismatch"||issue.Soft||issue.Reply.Length==0||issue.TextHash!=TranslationAttemptStatus.TextHash(issue.Reply)
             ||document.Requests.ContainsKey(issue.Source)||document.Manual.ContainsKey(issue.Source)
             ||issue.TermStamp!=TranslationGlossary.Stamp(document.Terms,issue.Source))return false;
-        return EquivalentRatio(Visible(issue.Source,syntax),Visible(issue.Reply,syntax))
+        return (EquivalentRatio(Visible(issue.Source,syntax),Visible(issue.Reply,syntax)) ||
+                GameReplyLanguage.IndexTranslation(issue.Source,settings,document.Terms)==issue.Reply)
             &&TranslationWorkspaceStore.Valid(issue.Source,issue.Reply,syntax)
             &&AutomaticTranslationQuality.Valid(issue.Source,issue.Reply,settings,document.Terms,syntax);
     }

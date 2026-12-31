@@ -25,8 +25,17 @@ var activation_exact_bytes = 0
 var staged_exact_ready = false
 var preparing = false
 var pending = {}
+var menu_labels = {}
+var menu_seen = {}
+var menu_hits = []
 var entries = []
 var known = {}
+var slot_groups = []
+var slot_known = {}
+var slot_cursor = 0
+var slot_rows = 0
+var slot_limit_hits = 0
+var slot_max_ms = 0.0
 var catalog = []
 var catalog_seen = {}
 var authored_texts = {}
@@ -795,7 +804,15 @@ func _program_text(value):
     return program_text_pattern.search(value) != null
 
 func _valid(value):
-    return typeof(value) == TYPE_STRING and value.strip_edges() != "" and value.length() <= 6000 and not value.is_valid_float() and not value.begins_with("res://") and not value.begins_with("user://")
+    if typeof(value) != TYPE_STRING or value.length() > 6000 or value.is_valid_float():
+        return false
+    var caption = value.strip_edges()
+    if caption == "" or caption.begins_with("res://") or caption.begins_with("user://") or caption.begins_with("file://"):
+        return false
+    # Absolute save paths are data, not dialogue.
+    if caption.length() >= 3 and caption.substr(1, 2) in [":/", ":\\"] and caption.substr(0, 1).to_lower() in "abcdefghijklmnopqrstuvwxyz":
+        return false
+    return not caption.begins_with("\\\\")
 
 func _warning(value):
     catalog_skipped += 1
@@ -1151,7 +1168,7 @@ func _extract_text(path):
         var kind = "script_tr"
         if path.get_extension().to_lower() == "tscn":
             kind = "scene"
-            expression.compile("(?m)^(?:text|bbcode_text|tooltip_text|hint_tooltip|placeholder_text)\\s*=\\s*(\"(?:[^\"\\\\]|\\\\.)*\")")
+            expression.compile("(?m)^(?:text|bbcode_text|tooltip_text|hint_tooltip|placeholder_text|dialog_text|window_title)\\s*=\\s*(\"(?:[^\"\\\\]|\\\\.)*\")")
         else:
             expression.compile("(?:tr|tr_n)\\s*\\(\\s*(\"(?:[^\"\\\\]|\\\\.)*\")")
         for found in expression.search_all(source):
@@ -1245,7 +1262,7 @@ func _script_metadata_literal(tokens, at, start):
                 depth -= 1
             elif value == "(" and before > 0:
                 var call_name = tokens[before - 1].value
-                return (call_name == "tr" and argument > 0) or (call_name == "tr_n" and argument > 1) or (call_name in ["get", "has", "set_item_text", "set_item_tooltip"] and argument == 0) or call_name in ["load", "preload", "get_node", "get_node_or_null"]
+                return (call_name == "tr" and argument > 0) or (call_name == "tr_n" and argument > 1) or (call_name in ["get", "has", "set_item_text", "set_item_tooltip", "set_tab_title", "set_tab_tooltip", "set_column_title"] and argument == 0) or call_name in ["load", "preload", "get_node", "get_node_or_null"]
             else:
                 return value == "[" and before > 0 and (tokens[before - 1].kind == "id" or tokens[before - 1].value in ["]", ")"])
         elif value == "," and depth == 0:
@@ -1301,14 +1318,18 @@ func _script_catalog(tokens, path):
                 sinks.append(span)
         elif token.kind == "id" and at + 1 < tokens.size() and tokens[at + 1].value == "(":
             var argument_count = 0
-            if token.value in ["tr", "set_text", "set_bbcode", "append_text", "add_text", "set_tooltip_text", "set_placeholder", "set_placeholder_text", "add_item", "add_check_item", "add_radio_check_item"]:
+            if token.value in ["tr", "set_text", "set_bbcode", "append_text", "add_text", "set_tooltip_text", "set_placeholder", "set_placeholder_text", "add_item", "add_check_item", "add_radio_check_item", "add_tab", "set_tooltip", "add_separator"]:
                 argument_count = 1
-            elif token.value in ["tr_n", "set_item_text", "set_item_tooltip"]:
+            elif token.value in ["tr_n", "set_item_text", "set_item_tooltip", "set_tab_title", "set_tab_tooltip", "set_column_title"]:
                 argument_count = 2
+            var drawing = token.value in ["draw_string", "draw_string_outline", "draw_multiline_string", "draw_multiline_string_outline"]
+            if drawing:
+                argument_count = 3
             var start = at + 2
             for ignored in range(argument_count):
                 var end = _script_expression_end(tokens, start)
-                sinks.append({"start":start,"end":end,"depth":0})
+                if not drawing or ignored == 2:
+                    sinks.append({"start":start,"end":end,"depth":0})
                 if end >= tokens.size() or tokens[end].value != ",":
                     break
                 start = end + 1
@@ -1359,7 +1380,7 @@ func _script_catalog(tokens, path):
 
 func _text_field(key):
     var lower = key.to_lower().replace("_", "")
-    return lower in ["text", "bbcodetext", "tooltiptext", "hinttooltip", "placeholdertext", "message", "messages", "dialog", "dialogue", "dialogtext", "dialoguetext", "caption", "description", "desc", "title", "body", "prompt", "choices", "options", "subtitle", "content", "sentence", "displayname"]
+    return lower in ["text", "bbcodetext", "tooltiptext", "hinttooltip", "placeholdertext", "message", "messages", "dialog", "dialogue", "dialogtext", "dialoguetext", "caption", "description", "desc", "questdescription", "itemdescription", "skilldescription", "objectivetext", "buttontext", "choicetext", "title", "body", "prompt", "choices", "options", "subtitle", "content", "sentence", "displayname"]
 
 func _text_resource(source, path):
     if _text_translation_resource(source, path):
@@ -1749,16 +1770,21 @@ func _collect(node):
 func _added(node):
     if not collection_started and not enabled and not preparing and not independent_font:
         return
+    _slot_added(node)
     if node == self or node.has_meta("fusion_rich_display") or (node.get_parent() != null and node.get_parent().has_meta("fusion_rich_display")) or known.has(node.get_instance_id()) or entries.size() >= 20000:
         return
     _discard_cloned_display(node)
     var properties = []
-    if node is Label or node is Button:
+    if node is Label or (node is Button and not node is OptionButton):
         properties.append("text")
     elif node is RichTextLabel:
         properties.append("bbcode_text" if node.bbcode_enabled and node.bbcode_text != "" else "text")
     elif node is LineEdit:
         properties.append("placeholder_text")
+    if node is WindowDialog:
+        properties.append("window_title")
+    elif node is GraphNode:
+        properties.append("title")
     if node is Control:
         properties.append("hint_tooltip")
     if properties.size() == 0:
@@ -1768,6 +1794,219 @@ func _added(node):
         var value = str(node.get(property))
         var entry = {"id": node.get_instance_id(), "ref": weakref(node), "property": property, "source": value, "last": value, "fonts": {}}
         entries.append(entry)
+
+# Collection text lives behind item APIs, not the node's text property. Keep
+# only weak references and re-read the current slot before using a cache hit.
+# Indexed items can move: a unique owned text can follow a reorder; ambiguous
+# equal translations are never installed for different originals in one list.
+func _slot_added(node):
+    if node is PopupMenu and node.get_parent() is OptionButton:
+        return
+    if not (node is PopupMenu or node is OptionButton or node is ItemList or node is Tree or (node is Tabs or node is TabContainer)):
+        return
+    var id = node.get_instance_id()
+    if slot_known.has(id) or slot_groups.size() >= 2000:
+        return
+    slot_known[id] = true
+    var group = {"id":id,"ref":weakref(node),"property":"items","fonts":{},"rows":{},"owned":{},"next":0,"cycle":0,"tree_ref":null,"column":0,"cleanup":[],"cleanup_at":0,"cleanup_owned":{}}
+    slot_groups.append(group)
+
+func _slot_read(node, row):
+    var tip = row.get("tip", false)
+    if node is Tree:
+        if row.index >= node.columns:
+            return null
+        if row.has("heading"):
+            return node.get_column_title(row.index)
+        var item = row.ref.get_ref()
+        if item == null:
+            return null
+        if tip:
+            return item.get_tooltip(row.index)
+        # Range cells store comma-separated choices with game-defined IDs.
+        if not item.get_cell_mode(row.index) in [TreeItem.CELL_MODE_STRING, TreeItem.CELL_MODE_CHECK]:
+            return null
+        return item.get_text(row.index)
+    if (node is Tabs or node is TabContainer):
+        if row.index >= node.get_tab_count():
+            return null
+        return node.get_tab_title(row.index)
+    if row.index >= node.get_item_count():
+        return null
+    if tip:
+        return node.get_item_tooltip(row.index)
+    return node.get_item_text(row.index)
+
+func _slot_write(node, row, text):
+    var tip = row.get("tip", false)
+    if node is Tree:
+        if row.has("heading"):
+            node.set_column_title(row.index, text)
+            return
+        var item = row.ref.get_ref()
+        if item != null and row.index < node.columns:
+            if tip:
+                item.set_tooltip(row.index, text)
+            else:
+                item.set_text(row.index, text)
+    elif (node is Tabs or node is TabContainer):
+        node.set_tab_title(row.index, text)
+    elif tip:
+        node.set_item_tooltip(row.index, text)
+    else:
+        node.set_item_text(row.index, text)
+
+func _slot_cycle(group, node):
+    group.cleanup = group.rows.keys()
+    group.cleanup_at = 0
+    group.cleanup_owned = {}
+    if group.cleanup.empty():
+        _slot_cycle_ready(group, node)
+
+func _slot_cycle_ready(group, node):
+    group.owned = group.cleanup_owned
+    group.cleanup = []
+    group.cycle += 1
+    group.next = 0
+    group.column = 0
+    var item = node.get_root() if node is Tree else null
+    group.tree_ref = weakref(item) if item != null else null
+
+func _slot_step(group, node):
+    # Reclaim stale rows and rebuild ownership a row at a time. A large menu's
+    # cycle boundary must not add an unbudgeted full-table walk to a draw frame.
+    if not group.cleanup.empty():
+        var key = group.cleanup[group.cleanup_at]
+        var row = group.rows[key]
+        if row.cycle < group.cycle:
+            group.rows.erase(key)
+            slot_rows -= 1
+        elif row.last != row.source:
+            group.cleanup_owned[row.last] = row.source
+        group.cleanup_at += 1
+        if group.cleanup_at >= group.cleanup.size():
+            _slot_cycle_ready(group, node)
+        return
+    if group.cycle == 0:
+        _slot_cycle(group, node)
+    var row
+    var key
+    if node is Tree:
+        if node.are_column_titles_visible() and group.next < node.columns:
+            var column = group.next
+            group.next += 1
+            _slot_bind(group, node, "heading:" + str(column), {"index":column, "heading":true})
+            return
+        var item = group.tree_ref.get_ref() if group.tree_ref != null else null
+        if item == null:
+            _slot_cycle(group, node)
+            return
+        key = str(item.get_instance_id()) + ":" + str(group.column)
+        row = {"ref":weakref(item),"index":group.column}
+        group.column += 1
+        if group.column >= node.columns:
+            group.column = 0
+            var next = item.get_next_visible()
+            group.tree_ref = weakref(next) if next != null else null
+    else:
+        var count = node.get_tab_count() if (node is Tabs or node is TabContainer) else node.get_item_count()
+        if group.next >= count:
+            _slot_cycle(group, node)
+            return
+        key = group.next
+        row = {"index":group.next}
+        group.next += 1
+    _slot_bind(group, node, key, row)
+    if not is_instance_valid(node):
+        return
+    if node is Tabs or node is TabContainer:
+        return
+    var hover = row.duplicate()
+    hover.tip = true
+    _slot_bind(group, node, "tip:" + str(key), hover)
+
+func _slot_bind(group, node, key, row):
+    var current = _slot_read(node, row)
+    if current == null or (current == "" and not group.rows.has(key)):
+        return
+    if not group.rows.has(key):
+        if slot_rows >= 20000:
+            slot_limit_hits += 1
+            return
+        row.source = group.owned.get(current, current)
+        row.last = current
+        group.rows[key] = row
+        slot_rows += 1
+    row = group.rows[key]
+    row.cycle = group.cycle
+    if current != row.last:
+        row.source = group.owned.get(current, current)
+    var result = row.source
+    if _valid(result):
+        var localized = str(TranslationServer.translate(result))
+        var translated = _menu_lookup(localized, node if node is PopupMenu or node is OptionButton else null)
+        if translated == null and localized != result:
+            translated = _menu_lookup(result, node if node is PopupMenu or node is OptionButton else null)
+        if translated != null:
+            result = translated
+        elif pending.size() < 4096:
+            pending[localized] = true
+    if result != row.source and group.owned.has(result) and group.owned[result] != row.source:
+        result = row.source
+    if result != current:
+        _slot_write(node, row, result)
+        if not is_instance_valid(node) or _slot_read(node, row) != result:
+            return
+        _redraw_viewport(node.get_viewport())
+    row.last = result
+    if result != row.source:
+        group.owned[result] = row.source
+        _font(node, group, result)
+
+func _slots_refresh():
+    var began = OS.get_ticks_usec()
+    if not enabled:
+        # Explicit disable/exit restores only values that still equal ours.
+        for group in slot_groups:
+            var node = group.ref.get_ref()
+            if node == null:
+                continue
+            for row in group.rows.values():
+                var current = _slot_read(node, row)
+                if current != null and group.owned.has(current):
+                    _slot_write(node, row, group.owned[current])
+            if is_instance_valid(node):
+                _font(node, group, "")
+            slot_rows -= group.rows.size()
+            group.rows.clear()
+            group.owned.clear()
+            group.cleanup.clear()
+            group.cleanup_owned.clear()
+            group.cycle = 0
+        return
+    var count = 0
+    var finished = {}
+    while finished.size() < slot_groups.size() and not slot_groups.empty() and count < 128:
+        slot_cursor %= slot_groups.size()
+        var group = slot_groups[slot_cursor]
+        var node = group.ref.get_ref()
+        if node == null:
+            slot_rows -= group.rows.size()
+            slot_known.erase(group.id)
+            slot_groups.remove(slot_cursor)
+        else:
+            if not finished.has(group.id) and node.is_inside_tree() and node.get_viewport() != null:
+                var before = group.cycle
+                _slot_step(group, node)
+                if group.cycle != before and before > 0:
+                    finished[group.id] = true
+            else:
+                finished[group.id] = true
+            slot_cursor += 1
+        count += 1
+        if OS.get_ticks_usec() - began >= 2000:
+            break
+    slot_max_ms = max(slot_max_ms, (OS.get_ticks_usec() - began) / 1000.0)
 
 # A duplicated game label can inherit our transparent parent and display child.
 # Remove only a copied display, and restore paint only while it is still ours.
@@ -2018,7 +2257,9 @@ func _button_prepare(node, entry, active):
         return
     if not entry.has("button_layout"):
         entry.button_layout = {"original_clip":node.clip_text}
-        if node.get_parent() is Container:
+        # Even an ordinary Control can anchor against the label's width.
+        # clip_text drops that intrinsic minimum on the next layout pass.
+        if node.get_parent() is Container or not node.clip_text:
             entry.button_layout.original_minimum = node.rect_min_size
             entry.button_layout.owned_minimum = node.get_combined_minimum_size()
             node.rect_min_size = entry.button_layout.owned_minimum
@@ -2026,12 +2267,39 @@ func _button_prepare(node, entry, active):
     if not node.clip_text:
         state.original_clip = false
     if state.has("owned_font") and node.get_font("font") != state.owned_font:
+        # Adopt a replacement even when it has the previous nominal size.
         state.erase("owned_font")
+        state.erase("key")
     state.bounds = _text_bounds(node)
     state.control_size = node.rect_size
     node.clip_text = true
 
+# A small canvas may be scaled up by the game. Measure the actual hinted
+# glyphs at each size, never the game's shared font or a proportional guess.
+func _button_fitted_size(font, text, available, desired):
+    var lower = min(desired, max(5, int(ceil(desired * 0.5))))
+    var upper = desired
+    var chosen = lower
+    var size = desired
+    var lines = text.split("\n")
+    while lower <= upper:
+        font.size = size
+        var fits = lines.size() * font.get_height() <= available.y + 0.01
+        for line in lines:
+            if not fits or font.get_string_size(line).x > available.x + 0.01:
+                fits = false
+                break
+        if fits:
+            chosen = size
+            lower = size + 1
+        else:
+            upper = size - 1
+        size = int((lower + upper) / 2)
+    return chosen
+
 func _button_fit(node, entry, text):
+    if not entry.has("button_layout"):
+        return
     var state = entry.button_layout
     if not state.has("owned_font"):
         var base = node.get_font("font")
@@ -2047,13 +2315,7 @@ func _button_fit(node, entry, text):
         available.x -= node.icon.get_width() + node.get_constant("hseparation")
     var key = [text, available, state.base_size]
     if state.get("key", []) != key:
-        font.size = state.base_size
-        var width = 0.0
-        var lines = text.split("\n")
-        for line in lines:
-            width = max(width, font.get_string_size(line).x)
-        var ratio = min(1.0, min(max(1.0, available.x) / max(1.0, width), max(1.0, available.y) / max(1.0, lines.size() * font.get_height())))
-        font.size = max(min(state.base_size, max(10, int(ceil(state.base_size * 0.5)))), int(floor(state.base_size * ratio)))
+        font.size = _button_fitted_size(font, text, available, state.base_size)
         state.key = key
     if node.rect_size != state.control_size:
         node.rect_size = state.control_size
@@ -2682,7 +2944,48 @@ func _menu_join(words, start, finish):
         parts.append(words[i].get_string())
     return PoolStringArray(parts).join(" ")
 
-func _menu_lookup(value):
+func _set_menu_labels(rows):
+    menu_labels.clear()
+    menu_hits.clear()
+    menu_seen.clear()
+    if typeof(rows) != TYPE_DICTIONARY:
+        return
+    for word in rows:
+        if menu_labels.size() >= 96:
+            break
+        if typeof(word) == TYPE_STRING and word.length() > 0 and word.length() <= 48 and typeof(rows[word]) == TYPE_STRING and rows[word].length() > 0 and rows[word].length() <= 64:
+            menu_labels[word] = rows[word]
+
+func _take_menu_hits():
+    var batch = menu_hits
+    menu_hits = []
+    return batch
+
+# Short homonyms need a menu container or a dedicated options control.
+# Do not treat ordinary lists, dialogue choices, or tooltips as commands.
+func _menu_context(node):
+    var certain = node is CheckBox or node is CheckButton or node is OptionButton or node is MenuButton or node is PopupMenu
+    var parent = node
+    for step in range(7):
+        if parent == null:
+            break
+        var kind = str(parent.name).to_lower()
+        if kind.find("choice") >= 0 or kind.find("dialogue") >= 0 or kind.find("answer") >= 0 or kind.find("response") >= 0:
+            return false
+        if kind.find("menu") >= 0 or kind.find("settings") >= 0 or kind.find("options") >= 0 or kind.find("preferences") >= 0 or parent is PopupMenu:
+            certain = true
+        parent = parent.get_parent()
+    return certain
+
+func _menu_lookup(value, control = null):
+    if control != null and menu_labels.size() > 0 and value.length() <= 128 and value.find("\n") < 0 and value.find("\r") < 0:
+        var label = value.strip_edges()
+        var local_caption = menu_labels.get(label.to_lower())
+        if local_caption != null and _menu_context(control):
+            if not menu_seen.has(value) and menu_seen.size() < 96:
+                menu_seen[value] = true
+                menu_hits.append(value)
+            return value.replace(label, local_caption)
     var dedicated = _lookup(value)
     if dedicated != null:
         return dedicated
@@ -2984,7 +3287,10 @@ func _refresh(all = false):
         # Detached pooled scenes remain known and resume after being reattached.
         if not node.is_inside_tree() or node.get_viewport() == null:
             continue
-        if not all and node is CanvasItem and not node.is_visible_in_tree():
+        # A full enabled refresh is still a display pass. Hidden save slots
+        # and pooled controls must not enter provider requests or count as
+        # visible. The disabled pass restores even controls hidden meanwhile.
+        if (enabled or not all) and node is CanvasItem and not node.is_visible_in_tree():
             continue
         # Games can enable BBCode yet assign plain text, or start using BBCode
         # after node_added. Follow the populated source instead of an empty field.
@@ -3010,9 +3316,9 @@ func _refresh(all = false):
             var translated = entry.get("reveal_target", null)
             if translated == null:
                 character = _character_row(node, entry, entry.source, localized) if character_runtime else null
-                translated = character.text if character != null and character.text != null else (_menu_lookup(localized) if _menu_control(node) else _lookup(localized))
+                translated = character.text if character != null and character.text != null else (_menu_lookup(localized, node if entry.property == "text" else null) if _menu_control(node) else _lookup(localized))
                 if translated == null and localized != result:
-                    translated = _menu_lookup(result) if _menu_control(node) else _lookup(result)
+                    translated = _menu_lookup(result, node if entry.property == "text" else null) if _menu_control(node) else _lookup(result)
             if (node is Label or node is RichTextLabel) and entry.property in ["text", "bbcode_text"]:
                 translated = _native_opening_text(node, entry, result, translated)
             if (node is Label or node is RichTextLabel) and entry.property in ["text", "bbcode_text"] and _wait_for_original(node, entry, result, translated != null, node.get_total_character_count()):
@@ -3044,6 +3350,7 @@ func _refresh(all = false):
     for entry in stale:
         known.erase(entry.id)
         entries.erase(entry)
+    _slots_refresh()
     refreshing = false
 
 # A one-shot viewport may have already consumed its draw before text and font
@@ -3221,6 +3528,12 @@ func _command(q):
             return {"epoch": epoch, "enabled": false, "stale": true}
     if q.get("op", "") in ["speedEnable", "speedDisable", "gameSpeed"]:
         return _speed_command(q)
+    if q.get("op", "") in ["translationPrepare", "translationDisable"]:
+        _set_menu_labels({})
+    if q.has("menuLabels") and q.get("op", "") in ["translationEnable", "translationPoll"] and int(q.get("epoch", epoch)) == epoch:
+        _set_menu_labels(q.menuLabels)
+        if enabled and q.get("op", "") == "translationPoll":
+            _refresh(true)
     if q.has("fieldFormats") and q.get("op", "") in ["translationEnable", "translationPoll"] and int(q.get("epoch", epoch)) == epoch:
         _field_set(q.fieldFormats, q.get("fieldPanels", {}), q.get("fieldWords", {}), q.get("fieldNames", {}))
     match q.get("op", ""):
@@ -3304,7 +3617,7 @@ func _command(q):
                     break
                 texts.append(text)
                 pending.erase(text)
-            return _character_poll(q, {"fieldHits":field_hits, "revealReport": _take_fragments(), "epoch": epoch, "texts": texts, "observedDisplay": _take_display_observations(), "ahead": [], "activeTextLanguage": active_pack_locale if selected_language == _locale_language(active_pack_locale) else "", "catalogRevision": language_revision, "catalogRebuilding": not scan_complete or built_language_revision != language_revision})
+            return _character_poll(q, {"menuHits": _take_menu_hits(), "fieldHits":field_hits, "revealReport": _take_fragments(), "epoch": epoch, "texts": texts, "observedDisplay": _take_display_observations(), "ahead": [], "slotBindings":slot_rows, "slotRefreshMaxMs":slot_max_ms, "runtimeWarning":"本次运行部分列表文字达到读取容量上限" if slot_limit_hits > 0 else "", "activeTextLanguage": active_pack_locale if selected_language == _locale_language(active_pack_locale) else "", "catalogRevision": language_revision, "catalogRebuilding": not scan_complete or built_language_revision != language_revision})
         "translationApply":
             var exact_prime = q.get("exactOnly", false) == true
             # A deferred append may extend the exact map after activation. Only a
@@ -3379,6 +3692,9 @@ func _exit_tree():
     dirty_viewports.clear()
     entries.clear()
     known.clear()
+    slot_groups.clear()
+    slot_known.clear()
+    slot_rows = 0
     cache.clear()
     startup_exact.clear()
     startup_loaded = false
@@ -3789,7 +4105,7 @@ func _binary_scene(bundle, path):
             if property >= names.size() or value >= values.size():
                 continue
             var name = names[property]
-            if name in ["text", "bbcode_text", "tooltip_text", "hint_tooltip", "placeholder_text"] or (name.begins_with("popup/item_") and name.ends_with("/text")):
+            if name in ["text", "bbcode_text", "tooltip_text", "hint_tooltip", "placeholder_text", "dialog_text", "window_title"] or ((name.begins_with("popup/item_") or (name.begins_with("item_") and name.length() > 10 and name.substr(5, name.length() - 10).is_valid_integer())) and name.ends_with("/text")):
                 _catalog_add(values[value], path, str(index) + ":" + (names[node_name] if node_name < names.size() else "") + ":" + name, "", "scene_binary")
         var groups = int(nodes[cursor])
         cursor += 1 + groups

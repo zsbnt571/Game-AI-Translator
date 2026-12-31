@@ -31,7 +31,7 @@ internal sealed partial class LibraryNavigationTree
         private const int TextCacheLimit=256;
         private WM.Typeface? typeface;
         private string? typefaceFamily;
-        private readonly record struct TextKey(string Source,ApplicationLanguage Language,double Width,double FontSize,double Dpi,int Color,double X,double RowHeight);
+        private readonly record struct TextKey(string Source,ApplicationLanguage Language,double Width,double FontSize,double Dpi,int Color,int CountColor,double X,double RowHeight);
         private sealed class RowText
         {
             internal TextKey Key;
@@ -64,7 +64,7 @@ internal sealed partial class LibraryNavigationTree
         protected override W.Automation.Peers.AutomationPeer OnCreateAutomationPeer()=>new NavigationPeer(this);
         private sealed class NavigationPeer(NativeNavigation owner):W.Automation.Peers.FrameworkElementAutomationPeer(owner)
         {protected override string GetNameCore()=>UiLanguage.Text("游戏导航");protected override W.Automation.Peers.AutomationControlType GetAutomationControlTypeCore()=>W.Automation.Peers.AutomationControlType.Tree;}
-        private RowText Text(TreeNode node,double width,Color color,WM.Typeface face,double fontSize,double dpi,CultureInfo culture,double x,double rowHeight)
+        private RowText Text(TreeNode node,double width,Color color,Color countColor,WM.Typeface face,double fontSize,double dpi,CultureInfo culture,double x,double rowHeight)
         {
             if(!rowTexts.TryGetValue(node,out var cached))
             {
@@ -74,16 +74,24 @@ internal sealed partial class LibraryNavigationTree
                     if(textOrder.Dequeue().TryGetTarget(out var prior))rowTexts.Remove(prior);
                 cached=new();rowTexts.Add(node,cached);textOrder.Enqueue(new(node));
             }
-            var key=new TextKey(node.Text,UiLanguage.Current,width,fontSize,dpi,color.ToArgb(),x,rowHeight);
+            var key=new TextKey(node.Text,UiLanguage.Current,width,fontSize,dpi,color.ToArgb(),countColor.ToArgb(),x,rowHeight);
             if(cached.Drawing is not null&&cached.Key==key&&ReferenceEquals(cached.Typeface,face)&&ReferenceEquals(cached.Culture,culture))return cached;
+            var count=LibraryNavigationIcon.Count((LibraryNavigationTarget)node.Tag!,node.Text);
+            var number=count.Length==0?null:new WM.FormattedText(count,culture,W.FlowDirection.LeftToRight,
+                face,fontSize-1,WpfDrawing.Brush(countColor),dpi);
             var text=new WM.FormattedText(LibraryNavigationIcon.Label((LibraryNavigationTarget)node.Tag!,node.Tag is LibraryNavigationTarget { Kind: "engine" } engine ? LibraryDisplayText.Navigation(engine.Value,node.Text) : UiLanguage.Text(node.Text)),culture,W.FlowDirection.LeftToRight,face,fontSize,WpfDrawing.Brush(color),dpi)
-            {MaxTextWidth=width,MaxLineCount=1,Trimming=W.TextTrimming.CharacterEllipsis};
+            {MaxTextWidth=LibraryNavigationIcon.LabelWidth(width,number?.Width),MaxLineCount=1,Trimming=W.TextTrimming.CharacterEllipsis};
             var drawing=new WM.DrawingGroup();
             // Keep the text's fractional baseline inside the drawing instead
             // of its placement transform. Only the row's Y moves on scroll;
             // this preserves the original text rasterization and glyph reuse.
             double textHeight=text.Height;
-            using(var context=drawing.Open())context.DrawText(text,new W.Point(x,(rowHeight-textHeight)/2));
+            using(var context=drawing.Open())
+            {
+                context.DrawText(text,new W.Point(x,(rowHeight-textHeight)/2));
+                if(number!=null)
+                    context.DrawText(number,new W.Point(x+width-LibraryNavigationIcon.CountPadding-number.Width,(rowHeight-number.Height)/2));
+            }
             drawing.Freeze();
             cached.Key=key;cached.Typeface=face;cached.Culture=culture;cached.Drawing=drawing;cached.Height=textHeight;
             return cached;
@@ -96,6 +104,7 @@ internal sealed partial class LibraryNavigationTree
             var family=model.Font.FontFamily.Name;
             if(typeface is null||typefaceFamily!=family){typeface=new WM.Typeface(family);typefaceFamily=family;}
             double fontSize=model.Font.SizeInPoints*96/72;var culture=CultureInfo.CurrentUICulture;
+            double contentRight=ActualWidth-(model.ScrollMaximum>0?10:0);
             for(int i=Math.Max(0,model.offset/model.ItemHeight);i<model.rows.Count&&i*height-offset<ActualHeight;i++)
             {
                 var node=model.rows[i];if(node.Tag is not LibraryNavigationTarget target)continue;
@@ -111,15 +120,10 @@ internal sealed partial class LibraryNavigationTree
                 WM.ImageSource icon=target.Kind=="engine"?LibraryEngineIcons.Image(target.Value,ink):target.Kind=="game"&&model.icons.TryGetValue(target.Value,out var image)?WpfDrawing.Image(image):WpfDrawing.Icon(key,ink);
                 double iconSize=target.Kind=="engine"?UiIconAppearance.Size:17;
                 dc.DrawImage(icon,new W.Rect(x,y+(height-iconSize)/2,iconSize,iconSize));
-                var count=LibraryNavigationIcon.Count(target,node.Text);
-                var text=Text(node,Math.Max(1,ActualWidth-x-(count.Length>0?70:42)-(iconSize-17)),selected?p.Accent:p.Text,typeface,fontSize,scale,culture,x+iconSize+10,height);
+                double labelX=x+iconSize+10;
+                var text=Text(node,contentRight-labelX,selected?p.Accent:p.Text,ink,typeface,fontSize,scale,culture,labelX,height);
                 dc.PushTransform(new WM.TranslateTransform(0,y));
                 dc.DrawDrawing(text.Drawing);dc.Pop();
-                if(count.Length>0)
-                {
-                    var number=new WM.FormattedText(count,culture,W.FlowDirection.LeftToRight,typeface,fontSize-1,WpfDrawing.Brush(ink),scale);
-                    dc.DrawText(number,new W.Point(ActualWidth-(model.ScrollMaximum>0?27:17)-number.Width,y+(height-number.Height)/2));
-                }
                 if(target.Kind=="game"&&model.running.Contains(target.Value))dc.DrawEllipse(WpfDrawing.Brush(Color.SeaGreen),null,new W.Point(ActualWidth-18,y+height/2),3,3);
             }
             var thumb=model.Thumb;if(!thumb.IsEmpty)dc.DrawRoundedRectangle(WpfDrawing.Brush(Color.FromArgb(115,p.SecondaryText)),null,new W.Rect((thumb.X+3)/Scale,thumb.Y/Scale,4,thumb.Height/Scale),2,2);

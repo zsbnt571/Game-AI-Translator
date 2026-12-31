@@ -59,7 +59,7 @@ internal sealed class GodotDialogicCatalog
         !GameResourcePath.IsProgram(s) && !GameResourcePath.IsColorLiteral(s) && !s.StartsWith("res://",StringComparison.Ordinal);
     internal bool ReadLegacy(byte[] data,string file,string hash,ScriptOfflineCatalog catalog,CancellationToken ct)
     {
-        using var json=JsonDocument.Parse(data.AsMemory(data.AsSpan().StartsWith(new byte[]{239,187,191})?3:0));
+        using var json=GodotDialogueJson.Parse(data,ct);
         var root=json.RootElement;
         if(root.ValueKind!=JsonValueKind.Object||!root.TryGetProperty("events",out var events)||events.ValueKind!=JsonValueKind.Array)return false;
         bool found=false;

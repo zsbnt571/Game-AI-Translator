@@ -60,8 +60,28 @@ internal sealed class WebTranslationConnection : IResumableTranslationMailbox
         if(File.Exists(WebGameAdapter.InGame(exe,GameTestCopyEnvironment.Marker))){string profile=WebGameAdapter.InGame(exe,".fusion-test-data/web-profile");Directory.CreateDirectory(profile);info.ArgumentList.Add("--user-data-dir="+profile);info.ArgumentList.Add("--mute-audio");info.Environment["FUSION_WEB_TEST_DATA"]=profile;}
         else{info.Environment.Remove("FUSION_WEB_TEST_DATA");info.Environment.Remove("FUSION_WEB_TEST_HIDDEN");}return info;
     }
+    internal bool SteamLaunch {get;set;}
+    private WebSteamSession? steamSession;
+    public async Task<Process> LaunchAsync(bool translationAtStartup=true,CancellationToken cancellation=default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var info=StartInfo(translationAtStartup);
+        if(!translationAtStartup||!SteamLaunch)return Process.Start(info)??throw new IOException("未能启动游戏。");
+        if(WebGameAdapter.Detect(exe) is not {Candidate:true,Host:"NW.js"}||local!=null)
+            throw new EmbeddedCompatibilityException(SteamTranslationLaunch.Unavailable);
+        var app=SteamTranslationLaunch.RequireId(exe);
+        using var linked=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,cancellation);
+        steamSession=new(app,exe,info,Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        try{return await UnitySteamLaunch175.LaunchAsync(exe,app,linked.Token).ConfigureAwait(false);}
+        catch{steamSession.Dispose();throw;}
+    }
     public void Launched(int pid){peer=Process.GetProcessById(pid);local?.Launched(pid);}
     public async Task AcceptAsync(CancellationToken cancellation=default)
+    {
+        try{await AcceptCoreAsync(cancellation).ConfigureAwait(false);}
+        finally{steamSession?.Dispose();}
+    }
+    private async Task AcceptCoreAsync(CancellationToken cancellation)
     {
         using var ct=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,cancellation);ct.CancelAfter(60000);
         if(local!=null)
@@ -91,5 +111,5 @@ internal sealed class WebTranslationConnection : IResumableTranslationMailbox
         try{File.Delete(Path.Combine(folder,"startup.json"));}
         catch(IOException){}catch(UnauthorizedAccessException){}
     }
-    public void Dispose(){if(disposed)return;disposed=true;local?.Dispose();if(retainForNavigation)DeleteStartup();if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(folder,"stop"),secret);DeleteStartup();}catch(IOException){}catch(UnauthorizedAccessException){}Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();}
+    public void Dispose(){if(disposed)return;disposed=true;steamSession?.Dispose();local?.Dispose();if(retainForNavigation)DeleteStartup();if(!Mailbox.KeepPeer)try{File.WriteAllText(Path.Combine(folder,"stop"),secret);DeleteStartup();}catch(IOException){}catch(UnauthorizedAccessException){}Mailbox.Dispose();lifetime.Cancel();peer?.Dispose();}
 }

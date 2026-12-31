@@ -28,7 +28,7 @@ internal static class GameFontSettings
     private static readonly Dictionary<string, long> revisions = new(StringComparer.OrdinalIgnoreCase);
     internal static bool Supports(GameInfo? game) => GameFontCapabilities.ForGame(game).Custom;
     internal static bool SystemFamilyOnly(GameInfo game) => GameFontCapabilities.ForAdapter(game.AdapterId).SystemFamilyOnly;
-    internal static string Storage(string exe) => GameRelocation.For(exe,RawStorage);
+    internal static string Storage(string exe) => FusionGameFolders.ChildOfExe(exe,"fonts") ?? GameRelocation.For(exe,RawStorage);
     private static string RawStorage(string exe) => System.IO.Path.Combine(AppDataPaths.Root, "game-fonts", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(RecentGameStore.Normalize(exe).ToUpperInvariant()))));
     private static string Record(string exe) => System.IO.Path.Combine(Storage(exe), "preference.json");
     internal static GameFontPreference Read(string exe)

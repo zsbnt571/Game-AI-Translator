@@ -8,31 +8,27 @@ internal static partial class ArtemisScenario
 {
     internal const string Boundary="可预译明文对白和选项。添加补丁后启动，退出自动移除临时脚本，不改原包。";
     static readonly Encoding Strict=new UTF8Encoding(false,true);
-    static string Single(string root)
-    {
-        string[] list=Packages(root).Take(2).ToArray();
-        if(list.Length!=1||!Magic(list[0],"pf6"u8)||!Path.GetExtension(list[0]).Equals(".pfs",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException();
-        return list[0];
-    }
     internal static bool CanPatch(GameInfo game)
     {
         try
         {
             string root=Path.GetDirectoryName(game.ExePath)!;
-            using var stream=File.OpenRead(Single(root));
-            foreach(var f in Index(stream))
+            bool visible=false;
+            var volumes=Volumes(root);
+            foreach(var f in volumes.Scenarios())
             {
-                if(!IsScenario(f.Name))continue;
-                stream.Position=f.Offset;
-                return f.Size>=9&&Bytes(stream,5).AsSpan().SequenceEqual("ASB\0\0"u8);
+                var path=GameMakerGameAdapter.InGame(game.ExePath,LooseName(f.Name));
+                if(File.Exists(path)||Directory.Exists(path))return false;
+                visible|=ScenarioRows(f.Read(),volumes.Format is "pf2" or "pf6").Length!=0;
             }
+            return visible;
         }
         catch(Exception e)when(Recoverable(e)){}
         return false;
     }
     internal static string LooseName(string name)
     {
-        if(name.Length>240||!IsScenario(name))throw new InvalidDataException();
+        if(name.Length>240||!IsScenario(name,true))throw new InvalidDataException();
         string[] parts=name.Split('/');
         if(parts.Length>12)throw new InvalidDataException();
         foreach(string piece in parts)
@@ -74,9 +70,9 @@ internal static partial class ArtemisScenario
     internal static void Prepare(GameInfo game,IReadOnlyDictionary<string,string> map,ScenarioFilePatch plan,CancellationToken token)
     {
         string root=Path.GetDirectoryName(game.ExePath)!;
-        using var stream=File.OpenRead(Single(root));
-        var list=Index(stream).Where(f=>IsScenario(f.Name)).ToArray();
-        if(list.Length>4096||list.Sum(f=>(long)f.Size)>128L*1024*1024)throw new InvalidDataException();
+        var volumes=Volumes(root);
+        var list=volumes.Scenarios();
+        bool legacyFont=false;
         var destinations=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var fontLines=new HashSet<string>(StringComparer.Ordinal);
         foreach(var f in list)
@@ -84,18 +80,26 @@ internal static partial class ArtemisScenario
             token.ThrowIfCancellationRequested();
             var full=GameMakerGameAdapter.InGame(game.ExePath,LooseName(f.Name));
             if(!destinations.Add(full)||File.Exists(full)||Directory.Exists(full))throw new InvalidDataException();
-            stream.Position=f.Offset;
-            byte[] original=Bytes(stream,f.Size);
-            byte[] changed=TranslateAsb(original,map,fontLines);
+            byte[] original=f.Read();
+            byte[] changed=volumes.Format is ("pf2" or "pf6")&&!original.AsSpan().StartsWith("ASB\0\0"u8)
+                ?TranslateLiteral(original,map):TranslateAsb(original,map,fontLines);
             if(ReferenceEquals(original,changed))continue;
+            if(changed.AsSpan().IndexOf("system/fusion-text.otf"u8)>=0)legacyFont=true;
             plan.Add(full,null,changed);
+        }
+        if(legacyFont)
+        {
+            string font=Path.Combine(AppContext.BaseDirectory,"adapters","gamemaker","bridge-font.otf");
+            if(volumes.Has(Font))throw new InvalidDataException();
+            GameFontCoverage.RequireChinesePayload(font);
+            plan.Add(GameMakerGameAdapter.InGame(game.ExePath,Font),null,ArtemisLegacyFont.Render(File.ReadAllBytes(font)));
         }
         // The offline patch has its own ledger. A verified system macro and
         // font belong in that same restore unit, never install a live adapter.
-        if(fontLines.Count>0&&CanLive(game))
+        if(fontLines.Count>0&&!TextBoot(volumes)&&CanLive(game))
         {
             token.ThrowIfCancellationRequested();
-            var macro=FontOverlay(Overlay(game,null),fontLines);
+            var macro=FontOverlay(Overlay(game,null,out _),fontLines);
             string font=Path.Combine(AppContext.BaseDirectory,"adapters","gamemaker","bridge-font.otf");
             GameFontCoverage.RequireChinesePayload(font);
             plan.Add(GameMakerGameAdapter.InGame(game.ExePath,Macro),null,macro);

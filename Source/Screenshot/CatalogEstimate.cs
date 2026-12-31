@@ -30,7 +30,7 @@ internal sealed class CatalogEstimate
     {
         try
         {
-            if(!cache)return CatalogPersistence182.Stamp(CatalogPersistence182.Inputs(game,token));
+            if(!cache)return CatalogPersistence182.GameStamp(game,token);
             string root=TranslationRoute.DataRoot(game.ExePath);
             // The catalogue reader creates its own scan and version records. These
             // are derived outputs. The worker rechecks game inputs and every

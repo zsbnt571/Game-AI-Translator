@@ -8,6 +8,8 @@ internal static class Program
     {
         try
         {
+            FusionPortableLayout.Initialize();
+            if(args is [DefoldFontWorker.Switch]){Environment.ExitCode=DefoldFontWorker.Run();return;}
             if(args.Length>0&&args[0]==WolfSteamLaunch.Switch){Environment.ExitCode=WolfSteamLaunch.Run(args);return;}
             var cleanup=ArgumentValue(args,"--finish-game-component=");
             if(cleanup is not null)
@@ -63,6 +65,8 @@ internal static class Program
         CaptureFlashDiagnosticLog.Start(diagnostics);
         using var instance=new SingleInstanceCoordinator();
         if(!instance.IsPrimary){instance.NotifyPrimary();return;}
+        if(FusionPortableLayout.IncompatibleData(AppDataPaths.Root))throw new IOException(UiLanguage.Text(FusionPortableLayout.Incompatible));
+        if(FusionPortableLayout.Enabled)WpfGameFolderProgress.Load();
         WindowsFormsSynchronizationContext.AutoInstall=false;
         using var main=new MainForm(null,diagnostics);
         main.Shown+=(_,_)=>mainWindowShown=true;

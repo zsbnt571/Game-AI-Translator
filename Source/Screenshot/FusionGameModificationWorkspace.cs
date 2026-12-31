@@ -59,6 +59,7 @@ nativeRpg?.Render();    }
             }
             var observation=new GameComponentObservation(ticket!);
             connection.SteamLaunch=viaSteam;
+            if(viaSteam)ShowSteamLaunchProgress(session);
             using var process=await connection.LaunchAsync(action=="launch",_desktopLifetime.Token);
             session.Launched(action=="launch"?GameLaunchMode.Translation:action=="plain"?GameLaunchMode.Ordinary:GameLaunchMode.Modification,null,null,null,startedAt:startedAt,viaSteam:viaSteam);data.Feedback="正在等待此游戏的数据连接…";
             launched=true;GameComponentSafety.Arm(ticket!,process);

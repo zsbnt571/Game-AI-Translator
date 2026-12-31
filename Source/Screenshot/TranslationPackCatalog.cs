@@ -79,6 +79,13 @@ internal sealed class GlossaryReview
     internal readonly int Conflicts,Repeated,Inactive;
     private readonly ApiSettings preview;
     private IReadOnlyDictionary<string,string>? terms;
+    private Dictionary<string,string>? menu;
+    internal string? ControlLabel(string source)
+    {
+        if(source.Length>128||source.Contains('\n')||source.Contains('\r'))return null;
+        menu??=MenuControlLabels.Select(preview,new(),new HashSet<string>());
+        return menu.GetValueOrDefault(source.Trim().ToLowerInvariant());
+    }
     internal GlossaryReview(TranslationTermPack[] selected,ApiSettings language)
     {
         var active=selected.Where(p=>TranslationLibrary.Compatible(p,language)).ToArray();

@@ -123,6 +123,21 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
         previous182.Click+=(_,_)=>{textPage182--;Page182();};next182.Click+=(_,_)=>{textPage182++;Page182();};
         W.Automation.AutomationProperties.SetAutomationId(fileGrid.View,"CatalogFiles");W.Automation.AutomationProperties.SetAutomationId(textGrid.View,"CatalogTexts");W.Automation.AutomationProperties.SetAutomationId(tabs,"CatalogTabs");
         status.Text=statusText();W.Automation.AutomationProperties.SetAutomationId(status,"CatalogStatus");var export=NativeDialogControls.Button("导出完整提取结果",()=>{});export.IsEnabled=false;var prepare=WpfThemeResources.Button("准备译文","translate",()=>{},true);prepare.IsEnabled=false;var cancel=NativeDialogControls.Button("暂停",()=>{});cancel.IsEnabled=false;
+        var incremental=NativeDialogControls.Button("只预译新增",()=>{});
+        incremental.Height=36;
+        incremental.Visibility=W.Visibility.Collapsed;
+        W.Automation.AutomationProperties.SetAutomationId(incremental,"CatalogPrepareNew");
+        WC.ToolTipService.SetShowOnDisabled(incremental,true);
+        WpfUiLanguage.Property(incremental,W.FrameworkElement.ToolTipProperty,"只处理上次对比中新出现且尚无译文的句子。已翻译的原文和手工更正会保留。");
+        string[] incrementalSources=[];
+        void CountIncrement()
+        {
+            incrementalSources=result is null||beforeLaunch?[]:CatalogIncrement.Pending(result,inScope,cached);
+            if(result?.NewRows is {Length:>0} changed&&!beforeLaunch)
+                incremental.ToolTip=UiLanguage.Format($"新增或改动 {changed.Length} 条，本次范围内尚待翻译 {incrementalSources.Length} 条。已译和手动更正会保留。");
+            incremental.Visibility=!beforeLaunch&&result?.NewRows is {Length:>0}?W.Visibility.Visible:W.Visibility.Collapsed;
+            incremental.IsEnabled=prepare.IsEnabled&&incrementalSources.Length>0;
+        }
         var supplement=NativeDialogControls.Button("继续读取 / 重试",()=>{});
         var rescan182=NativeDialogControls.Button("重新检查全部资源",()=>{});
         var versions182=NativeDialogControls.Button("来源与译文版本",()=>new NativeCatalogVersions182(game,profile).Show(DialogOwner));
@@ -132,7 +147,7 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
         supplement.ToolTip=UiLanguage.Text("补充读取可能需要较长时间；可以暂停，已有目录和译文会保留。");
         var identity=new NativeLocalizedTextBlock{Localize=false,Text=game.Name+" · "+LibraryDisplayText.Engine(game.Engine),TextWrapping=W.TextWrapping.Wrap,Margin=new(0,4,0,4)};
         W.Automation.AutomationProperties.SetAutomationId(identity,"CatalogIdentity");
-        var boundary=NativeDialogControls.Text(textPatch?ScenarioFilePatch.Hint(game)!:OfflineTranslationCapabilities.TracksOfflineResource(game)?OfflineTranslationCapabilities.TextBoundary(game):ChoiceBook.IsBook(game)?ChoiceBook.Output(game.ExePath):offline?(KiriScenario.Supports(game.Engine)?KiriScenario.Boundary:OfflineResourceCatalog181.Boundary):readOnly?BenxStoryCatalog180.Boundary:"读取原文免费。准备译文前会单独确认方案和范围。");
+        var boundary=NativeDialogControls.Text(ScenarioFilePatch.Hint(game)??(OfflineTranslationCapabilities.TracksOfflineResource(game)?OfflineTranslationCapabilities.TextBoundary(game):ChoiceBook.IsBook(game)?ChoiceBook.Output(game.ExePath):offline?(KiriScenario.Supports(game.Engine)?KiriScenario.Boundary:OfflineResourceCatalog181.Boundary):readOnly?BenxStoryCatalog180.Boundary:"读取原文免费。准备译文前会单独确认方案和范围。"));
         var mode=new NativeLocalizedTextBlock{Localize=false,Margin=new(0,0,0,6),TextWrapping=W.TextWrapping.Wrap};
         mode.SetResourceReference(WC.TextBlock.ForegroundProperty,"Fusion.Muted");
         W.Automation.AutomationProperties.SetAutomationId(summary,"CatalogOverview");
@@ -236,10 +251,25 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
         advanced.Children.Add(status);if(offline||readOnly||OfflineTranslationCapabilities.TracksOfflineResource(game))advanced.Children.Add(boundary);
         foreach(var (button,hint) in new[]{(rescan182,"从头重新检查游戏资源"),(export,"保存原文、译文与文件位置"),(versions182,"查看历次读取的资源和译文版本"),(diagnose182,"查看所选原文的来源与译文匹配情况")})
             WpfUiLanguage.Property(button,W.FrameworkElement.ToolTipProperty,hint);
+        string preferredLocale="";
+        void RefreshResourceLanguages()
+        {
+            updatingLocales=true;
+            try
+            {
+                resourceLanguage.ItemsSource=UiTargetLanguageDisplay.ResourceChoices(locales,preferredLocale,
+                    game.AdapterId=="renpy" || game.Engine=="Unreal Engine");
+                resourceLanguage.SelectedIndex=Array.FindIndex(locales,l=>l.Equals(requestedResourceLanguage,StringComparison.OrdinalIgnoreCase))+1;
+                resourceLanguage.Visibility=locales.Length>0?W.Visibility.Visible:W.Visibility.Collapsed;
+                original.Visibility=locales.Length==0?W.Visibility.Visible:W.Visibility.Collapsed;
+            }
+            finally { updatingLocales=false; }
+        }
         void RefreshLanguage(object? sender,EventArgs e)
         {
             if(IsDisposed)return;
             if(DialogOwner is NativeExperimentalCatalog window)window.Title=UiLanguage.Text("离线预译")+" · "+game.Name;
+            if(locales.Length>0)RefreshResourceLanguages();
             LiveHint();status.Text=statusText();summary.Text=briefText();
             mode.Text=(providerModel??profile.Model)+" → "+UiLanguage.Text(UiTargetLanguageDisplay.DisplayFromCode(profile.TargetLanguage));
             supplement.ToolTip=UiLanguage.Text("补充读取可能需要较长时间；可以暂停，已有目录和译文会保留。");
@@ -261,7 +291,7 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
         main.Children.Add(WpfActionLayout.Row(summary,mode));
         resourceLanguage.MaxWidth=340;
         foreach(var button in new[]{prepare,cancel,more,launchSaved})button.Height=36;
-        main.Children.Add(WpfActionLayout.Row(prepare,cancel,resourceLanguage,original,more,launchSaved));main.Children.Add(advanced);
+        main.Children.Add(WpfActionLayout.Row(prepare,incremental,cancel,resourceLanguage,original,more,launchSaved));main.Children.Add(advanced);
         var layout=new WC.Grid{Margin=owner is NativeExperimentalCatalog?new(18):new(0)};
         layout.RowDefinitions.Add(new(){Height=W.GridLength.Auto});
         layout.RowDefinitions.Add(new(){Height=new(1,W.GridUnitType.Star),MinHeight=150});
@@ -288,13 +318,14 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
                 bool installed=textPatch?ScenarioFilePatch.HasRecord(game):ChoiceBook.IsBook(game)?ChoiceBook.HasRecord(game):KiriScenario.HasRecord(game);
                 connect.IsEnabled=!busy&&bookLive==null&&readyCount>0;
                 disconnect.IsEnabled=bookLive!=null;
-                patch.IsEnabled=!busy&&!installed&&readyCount>0;
+                patch.IsEnabled=!busy&&!installed&&readyCount>0&&(!KiriScenario.Supports(game.Engine)||KiriScenario.AllowStatic(game));
                 undo.IsEnabled=!busy&&installed;
             }
             resourceLanguage.IsEnabled=!busy;
             prepare.IsEnabled=capability.CanPrepare&&!busy&&result is not null&&translate is not null&&sourceCount>0;
             prepare.ToolTip=UiLanguage.Text(!capability.CanPrepare?capability.Reason:busy?"正在读取或准备译文。":
                 result==null?"正在读取原文…":sourceCount==0?"当前范围没有可预译的原文。":"准备译文前会确认范围和方案。");
+            incremental.IsEnabled=prepare.IsEnabled&&incrementalSources.Length>0;
             WC.ToolTipService.SetShowOnDisabled(prepare,true);
             export.IsEnabled=capability.CanExport&&!busy&&result is not null;supplement.IsEnabled=capability.CanRead&&!busy;cancel.IsEnabled=busy;rescan182.IsEnabled=capability.CanRead&&!busy;diagnose182.IsEnabled=result is not null;versions182.IsEnabled=!busy;
             cancel.Visibility=busy?W.Visibility.Visible:W.Visibility.Collapsed;
@@ -329,7 +360,7 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
                     return row;
                 }).ToArray(), token);
                 token.ThrowIfCancellationRequested();if(IsDisposed)return;
-                result=preview.Catalog;displayedEntries=preview.DisplayEntries;cached=preview.Cached;eligibleSources=preview.Sources;inScope=eligibleSources.ToHashSet(StringComparer.Ordinal);sourceCount=eligibleSources.Length;readyCount=preview.Ready;SyncBook();
+                result=preview.Catalog;displayedEntries=preview.DisplayEntries;cached=preview.Cached;eligibleSources=preview.Sources;inScope=eligibleSources.ToHashSet(StringComparer.Ordinal);sourceCount=eligibleSources.Length;readyCount=preview.Ready;CountIncrement();SyncBook();
                 {
                     bool unreal=game.Engine=="Unreal Engine";
                     var available=unreal ? await Task.Run(()=>UnrealPreparationCatalog.AvailableLocales(game.ExePath),token) :
@@ -337,21 +368,8 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
                     token.ThrowIfCancellationRequested();if(IsDisposed)return;
                     var allowed=TranslationLanguagePolicy.Selected(profile);
                     locales=available.Where(l=>allowed.Length==0||allowed.Contains(TranslationLanguagePolicy.Canonical(l))).ToArray();
-                    string preferred=unreal ? UnrealPreparationCatalog.PreferredLocale(game.ExePath,profile) : result.SourceCatalog?.SelectedLanguage ?? "";
-                    updatingLocales=true;
-                    string LanguageLabel(string code)
-                    {
-                        string name=UiTargetLanguageDisplay.DisplayFromCode(code);
-                        return UiLanguage.Text("游戏文本语言")+" · "+(name.Equals(code,StringComparison.OrdinalIgnoreCase)?code:name+" ("+code+")");
-                    }
-                    string automatic=UiLanguage.Text(game.AdapterId is "renpy" || unreal ? "游戏原始语言" : "自动选择资源语言");
-                    if(locales.Contains(preferred,StringComparer.OrdinalIgnoreCase))
-                        automatic+=" · "+UiTargetLanguageDisplay.DisplayFromCode(preferred);
-                    resourceLanguage.ItemsSource=new[]{automatic}.Concat(locales.Select(LanguageLabel)).ToArray();
-                    resourceLanguage.SelectedIndex=Array.FindIndex(locales,l=>l.Equals(requestedResourceLanguage,StringComparison.OrdinalIgnoreCase))+1;
-                    resourceLanguage.Visibility=locales.Length>0?W.Visibility.Visible:W.Visibility.Collapsed;
-                    original.Visibility=locales.Length==0?W.Visibility.Visible:W.Visibility.Collapsed;
-                    updatingLocales=false;
+                    preferredLocale=unreal ? UnrealPreparationCatalog.PreferredLocale(game.ExePath,profile) : result.SourceCatalog?.SelectedLanguage ?? "";
+                    RefreshResourceLanguages();
                 }
                 fileGrid.Rows.Replace(files);textPage182=0;Page182();SizeTable();
                 var read=preview.Catalog;
@@ -368,9 +386,8 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
         rescan182.Click+=async(_,_)=>await ReadPreview(false,force182:true);
         string CatalogSummary()
         {
-            if(liveCoverage?.Invoke() is {} live)
-                return live.Summary;
-            return new TranslationCoverage(sourceCount,readyCount,0,Math.Max(0,sourceCount-readyCount),0,0,0).Summary;
+            var overview=liveCoverage?.Invoke()?.Summary??new TranslationCoverage(sourceCount,readyCount,0,Math.Max(0,sourceCount-readyCount),0,0,0).Summary;
+            return incrementalSources.Length==0?overview:overview+" · "+UiLanguage.FormatTemplate("新增待译 {0} 句",incrementalSources.Length.ToString("N0"));
         }
         async Task RefreshTranslations(bool reopening=false)
         {
@@ -378,7 +395,7 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
             var loaded=await Task.Run(()=>CatalogPreviewLoader.Saved(game,snapshot,playback));
             if(IsDisposed||refreshRevision!=revision||reopening&&(reading!=null||preparation!=null))return;
             if(reopening&&cached.Count==loaded.Count&&cached.All(p=>loaded.TryGetValue(p.Key,out var text)&&text==p.Value))return;
-            cached=loaded;readyCount=eligibleSources.Count(cached.ContainsKey);SyncBook();
+            cached=loaded;readyCount=eligibleSources.Count(cached.ContainsKey);CountIncrement();SyncBook();
             if(reopening){Brief(()=>CatalogSummary());status.Text=statusText();}
             foreach(NativeRecordRow row in textGrid.Rows)if(row.Tag is string source)ShowTranslation(row,source);
         }
@@ -397,15 +414,22 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
         };
         Unloaded+=(_,_)=>confirmWhenReady=false;
         bool confirmingPreparation=false;
-        prepare.Click+=async(_,_)=>
+        prepare.Click+=async(_,_)=>await PrepareScope(false);
+        incremental.Click+=async(_,_)=>await PrepareScope(true);
+        async Task PrepareScope(bool incrementalOnly)
         {
             if(confirmingPreparation||result is null||translate is null||preparation is not null||reading is not null)return;
             var capability=OfflineTranslationCapabilities.Inspect(game);if(!capability.CanPrepare){UpdateActions();return;}
+            var snapshot=result;
+            var selected=incrementalOnly?incrementalSources:null;
+            if(selected is {Length:0})return;
+            int total=selected?.Length??sourceCount,ready=incrementalOnly?0:readyCount;
             bool free=FreeTranslationProfiles.IsFree(profile.TranslationProviderKind);
-            int remaining=Math.Max(0,sourceCount-readyCount);
+            int remaining=Math.Max(0,total-ready);
             string scope=free
-                ? UiLanguage.FormatTemplate("当前已发现的文字：{0} 句，已翻 {1} 句，待翻 {2} 句。",sourceCount.ToString("N0"),readyCount.ToString("N0"),remaining.ToString("N0"))
-                : string.Format(UiLanguage.Text("已选 {0:N0} 条，已有译文 {1:N0} 条，预计补译 {2:N0} 条。接口可能收费。"),sourceCount,readyCount,remaining);
+                ? UiLanguage.FormatTemplate("当前已发现的文字：{0} 句，已翻 {1} 句，待翻 {2} 句。",total.ToString("N0"),ready.ToString("N0"),remaining.ToString("N0"))
+                : string.Format(UiLanguage.Text("已选 {0:N0} 条，已有译文 {1:N0} 条，预计补译 {2:N0} 条。接口可能收费。"),total,ready,remaining);
+            if(incrementalOnly)scope=UiLanguage.Text("只预译新增")+"\n"+scope;
             scope+=CatSceneCatalog.Warning(game,profile,remaining);
             // The modal dialog pumps events before the preparation token exists.
             confirmingPreparation=true;
@@ -415,6 +439,7 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
                 if(AppDialog.Show(DialogOwner,title,$"{game.Name}\n{mode.Text}\n{scope}",AppDialogKind.Confirmation)!=System.Windows.Forms.DialogResult.Yes)return;
             }
             finally { confirmingPreparation=false; }
+            if(result!=snapshot||incrementalOnly&&!ReferenceEquals(selected,incrementalSources))return;
             if(IsDisposed||cancellation.IsCancellationRequested||reading is not null||preparation is not null)return;
             preparation=CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);Brief(()=>UiLanguage.Text("正在准备译文…"));UpdateActions();
             bool finished=false;
@@ -440,7 +465,8 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
                         profile=selected;
                     }
                     CatalogVersions182.Capture(game,profile,result,"预译前");
-                    var complete=await CatalogTranslationPreparation.PrepareAsync(game.ExePath,result,profile,translate,Progress,preparation.Token,requestedResourceLanguage:requestedResourceLanguage,playback:playback,gameTitle:game.Name);
+                    var hashes=selected?.Select(CatalogPersistence182.Hash).ToHashSet(StringComparer.Ordinal);
+                    var complete=await CatalogTranslationPreparation.PrepareAsync(game.ExePath,result,profile,translate,Progress,preparation.Token,selectedSourceHashes:hashes,requestedResourceLanguage:requestedResourceLanguage,playback:playback,gameTitle:game.Name);
                     CatalogVersions182.Capture(game,profile,result,"预译后");publishFiles?.Invoke();return complete;
                 });
                 finished=true;
@@ -450,7 +476,7 @@ internal sealed class WpfCatalogPreparation : WpfDetailTool
             catch(OperationCanceledException){finished=true;if(!IsDisposed&&!cancellation.IsCancellationRequested){try{await RefreshTranslations();if(!IsDisposed){Brief(()=>string.Format(UiLanguage.Text("已暂停 · 已有译文 {0:N0} 条"),readyCount));SetStatus(()=>UiLanguage.Text("已暂停。完成的译文已保存，再次准备会复用缓存。"));}}catch(Exception ex){if(!IsDisposed)ShowFailure("已暂停；刷新译文失败：",ex);}}}
             catch(Exception ex){finished=true;if(!IsDisposed)ShowFailure("准备未完成：",ex);}
             finally{preparation.Dispose();preparation=null;UpdateActions();if(!IsDisposed&&launchSavedRequested)FinishSavedLaunch();}
-        };
+        }
         export.Click+=(_,_)=>{if(result is null)return;if(!OfflineTranslationCapabilities.Inspect(game).CanExport){UpdateActions();return;}using var dialog=new SaveFileDialog{Filter=UiLanguage.Text("文本与译文记录 (*.json)|*.json"),FileName="Fusion-文本与译文.json"};if(dialog.ShowDialog(DialogOwner)!=System.Windows.Forms.DialogResult.OK)return;try{CatalogTranslationPreparation.Export(game,dialog.FileName,result,profile,cached);string boundary=result.Boundary;SetStatus(()=>UiLanguage.Text("已导出。")+UiLanguage.Text(boundary));}catch(Exception ex){ShowFailure("",ex);}};
         W.Automation.AutomationProperties.SetAutomationId(export,"CatalogExport");
         IsVisibleChanged+=(_,_)=>{if(IsVisible)UpdateActions();};

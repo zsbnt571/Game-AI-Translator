@@ -56,6 +56,7 @@ internal sealed partial class NativeTranslationLibraryDialog
             count.Text=UiLanguage.Format($"{shown.Length} / {ordered.Length} 条");
             hit.Text=query.Length==0 ? UiLanguage.Text("输入完整原文可查看直接命中的译文。") :
                 snapshot.Lookup(find.Text) is {} value ? UiLanguage.Text("当前译文")+"   "+value :
+                snapshot.ControlLabel(find.Text) is {} caption ? UiLanguage.FormatTemplate("仅限受支持的菜单控件 · {0}",caption) :
                 UiLanguage.Text("没有整条命中。下方仅列出相关词条。");
         }
         find.TextChanged+=(_,_)=>Refresh();mode.SelectionChanged+=(_,_)=>Refresh();

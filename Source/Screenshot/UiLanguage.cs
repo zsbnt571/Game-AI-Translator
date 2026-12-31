@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace ScreenshotTranslationUiTester;
 
 // Persisted values 0–3 belong to existing installations. Append new languages.
-public enum ApplicationLanguage { SimplifiedChinese = 0, English = 1, Russian = 2, FollowSystem = 3, TraditionalChinese = 4, Japanese = 5, Korean = 6, Spanish = 7, French = 8, German = 9, Polish = 10 }
+public enum ApplicationLanguage { SimplifiedChinese = 0, English = 1, Russian = 2, FollowSystem = 3, TraditionalChinese = 4, Japanese = 5, Korean = 6, Spanish = 7, French = 8, German = 9, Polish = 10, PortugueseBrazil = 11 }
 
 internal sealed record InterfaceLanguageChoice(ApplicationLanguage Value,string NativeName)
 {
@@ -38,7 +38,8 @@ internal static class UiLanguage
         new(ApplicationLanguage.Japanese,"日本語"),
         new(ApplicationLanguage.Korean,"한국어"),new(ApplicationLanguage.Spanish,"Español"),
         new(ApplicationLanguage.French,"Français"),new(ApplicationLanguage.German,"Deutsch"),
-        new(ApplicationLanguage.Russian,"Русский"),new(ApplicationLanguage.Polish,"Polski")];
+        new(ApplicationLanguage.Russian,"Русский"),new(ApplicationLanguage.Polish,"Polski"),
+        new(ApplicationLanguage.PortugueseBrazil,"Português (Brasil)")];
     internal static IEnumerable<ApplicationLanguage> Supported=>Options.Where(x=>x.Value!=ApplicationLanguage.FollowSystem).Select(x=>x.Value);
     // Startup diagnostics must respect the saved preference before normal settings
     // loading. Read only this value; never migrate, save or expose credentials here.
@@ -86,6 +87,7 @@ internal static class UiLanguage
             "fr"=>ApplicationLanguage.French,
             "de"=>ApplicationLanguage.German,
             "pl"=>ApplicationLanguage.Polish,
+            "pt"=>ApplicationLanguage.PortugueseBrazil,
             _=>ApplicationLanguage.English
         };
     }
@@ -105,7 +107,8 @@ internal static class UiLanguage
         [ApplicationLanguage.English]=new("UiEnglish.json"),[ApplicationLanguage.Russian]=new("UiRussian.json"),
         [ApplicationLanguage.TraditionalChinese]=new("UiTraditionalChinese.json"),[ApplicationLanguage.Japanese]=new("UiJapanese.json"),
         [ApplicationLanguage.Korean]=new("UiKorean.json"),[ApplicationLanguage.Spanish]=new("UiSpanish.json"),
-        [ApplicationLanguage.French]=new("UiFrench.json"),[ApplicationLanguage.German]=new("UiGerman.json"),[ApplicationLanguage.Polish]=new("UiPolish.json")
+        [ApplicationLanguage.French]=new("UiFrench.json"),[ApplicationLanguage.German]=new("UiGerman.json"),[ApplicationLanguage.Polish]=new("UiPolish.json"),
+        [ApplicationLanguage.PortugueseBrazil]=new("UiPortugueseBrazil.json")
     };
     private static Dictionary<string,string> ReadCatalog(string resource)
     {
@@ -224,6 +227,7 @@ internal static class UiLanguage
         ApplicationLanguage.French => "fr-FR",
         ApplicationLanguage.German => "de-DE",
         ApplicationLanguage.Polish => "pl-PL",
+        ApplicationLanguage.PortugueseBrazil => "pt-BR",
         ApplicationLanguage.Russian => "ru-RU",
         _ => "en-US"
     });

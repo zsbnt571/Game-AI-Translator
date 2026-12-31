@@ -14,6 +14,7 @@ internal static partial class GameTranslationFiles
     {
         get
         {
+            if(FusionGameFolders.Enabled)return Path.Combine(AppDataPaths.Root,"exports");
             var app=new DirectoryInfo(AppContext.BaseDirectory);
             // Command-line data roots include isolated tests and independent libraries.
             bool isolated=Environment.GetCommandLineArgs().Any(arg=>arg.StartsWith("--data-root=",StringComparison.OrdinalIgnoreCase));
@@ -21,6 +22,8 @@ internal static partial class GameTranslationFiles
             return Path.Combine(isolated?AppDataPaths.Root:home??app.FullName,"译文");
         }
     }
+
+    private static string Exports(string exe) => FusionGameFolders.ExportsFor(TranslationCacheReset.TextRoot(exe))??Root;
 
     private static string Safe(string value)
     {
@@ -46,7 +49,7 @@ internal static partial class GameTranslationFiles
         string record=Child(TranslationCacheReset.TextRoot(exe),"translation-files-index.json");
         if(!File.Exists(record))return result;
         var index=JsonSerializer.Deserialize<Index>(File.ReadAllBytes(record))??throw new IOException("译文文件索引无法读取。");
-        var folder=Child(Root,index.Folder);
+        var folder=Child(Exports(exe),index.Folder);
         foreach(var pair in index.Files)
         {
             if(!Guid.TryParseExact(pair.Key,"N",out _))throw new IOException("旧译文文本索引无效。");
@@ -66,7 +69,7 @@ internal static partial class GameTranslationFiles
     internal static TranslationReviewHistory.Entry ReviewNames(string exe,ApiSettings settings,TranslationWorkspaceStore store,
         TranslationReviewHistory.Line[] lines,string reason)
     {
-        string root=Root,edition=settings.TranslationEditionId;
+        string root=Exports(exe),edition=settings.TranslationEditionId;
         string key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant())));
         using var mutex=new Mutex(false,@"Local\Fusion.TranslationFiles."+key);
         try{mutex.WaitOne();}catch(AbandonedMutexException){}
@@ -124,7 +127,7 @@ internal static partial class GameTranslationFiles
 
     internal static void DeleteText(string exe,string id,Action commit)
     {
-        string root=Root;
+        string root=Exports(exe);
         string lockId=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant())));
         using var mutex=new Mutex(false,@"Local\Fusion.TranslationFiles."+lockId);
         try{mutex.WaitOne();}catch(AbandonedMutexException){}
@@ -157,7 +160,7 @@ internal static partial class GameTranslationFiles
 
     internal static string Save(string exe,string gameName,ApiSettings settings,string textName,bool openEmpty=false, IReadOnlyDictionary<string,string>? retained=null)
     {
-        string root=Root;
+        string root=Exports(exe);
         string lockId=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant())));
         using var mutex=new Mutex(false,@"Local\Fusion.TranslationFiles."+lockId);
         try{mutex.WaitOne();}catch(AbandonedMutexException){}

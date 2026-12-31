@@ -1,6 +1,7 @@
-# Fusion 1.5.3 · Known limitations
+# Fusion 1.12.0 · Usage notes
 
-- Steam translation launch requires a matching manifest and supported game build. WOLF still needs a compatible Steam test title. Playtime credit and achievements were not verified.
-- Some detected games support only pretranslation or screen translation. Fonts, images, protected scripts and custom drawing can affect coverage. Some CatSystem2 scripts cannot represent all Chinese characters.
-- Slow responses may leave original text on screen. Save before quitting as some games can report an error on exit.
-- Relocating a library entry does not move game saves. Back them up before using experimental game editing. AI tools are unavailable.
+- Scanning and display depend on the version, script format and text renderer. Screenshot translation can help with images or custom UI. Steam playtime and achievements have not been verified across titles.
+- KiriKiri and Artemis support is experimental. Dialogue, choices, confirmation screens and repeat launches can differ. See the [component instructions](RELEASE-NOTES-1.12.0.md).
+- Save before quitting. Some Unity Mono games report errors on exit. WOLF image text can be inaccessible and some help panels need a redraw.
+- Game editing is experimental. Back up saves separately. Only try it on trusted offline games where changes are permitted.
+- Google Translate and Bing are temporarily unavailable in Fusion. Configure your own translation API or compatible local model. Remove private paths, account details, translations and keys before sharing diagnostics.

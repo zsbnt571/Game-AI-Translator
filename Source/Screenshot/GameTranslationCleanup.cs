@@ -15,9 +15,9 @@ internal sealed partial class TranslationWorkspaceStore
 
 internal static partial class GameTranslationFiles
 {
-    internal static void WithExportLock(Action work)
+    internal static void WithExportLock(string exe,Action work)
     {
-        string key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Root.ToUpperInvariant())));
+        string key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Exports(exe).ToUpperInvariant())));
         using var mutex=new Mutex(false,@"Local\Fusion.TranslationFiles."+key);
         try{mutex.WaitOne();}catch(AbandonedMutexException){}
         try{work();}finally{mutex.ReleaseMutex();}
@@ -28,7 +28,7 @@ internal static partial class GameTranslationFiles
         string path=Child(textRoot,"translation-files-index.json");
         if(!File.Exists(path))return;
         var index=JsonSerializer.Deserialize<Index>(File.ReadAllBytes(path))??throw new IOException("译文文件索引无法读取。");
-        string folder=Child(Root,index.Folder);
+        string folder=Child(FusionGameFolders.ExportsFor(textRoot)??Root,index.Folder);
         foreach(var (id,saved) in index.Files)
         {
             if(!Guid.TryParseExact(id,"N",out _))throw new IOException("旧译文文本索引无效。");
@@ -50,7 +50,7 @@ internal static partial class MixedGameTranslation
         lock(locks.GetOrAdd(LockKey(exe),_=>new()))
         {
             CheckWriters(exe);
-            GameTranslationFiles.WithExportLock(()=>
+            GameTranslationFiles.WithExportLock(exe,()=>
             {
                 string root=TranslationRoute.DataRoot(exe),previous=TranslationCacheReset.TextRoot(exe);
                 FinishRetired(exe,previous);

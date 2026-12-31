@@ -7,6 +7,7 @@ namespace ScreenshotTranslationUiTester;
 internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
 {
     private readonly ILibraryWorkspaceHost host;
+    private readonly WC.Button? undoRemoval;
     private readonly WC.TextBlock heading=new(),count=new(),status=new(),navigationTitle=new(),placeholder=new(){TextTrimming=W.TextTrimming.CharacterEllipsis,TextWrapping=W.TextWrapping.NoWrap,IsHitTestVisible=false,VerticalAlignment=W.VerticalAlignment.Center,Margin=new W.Thickness(34,0,10,0)};
     private readonly WC.TextBox search=new(){Height=34,MaxWidth=430,HorizontalAlignment=W.HorizontalAlignment.Stretch};
     private readonly WC.ComboBox filter=new(){Width=125,Height=34};
@@ -161,7 +162,14 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
         body.Margin=new W.Thickness(24,0,24,0);retention.Margin=new W.Thickness(24,0,24,0);NativeGameLibraryGrid.GridFromNativeView(host.WpfMainGrid)?.SetHorizontalInset(24);
         page=new(host.WpfMainGrid,body,retention);page.SetShelf(host.WpfRecentGrid);right.Children.Add(page);
         NativeGameLibraryGrid.AddHoverOverlay(right,host.WpfMainGrid,host.WpfRecentGrid);
-        status.FontSize=12;status.MinHeight=22;status.Visibility=W.Visibility.Collapsed;status.VerticalAlignment=W.VerticalAlignment.Center;status.Margin=new W.Thickness(4,0,0,0);WC.Grid.SetRow(status,1);right.Children.Add(status);
+        status.FontSize=12;status.MinHeight=22;status.Visibility=W.Visibility.Collapsed;status.VerticalAlignment=W.VerticalAlignment.Center;status.Margin=new W.Thickness(4,0,0,0);var notice=new WC.DockPanel();
+        if(host is MainForm owner)
+        {
+            undoRemoval=WpfThemeResources.Button("撤销移除","back",()=>_=DesktopActionErrors.Run(owner.UndoLastRemoval));
+            W.Automation.AutomationProperties.SetAutomationId(undoRemoval,"UndoLibraryRemoval");
+            WC.DockPanel.SetDock(undoRemoval,WC.Dock.Right);notice.Children.Add(undoRemoval);
+        }
+        notice.Children.Add(status);WC.Grid.SetRow(notice,1);right.Children.Add(notice);
         host.WpfUpperHeader=upperTitle;host.WpfLowerHeader=lowerTitle;
         search.TextChanged+=(_,_)=>{placeholder.Visibility=search.Text.Length==0?W.Visibility.Visible:W.Visibility.Collapsed;if(!refreshing)host.WpfSearchText=search.Text;};
         filter.SelectionChanged+=(_,_)=>{if(!refreshing)host.WpfFilterIndex=filter.SelectedIndex;};
@@ -180,6 +188,7 @@ internal sealed class WpfLibraryWorkspace : WC.Grid, IDisposable
     {
         // Idle hotkey hints should not reserve a permanent strip below the
         // library. Keep real operation results and errors visible.
+        if(undoRemoval!=null)undoRemoval.Visibility=host is MainForm {CanUndoRemoval:true}?W.Visibility.Visible:W.Visibility.Collapsed;
         string source=host.WpfStatusSource;
         bool show=!string.IsNullOrWhiteSpace(source)&&source!="就绪"&&!source.StartsWith("快捷键已启用：",StringComparison.Ordinal);
         status.Text=show?host.WpfStatusText:string.Empty;
@@ -288,6 +297,11 @@ public sealed partial class MainForm
     internal void WpfImportMenu()
     {
         var menu=new WorkspaceMenu{Font=Font};menu.AddAction("选择游戏程序（可多选）","game",(_,_)=>ChooseLibraryGame());menu.AddAction("扫描文件夹","folder",async(_,_)=>await DesktopActionErrors.Run(()=>ImportLibraryFolderAsync()));
+        if(FusionGameFolders.Enabled)
+        {
+            menu.AddAction("存储管理","folder",async(_,_)=>await ManageStorage());
+            menu.AddAction("回收站","trash",async(_,_)=>await ManageStorage(5));
+        }
         menu.AddAction("导入检查与恢复","list",async(_,_)=>await DesktopActionErrors.Run(ReviewLastImportAsync));
         menu.AddAction("压缩本地缓存","folder",async(_,_)=>await DesktopActionErrors.Run(CompressLibraryCacheAsync));
         menu.AddAction("批量重新定位","folder",async(_,_)=>await DesktopActionErrors.Run(async()=>{await MoveLibraryAsync();}));

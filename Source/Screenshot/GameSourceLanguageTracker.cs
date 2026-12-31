@@ -26,7 +26,7 @@ internal sealed class GameSourceLanguageTracker
             string full=Path.GetFullPath(game);
             var file=new FileInfo(full);
             fingerprint=file.Exists?$"{file.Length}:{file.LastWriteTimeUtc.Ticks}":"missing";
-            path=GameRelocation.For(full,p=>Path.Combine(AppDataPaths.Root,"source-languages",TranslationPromptBuilder.Sha256(p.ToUpperInvariant())+".json"));
+            path=FusionGameFolders.ChildOfExe(full,"language.json")??GameRelocation.For(full,p=>Path.Combine(AppDataPaths.Root,"source-languages",TranslationPromptBuilder.Sha256(p.ToUpperInvariant())+".json"));
             if(!File.Exists(path))return;
             var saved=JsonSerializer.Deserialize<Remembered>(File.ReadAllText(path));
             if(saved?.Version is 1 or 2 or 3&&saved.Fingerprint==fingerprint&&Canonical(saved.Language).Length>0)

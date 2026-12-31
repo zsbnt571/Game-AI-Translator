@@ -15,7 +15,8 @@ internal static class WolfSteamLaunch
         "FUSION_WOLF_TRANSLATION","FUSION_WOLF_FONT_HASH","FUSION_WOLF_FONT_FAILED","FUSION_GAME_FONT_PATH",
         "FUSION_GAME_FONT_FAMILY","FUSION_GAME_FONT_INDEPENDENT","FUSION_GAME_FONT_PERCENT","FUSION_WOLF_GAME"];
     private static string Pipe(string id)=>"fusion-wolf-steam-"+id;
-    internal static string? Option(string id)=>Environment.ProcessPath is {} host&&Path.GetFileName(host).Equals("GameTranslator.exe",StringComparison.OrdinalIgnoreCase)
+    internal static string? Option(string id)=>Environment.ProcessPath is {} host&&(Path.GetFileName(host).Equals("GameTranslator.exe",StringComparison.OrdinalIgnoreCase)
+        ||FusionPortableLayout.Enabled&&Path.GetFileName(host).Equals("Fusion.exe",StringComparison.OrdinalIgnoreCase))
         &&!host.Contains('%')?$"\"{host}\" {Switch} {id} %command%":null;
     internal static async Task<Process> LaunchAsync(string exe,ProcessStartInfo start,CancellationToken token)
     {

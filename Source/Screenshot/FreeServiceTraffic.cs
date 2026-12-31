@@ -9,14 +9,15 @@ internal sealed class FreeServiceTraffic
 {
     internal static readonly FreeServiceTraffic Shared = new();
     internal enum Lane { Current, Upcoming, Background }
-    private sealed record Origin(Lane Lane,Action? Count);
+    private sealed record Origin(Lane Lane,Action? Count,ScriptReplyTurn? Turn);
     private static readonly AsyncLocal<Origin?> origin=new();
     internal static Lane CurrentLane => origin.Value?.Lane ?? Lane.Current;
+    internal static ScriptReplyTurn? CurrentTurn => origin.Value?.Turn;
     internal static void Sent() => origin.Value?.Count?.Invoke();
-    internal static async Task<string> Run(Lane lane, Action? count, Func<Task<string>> provider)
+    internal static async Task<string> Run(Lane lane, Action? count, Func<Task<string>> provider, ScriptReplyTurn? turn=null)
     {
         var previous=origin.Value;
-        origin.Value=new(lane,count);
+        origin.Value=new(lane,count,lane==Lane.Current?turn:null);
         try { return await provider().ConfigureAwait(false); } finally { origin.Value=previous; }
     }
 

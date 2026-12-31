@@ -104,8 +104,14 @@ internal sealed partial class RpgTranslationSession
                     if(catalog.Contains(source)){
                         if(currentMessage.Length==0)currentMessage=source;
                         currentTexts=currentTexts.Append(source).ToArray();
-                        if(originPositions.TryGetValue(source,out var spot)&&spot is {} location)
-                            foreach(var following in location.Rows.Skip(location.Offset+1).Take(64).Select(o=>o.Text).Distinct(StringComparer.Ordinal).Where(RpgPredictionAllowed).Take(8)){
+                        // A file can contain many independent events. A confirmed
+                        // paint prefix never proves a choice or a different event.
+                        // Dialogue uses the verified command graph in Receive.
+                        if(originPositions.TryGetValue(source,out var spot)&&spot is {} location&&
+                            location.Rows[location.Offset] is { Kind:"system-term" } anchor)
+                            foreach(var following in location.Rows.Skip(location.Offset+1).Take(8)
+                                .TakeWhile(row=>row.Kind==anchor.Kind&&row.Language==anchor.Language)
+                                .Select(o=>o.Text).Distinct(StringComparer.Ordinal).Where(RpgPredictionAllowed)){
                                 if(!catalog.Contains(following)&&remainingDesktop!=null)AdmitDesktop(following);
                                 if(catalog.Contains(following))paintAhead.Add(following);
                             }

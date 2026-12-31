@@ -8,7 +8,7 @@ internal static class ImportStructure
 {
     private static readonly StringComparer Same=StringComparer.OrdinalIgnoreCase;
     private static bool Has(string folder,string file)=>File.Exists(Path.Combine(folder,file));
-    private static bool OwnData(string exe)
+    internal static bool OwnData(string exe)
     {
         string folder=Path.GetDirectoryName(exe)!,name=Path.GetFileNameWithoutExtension(exe);
         return File.Exists(Path.ChangeExtension(exe,".pck")) || Directory.Exists(Path.Combine(folder,name+"_Data")) ||
@@ -32,6 +32,21 @@ internal static class ImportStructure
                     &&File.Exists(x)&&match(x)).Take(2).ToArray();
                 return candidates.Length==1?candidates[0]:null;
             }
+            // Launchers installed by third-party localizers coexist with a
+            // normal game. Keep explicit selections, unrelated names and any
+            // executable that owns a separate game.
+            if(Same.Equals(name,"MTool_Game.exe")||Same.Equals(name,"MTool_Config.exe"))
+            {
+                string? main=Has(dir,"MTool_Game.lib")&&Has(dir,"libcocos2d.dll")?"player.exe":
+                    (Has(dir,"MTool_Config.exe")&&Has(dir,"MTool_Game.exe")&&Has(dir,"Game.ini")&&
+                     (Has(dir,"GuruGuruSMF4.dll_mtoolbak")||Directory.Exists(Path.Combine(dir,"Save_MTool"))))?"Game.exe":null;
+                if(main is not null&&available.Contains(Path.Combine(dir,main))&&Has(dir,main))
+                    return new(path,Path.Combine(dir,main),"汉化工具的辅助入口",true);
+            }
+            if(parent!=null&&Same.Equals(Path.GetFileName(dir),"data")&&Has(dir,"bakinengine.dll")&&
+                (Same.Equals(name,"bakinplayer.exe")||Same.Equals(name,"MtoolBakinPlayerWrapper.exe"))&&
+                Unique(parent,x=>YukarGameAdapter.Detect(x) is {} layout&&Same.Equals(layout.Directory,dir)) is {} launcher)
+                return new(path,launcher,"Bakin 播放器",true);
             if(name.EndsWith(".console.exe",StringComparison.OrdinalIgnoreCase))
             {
                 var main=Path.Combine(dir,name[..^12]+".exe");

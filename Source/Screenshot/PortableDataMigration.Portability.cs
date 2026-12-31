@@ -11,7 +11,7 @@ internal static partial class PortableDataMigration
     internal static string PortablePath(string path, string applicationRoot)
     {
         string root = ValidateRoot(applicationRoot), full = ValidateRoot(path);
-        return Within(full, root) ? Path.GetRelativePath(root, full) : full;
+        return Within(full, root) || FusionPortableLayout.IsPortableData(full,root) ? Path.GetRelativePath(root, full) : full;
     }
 
     internal static string ResolveLocationTarget(string applicationRoot, byte[] descriptor)
@@ -63,6 +63,8 @@ internal static partial class PortableDataMigration
     {
         path = NormalizeRecordedRoot(path); origin = NormalizeRecordedRoot(origin); app = ValidateRoot(app);
         if (Same(path, origin)) return app;
+        if (FusionPortableLayout.IsApp(app) && Same(path,Path.GetFullPath(Path.Combine(origin,"..","data"))))
+            return FusionPortableLayout.DefaultData;
         return Within(path, origin) ? NormalizeRecordedRoot(Path.Combine(app, Path.GetRelativePath(origin, path))) : path;
     }
 

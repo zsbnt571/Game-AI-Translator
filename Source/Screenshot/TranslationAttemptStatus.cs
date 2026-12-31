@@ -1,8 +1,9 @@
 namespace ScreenshotTranslationUiTester;
 
-internal sealed class TranslationHttpException(int status,string message):InvalidOperationException(message)
+internal sealed class TranslationHttpException(int status,string message,DateTime retryAt=default):InvalidOperationException(message)
 {
     internal int StatusCode {get;}=status;
+    internal DateTime RetryAt {get;}=retryAt;
 }
 internal sealed class ProviderRefusalException(string message):Exception(message);
 internal sealed class ProviderEmptyTranslationException(string message):BatchJsonException(message);
@@ -34,8 +35,17 @@ internal static class TranslationAttemptStatus
     // Transport/auth failures retain ordinary batching and the same backoff.
     internal static bool ContentRejected(string code)=>code is "incomplete-message" or "message-width" or "placeholder-mismatch" or "quality-rejected" or "numeric-mismatch" or "term-mismatch" or "protected-term-mismatch" or "menu-name-mismatch" or "language-boundary" or "untranslated-prose" or "untranslated-content" or "target-script-mismatch" or "nontranslation-output" or "format-artifact";
     internal static bool RetryIndividually(string code)=>ContentRejected(code)||code is "missing-entry" or "invalid-response" or "empty-result" or "empty-entry" or "empty-batch";
+    internal static string Http(int? status,ApiSettings settings)=>status switch
+    {
+        429=>"provider-rate-limited",
+        401 or 403 when FreeTranslationProfiles.IsFree(settings.TranslationProviderKind)=>"provider-unavailable",
+        401 or 403=>"provider-authentication",
+        null or 408 or >=500=>"provider-unavailable",
+        _=>"provider-failed"
+    };
     internal static string Reason(string code)=>code switch
     {
+        "request-limit"=>"已达到本句请求上限",
         "provider-refusal"=>"模型拒绝",
         "provider-rate-limited"=>"翻译接口限流",
         "provider-unavailable"=>"翻译接口暂时无法连接",
@@ -55,13 +65,15 @@ internal static class TranslationAttemptStatus
         "language-boundary"=>"译文改动了不应翻译的语言片段",
         "incomplete-message" or "untranslated-content"=>"需要翻译的内容仍保留原文",
         "target-script-mismatch"=>"译文出现与目标语言不符的文字",
-        "nontranslation-output"=>"接口返回了解释或拒答，未得到正文译文",
+        "nontranslation-output"=>"接口只返回了标点、解释或拒答，未得到正文译文",
         "format-artifact"=>"译文存在格式残留",
         "quality-rejected"=>"译文未通过自动质量检查",
         _=>"未得到可用译文"
     };
     internal static string Issue(string code,int attempts)=>Reason(code)+
-        (code=="provider-refusal"?"；等待用户处理。":TranslationProviderPause.Transient(code)?"；实时翻译按重连间隔重试。":attempts>=4?"；自动重试已停止，可在译文管理中重试。":"；将自动重试。")+"原有译文保留。";
+        (code is "provider-refusal" or "provider-authentication"?"；等待用户处理。":
+            attempts>=4||code=="request-limit"?"；自动重试已停止，可在译文管理中重试。":
+            TranslationProviderPause.Transient(code)?"；实时翻译按重连间隔重试。":"；将自动重试。")+"原有译文保留。";
     internal static TranslationWorkspaceStore.Issue Evidence(string source,string code,int attempts,string reply,
         IReadOnlyDictionary<string,string> terms,bool soft=false,string? displayValue=null)
     {

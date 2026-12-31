@@ -17,5 +17,6 @@ internal static class GameResourcePath
     private static readonly Regex AbbreviatedCaption = new(@"^[A-Z](?:[a-z]{0,3}|[A-Z]{0,2})\.[A-Z][a-z]{2,}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     internal static bool IsFile(string value) =>
-        value.Length is >2 and <=2048 && FileName.IsMatch(value) && !AbbreviatedCaption.IsMatch(value);
+        value.Length is >2 and <=2048 && FileName.IsMatch(value) && !AbbreviatedCaption.IsMatch(value)
+        && value is not ("Q.save" or "Q.SAVE");
 }

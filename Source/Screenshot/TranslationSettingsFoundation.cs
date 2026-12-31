@@ -95,6 +95,8 @@ public static class TranslationPromptBuilder
 
     public static string BuildPlainSystemPrompt(ApiSettings settings)
     {
+        if(settings.EmbeddedTranslationPrompt&&settings.RequestKind!=TranslationRequestKind.PlainOrScreenshot)
+            return GameTextPrompt.Build(settings);
         var full=StoredPrompt(settings);
         var structure=full.IndexOf("The user supplies JSON items",StringComparison.Ordinal);
         var custom=full.IndexOf("\nCustom instruction:",structure,StringComparison.Ordinal);
@@ -116,6 +118,7 @@ public static class TranslationPromptBuilder
         "ko" or "korean" => "Korean (ko)",
         "ru" or "ru-ru" or "russian" or "русский" or "俄语" => "Russian (ru)",
         "pl" or "pl-pl" or "polish" or "polski" or "波兰语" => "Polish (pl)",
+        var pt when TargetLanguageDisplay.IsBrazilianPortuguese(pt) => "Brazilian Portuguese (pt-BR)",
         _ => value.Trim()
     };
 
@@ -159,6 +162,8 @@ public static class ApiSettingsSnapshot
 {
     public static ApiSettings Copy(ApiSettings s) => new()
     {
+        EmbeddedTranslationPrompt=s.EmbeddedTranslationPrompt,
+        OfflineBatchSize=s.OfflineBatchSize, BackgroundBatchSize=s.BackgroundBatchSize,
         SettingsSchemaVersion = s.SettingsSchemaVersion, TypographyConfigVersion=s.TypographyConfigVersion, ApiUrl = s.ApiUrl, ApiKey = s.ApiKey, StreamBatches=s.StreamBatches, OnStreamRow=s.OnStreamRow, OnStreamFallback=s.OnStreamFallback, AllowEmptyApiKey=s.AllowEmptyApiKey, Model = s.Model, RefusalModel = s.RefusalModel, RefusalProfileId = s.RefusalProfileId,
         TargetLanguage = s.TargetLanguage, OcrLanguage = s.OcrLanguage, AdvancedApiParameters = s.AdvancedApiParameters,
         ChoiceContextEnabled=s.ChoiceContextEnabled, TranslateBundledByDefault=s.TranslateBundledByDefault,
@@ -176,8 +181,9 @@ public static class ApiSettingsSnapshot
         TranslationProvider = s.TranslationProvider, TranslationProviderKind = s.TranslationProviderKind,
         ProviderDisplayName = s.ProviderDisplayName, TranslationStyle = s.TranslationStyle,
         PromptPresetId=s.PromptPresetId,PromptPresetText=s.PromptPresetText,GlossaryPackIds=[..s.GlossaryPackIds],LibraryPacks=s.LibraryPacks,
-        CustomTranslationPrompt = s.CustomTranslationPrompt, RequestKind = s.RequestKind, CatalogLanguageHint=s.CatalogLanguageHint, PreserveIdentifiers = s.PreserveIdentifiers,
-        PersonReview=s.PersonReview,RequestActorNames=s.RequestActorNames,RequestControlCodes=s.RequestControlCodes,RequestTerms=s.RequestTerms,RequestNames=s.RequestNames,NameTitleSources=s.NameTitleSources,RequestTermsGuidance=s.RequestTermsGuidance,
+        CustomTranslationPrompt = s.CustomTranslationPrompt, RequestKind = s.RequestKind, IsLibraryTitle = s.IsLibraryTitle, CatalogLanguageHint=s.CatalogLanguageHint, PreserveIdentifiers = s.PreserveIdentifiers,
+        PersonReview=s.PersonReview,RequestDialogueCharacters=s.RequestDialogueCharacters,
+        RequestActorNames=s.RequestActorNames,RequestSkillHints=s.RequestSkillHints,RequestControlCodes=s.RequestControlCodes,RequestTerms=s.RequestTerms,RequestNames=s.RequestNames,NameTitleSources=s.NameTitleSources,RequestTermsGuidance=s.RequestTermsGuidance,
         PreserveNumbers = s.PreserveNumbers, PreserveVariables = s.PreserveVariables,
         TranslationMode = s.TranslationMode, TranslationPromptProfile = s.TranslationPromptProfile,
         TranslationPromptVersion = s.TranslationPromptVersion, GlossaryVersion = s.GlossaryVersion, TranslationEditionId=s.TranslationEditionId, TranslationStorageKey=s.TranslationStorageKey, TextProfileName=s.TextProfileName, TextProfileId=s.TextProfileId,

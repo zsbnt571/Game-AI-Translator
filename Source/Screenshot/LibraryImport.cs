@@ -6,8 +6,21 @@ internal sealed record LibraryImportScan(string[] Games,int Skipped,bool Limited
 }
 internal static class LibraryImport
 {
-    internal static bool IsMacMetadata(string path) => path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
-        .Any(part => part.Equals("__MACOSX", StringComparison.OrdinalIgnoreCase) || part.StartsWith("._", StringComparison.Ordinal));
+    internal static bool IsMacMetadata(string path)
+    {
+        // Library snapshots check every path, including when the settings page
+        // refreshes. Avoid allocating a string for each directory component.
+        var rest=path.AsSpan();
+        while(!rest.IsEmpty)
+        {
+            int end=rest.IndexOfAny('/', '\\');
+            var part=end<0?rest:rest[..end];
+            if(part.Equals("__MACOSX",StringComparison.OrdinalIgnoreCase)||part.StartsWith("._",StringComparison.Ordinal))return true;
+            if(end<0)break;
+            rest=rest[(end+1)..];
+        }
+        return false;
+    }
 
     private static bool IsDirectXWebSetup(string path)
     {
@@ -25,9 +38,20 @@ internal static class LibraryImport
         }
     }
 
-    internal static bool IsCandidate(string path)=>!IsMacMetadata(path)&&path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)&&!ToolStructureDetection.IsKnownHelper(path)&&!IsDirectXWebSetup(path)&&
-        !Regex.IsMatch(Path.GetFileNameWithoutExtension(path),@"^(unins|uninstall|setup|install|unitycrash|crashreport|crashhandler|dxsetup|vcredist|vc_redist|dotnet|redist|reipatcher|patcher|updater|helper|notification_helper|createdump|cefsubprocess|ffmpeg|pythonw?$|nwjc$|steamwebhelper|UE4Prereq|UEPrereq)",RegexOptions.IgnoreCase)&&
-        !Regex.IsMatch(path,@"[\\/](ReiPatcher|MonoBleedingEdge|_CommonRedist|redist|redistributables|Engine|renpy|lib|BepInEx|MelonLoader)[\\/]|_Data[\\/](Managed|Plugins)[\\/]",RegexOptions.IgnoreCase);
+    internal static bool IsCandidate(string path)=>IsCandidate(path,null);
+    internal static bool IsCandidate(string path,string? root)
+    {
+        if(IsMacMetadata(path)||!path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)||
+            ToolStructureDetection.IsKnownHelper(path)||IsDirectXWebSetup(path))return false;
+        // A collection can itself be called RenPy, Engine or lib. Only
+        // inspect directories below the selected root for runtime helpers.
+        string relative=root==null?path:Path.DirectorySeparatorChar+Path.GetRelativePath(root,path);
+        bool helper=Regex.IsMatch(Path.GetFileNameWithoutExtension(path),@"^(unins|uninstall|setup|install|unitycrash|crashreport|crashhandler|dxsetup|vcredist|vc_redist|dotnet|redist|reipatcher|patcher|updater|helper|notification_helper|createdump|cefsubprocess|ffmpeg|pythonw?$|nwjc$|steamwebhelper|UE4Prereq|UEPrereq)",RegexOptions.IgnoreCase);
+        bool runtime=Regex.IsMatch(relative,@"[\\/](ReiPatcher|MonoBleedingEdge|_CommonRedist|redist|redistributables|Engine|renpy|lib|BepInEx|MelonLoader)[\\/]|_Data[\\/](Managed|Plugins)[\\/]",RegexOptions.IgnoreCase);
+        // A package owned by this executable outranks a weak name hint.
+        // The Ren'Py runner inside lib has no adjacent game script.
+        return !helper&&!runtime||ImportStructure.OwnData(path);
+    }
     private static bool IsPrimaryLauncher(string exe)
     {
         string folder=Path.GetDirectoryName(exe)!,stem=Path.GetFileNameWithoutExtension(exe);
@@ -44,14 +68,63 @@ internal static class LibraryImport
         }
         return UnrealBootstrap.Target(exe) is not null;
     }
+    // Translation tool distributions can contain dozens of runtime templates per game.
+    // Account for those before applying the candidate cap. Never classify from a
+    // directory name, NW.js, or a generic executable name alone.
+    private static bool BundledTool(string file,Dictionary<string,bool> probes)
+    {
+        var dir=Path.GetDirectoryName(file);
+        if(dir is null)return false;
+        string name=Path.GetFileName(file);
+        if(name.StartsWith("Renpy",StringComparison.OrdinalIgnoreCase)&&!ImportStructure.OwnData(file))
+        {
+            bool Has(string n)=>File.Exists(Path.Combine(dir,n));
+            if(Regex.IsMatch(name,@"^RenpyInject(32|64)\.exe$",RegexOptions.IgnoreCase)&&Has("RenpyHook32.dll")&&Has("RenpyHook64.dll"))return true;
+            if(Regex.IsMatch(name,@"^Renpy(Injector-x(64|86)|Thief|Updater)\.exe$",RegexOptions.IgnoreCase))
+            {
+                bool Suite(string root)=>File.Exists(Path.Combine(root,"RenpyThief.exe"))&&File.Exists(Path.Combine(root,"RenpyThiefResource.dll"))&&
+                    File.Exists(Path.Combine(root,"RenpyInjector-x86.exe"));
+                return Suite(dir)||Path.GetDirectoryName(dir) is {} up&&Path.GetFileName(dir).Equals("x64",StringComparison.OrdinalIgnoreCase)&&Suite(up);
+            }
+        }
+        bool Package(string root)
+        {
+            if(probes.TryGetValue(root,out bool seen))return seen;
+            bool Has(string path)=>File.Exists(Path.Combine(root,path));
+            bool package=Has("package.json")&&Has("nw.dll")&&Has("nw.exe")&&
+                Has(@"loaders\CPUInstructionCheck.exe")&&Has(@"loaders\fontSetting.exe")&&
+                Has(@"loaders\GetPEFileInfo.exe")&&Has(@"loaders\editbin\editbin.exe");
+            return probes[root]=package;
+        }
+        if((name.Equals("MTool.exe",StringComparison.OrdinalIgnoreCase)||name.Equals("nw.exe",StringComparison.OrdinalIgnoreCase)
+            ||name.Equals("payload.exe",StringComparison.OrdinalIgnoreCase))&&Package(dir))
+            return !ImportStructure.OwnData(file);
+        if(!file.Contains(@"\loaders\",StringComparison.OrdinalIgnoreCase))return false;
+        for(string? parent=dir;parent is not null;parent=Path.GetDirectoryName(parent))
+        {
+            if(!Path.GetFileName(parent).Equals("loaders",StringComparison.OrdinalIgnoreCase)
+                ||Path.GetDirectoryName(parent) is not {} bundle||!Package(bundle))continue;
+            if(ImportStructure.OwnData(file)||File.Exists(Path.Combine(dir,"Data.wolf"))
+                ||Directory.Exists(Path.Combine(dir,"Data"))||Directory.Exists(Path.Combine(dir,"game"))
+                ||Directory.Exists(Path.Combine(dir,"www"))||File.Exists(Path.Combine(dir,"RPG_RT.ldb")))return false;
+            return Regex.IsMatch(Path.GetRelativePath(parent,file),
+                @"^(?:(?:CPUInstructionCheck|fontSetting|GetPEFileInfo|BakinLauncher|BakinPlayerWrapper|ele64|PidFinder|kmyHook|mini_chcp|PIDDLLInject64|inject)|editbin\\(?:link|editbin)|Wolf\\[^\\]+\\(?:Config|GamePro|Game|Editor)|rm2k\\(?:Player|lcftrans))\.exe$",
+                RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        }
+        return false;
+    }
     internal static string[] FindCandidates(IEnumerable<string> paths)=>Scan(paths).Games;
     internal static LibraryImportScan Scan(IEnumerable<string> paths, Action<int>? foundCount = null, CancellationToken token = default)
     {
         var found=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var explicitFiles=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int skipped=0;bool limited=false;
+        // Reserve explicit picks first, even when a preceding directory
+        // reaches the scan limit or another root also contains the file.
+        var directories=new List<string>();
         foreach(var path in paths)
         {
+            token.ThrowIfCancellationRequested();
             if(File.Exists(path))
             {
                 if(path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)&&!IsMacMetadata(path))
@@ -61,19 +134,20 @@ internal static class LibraryImport
                 }
                 else skipped++;
             }
-            else if(Directory.Exists(path))
+            else if(Directory.Exists(path))directories.Add(Path.GetFullPath(path));
+        }
+        var toolRoots=new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase);
+        foreach(string path in directories.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var options=new EnumerationOptions{RecurseSubdirectories=true,MaxRecursionDepth=8,IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint};
+            foreach(var file in Directory.EnumerateFiles(path,"*.exe",options))
             {
-                var options=new EnumerationOptions{RecurseSubdirectories=true,MaxRecursionDepth=8,IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint};
-                foreach(var file in Directory.EnumerateFiles(path,"*.exe",options))
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (IsCandidate(file))
-                    {
-                        if (found.Add(RecentGameStore.Normalize(file))) foundCount?.Invoke(found.Count);
-                    }
-                    else skipped++;
-                    if (found.Count>=500) { limited=true; break; }
-                }
+                token.ThrowIfCancellationRequested();
+                if(!IsCandidate(file,path)||BundledTool(file,toolRoots)){skipped++;continue;}
+                string normalized=RecentGameStore.Normalize(file);
+                if(found.Contains(normalized))continue;
+                if(found.Count>=500){limited=true;break;}
+                found.Add(normalized);foundCount?.Invoke(found.Count);
             }
             if(limited)break;
         }
@@ -100,11 +174,11 @@ internal static class LibraryImport
                 foreach(string file in entries)
                     if(Regex.IsMatch(Path.GetFileNameWithoutExtension(file),
                         @"^(payload|.+[_-](helper|reporter)|crash[-_ ]?(reporter|handler)(client)?)$", RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)
-                        &&!IsPrimaryLauncher(file))remove.Add(file);
+                        &&!IsPrimaryLauncher(file)&&!ImportStructure.OwnData(file))remove.Add(file);
             var named=entries.Where(f=>!Path.GetFileName(f).Equals("nw.exe",StringComparison.OrdinalIgnoreCase)).ToArray();
-            if(named.Length==1&&File.Exists(Path.Combine(dir,"package.json")))foreach(var f in entries.Except(named))remove.Add(f);
+            if(named.Length==1&&File.Exists(Path.Combine(dir,"package.json")))foreach(var f in entries.Except(named))if(!ImportStructure.OwnData(f))remove.Add(f);
             foreach(var f in entries.Where(f=>Path.GetFileNameWithoutExtension(f).EndsWith("-32",StringComparison.OrdinalIgnoreCase)))
-                if(Directory.Exists(Path.Combine(dir,"renpy"))&&entries.Any(other=>Path.GetFileNameWithoutExtension(other).Equals(Path.GetFileNameWithoutExtension(f)[..^3],StringComparison.OrdinalIgnoreCase)))remove.Add(f);
+                if(!ImportStructure.OwnData(f)&&Directory.Exists(Path.Combine(dir,"renpy"))&&entries.Any(other=>Path.GetFileNameWithoutExtension(other).Equals(Path.GetFileNameWithoutExtension(f)[..^3],StringComparison.OrdinalIgnoreCase)))remove.Add(f);
         }
         remove.ExceptWith(explicitFiles);
         var available=found.Except(remove,StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);

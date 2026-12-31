@@ -8,6 +8,19 @@ namespace ScreenshotTranslationUiTester;
 internal static class ApiBatchStream
 {
     internal sealed class Unsupported : Exception {}
+    internal static bool IsOrdinaryReply(string body)
+    {
+        try
+        {
+            using var json=JsonDocument.Parse(body);
+            return json.RootElement.ValueKind==JsonValueKind.Object &&
+                json.RootElement.TryGetProperty("choices",out var choices) &&
+                choices.ValueKind==JsonValueKind.Array && choices.GetArrayLength()>0 &&
+                choices[0].ValueKind==JsonValueKind.Object &&
+                choices[0].TryGetProperty("message",out var message) && message.ValueKind==JsonValueKind.Object;
+        }
+        catch(JsonException){return false;}
+    }
     internal const string FallbackStatus="此服务不支持流式，已改回普通方式。";
     private static readonly ConcurrentDictionary<string,bool> disabled=new(StringComparer.OrdinalIgnoreCase);
     private static string Marker(ApiSettings s)
@@ -118,6 +131,8 @@ internal static class ApiBatchStream
                 if(data=="[DONE]")break;
                 using var frame=JsonDocument.Parse(data);
                 var root=frame.RootElement;
+                if(root.ValueKind!=JsonValueKind.Object)throw new JsonException();
+                if(root.TryGetProperty("error",out _))TranslationProviderError.Check(root,data,settings);
                 if(root.TryGetProperty("usage",out var receipt)&&receipt.ValueKind==JsonValueKind.Object)usage=receipt.Clone();
                 if(!root.TryGetProperty("choices",out var choices)||choices.ValueKind!=JsonValueKind.Array)
                     throw new JsonException();

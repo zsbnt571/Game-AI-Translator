@@ -156,6 +156,10 @@ internal static class TranslationLineLayout
             // Spaces and complete punctuation groups are unambiguous boundaries even without a dictionary.
             var cuts=Regex.Matches(line,@"\s+|[。！？，；、：.!?;，]+[」』】》”’）]*").Cast<Match>()
                 .Select(m=>m.Index+m.Length).Where(n=>n>0&&n<line.Length).Reverse();
+            // For continuous CJK prose with no punctuation, split only between
+            // complete Han graphemes, never in a placeholder, number or tag.
+            if(line.Length is >=6 and <=256 && line.All(c=>c is >= '\u3400' and <= '\u9fff'))
+                cuts=cuts.Concat(Enumerable.Range(2,line.Length-3).OrderBy(n=>Math.Abs(line.Length-2*n)));
             foreach(int cut in cuts){
                 string left=line[..cut],right=line[cut..];var l=left.TrimEnd();var r=right.TrimStart();
                 if(l.Length==0||r.Length==0||Opening.Contains(l[^1])||Closing.Contains(r[0])||box.Widest(l,syntax)>box.Pixels*16)continue;

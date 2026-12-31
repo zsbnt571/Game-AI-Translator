@@ -198,6 +198,7 @@ internal sealed partial class WpfDesktopSettingsPage
         string message = exception is PortableDataMigration.MigrationException failure ? failure.Code switch
         {
             "SourceMissing" => "找不到旧版数据目录。请选择仍然存在的旧版软件文件夹或 data 文件夹。",
+            "GroupedSource" => FusionPortableLayout.Incompatible,
             "UnrecognizedSource" => "未识别为 Fusion 数据目录。请选择旧版软件文件夹或其中的 data 文件夹。",
             "InvalidPath" or "ReparsePoint" => "请选择本机普通文件夹；不支持网络路径、链接或重定向目录。",
             "InvalidConfiguration" => "旧版的数据配置无法读取或内容无效。原数据未改动；请先在旧版中检查配置，再重新导入。",

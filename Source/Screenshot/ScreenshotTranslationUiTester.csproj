@@ -24,8 +24,8 @@
 
     <RootNamespace>ScreenshotTranslationUiTester</RootNamespace>
 
-    <Product>Fusion 1.5.3</Product>
-    <Version>1.5.3</Version><FileVersion>1.5.3.0</FileVersion><AssemblyVersion>1.1.0</AssemblyVersion><InformationalVersion>1.5.3</InformationalVersion>
+    <Product>Fusion 1.12.0</Product>
+    <Version>1.12.0</Version><FileVersion>1.12.0.0</FileVersion><AssemblyVersion>1.1.0</AssemblyVersion><InformationalVersion>1.12.0</InformationalVersion>
     <PathMap>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..'))=/_</PathMap>
     <FusionComponentSource Condition="'$(FusionComponentSource)' == ''">$(MSBuildProjectDirectory)\..</FusionComponentSource>
     <UnityDisplayFolder>$(BaseIntermediateOutputPath)unity-display</UnityDisplayFolder>
@@ -53,6 +53,8 @@
 
     <EmbeddedResource Include="LegacyComponentEvidence\historical-scripts.json" LogicalName="Fusion.HistoricalScripts.json" />
     <EmbeddedResource Include="TranslationLibrary.json" LogicalName="Fusion.TranslationLibrary.json" />
+    <EmbeddedResource Include="MenuControlLabels.json" LogicalName="Fusion.MenuControlLabels.json" />
+    <EmbeddedResource Include="KiriMenuLabels.json" LogicalName="Fusion.KiriMenuLabels.json" />
     <Content Include="..\..\tools\problem_record.py" Link="tools\problem_record.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="TranslationLibrary-LICENSES.txt" Link="licenses/TranslationLibrary-LICENSES.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="UiEnglish.json" LogicalName="Fusion.UiEnglish.json" />
@@ -62,8 +64,9 @@
 
     <EmbeddedResource Include="UiRussian.json" LogicalName="Fusion.UiRussian.json" />
 
-    <EmbeddedResource Include="UiTraditionalChinese.json;UiJapanese.json;UiKorean.json;UiSpanish.json;UiFrench.json;UiGerman.json;UiPolish.json" LogicalName="Fusion.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="UiTraditionalChinese.json;UiJapanese.json;UiKorean.json;UiSpanish.json;UiFrench.json;UiGerman.json;UiPolish.json;UiPortugueseBrazil.json" LogicalName="Fusion.%(Filename)%(Extension)" />
 
+    <EmbeddedResource Include="GalTranslator.py" LogicalName="Fusion.GalTranslator.py" />
     <EmbeddedResource Include="RgssTranslationBridge.rb" LogicalName="Fusion.RgssTranslationBridge.rb" />
 
     <EmbeddedResource Include="LegacyComponentEvidence/GameMakerVerify.csx" LogicalName="Fusion.GameMakerVerify.csx" />
@@ -88,7 +91,7 @@
 
     <Content Include="..\WolfBridge\Licenses\*" Link="licenses\WolfNative\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 
-    <EmbeddedResource Include="ScriptIsolation.js;ScriptIsolation.lua;DefoldSteam.lua;DefoldJson.lua;RpgMakerGallery.js;RpgMakerPlayerMovement.js;RpgMakerDataModel.js;GameCharacterRuntimeBridge.js;MenuTranslationParts.js;ComponentFieldFormats.js;GameFontPolicy.js;Construct2Translation.js;WebGamePreload.js;WebGameMain.js;WebGameTransport.js;ElectronDisplay.js;WebGameTranslation.js;ConstructGameSpeed.js;NovelWebTranslation.js;NovelGameData.js;NovelStateBridge.js;TranslationPairsHash.js" LogicalName="Fusion.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="ScriptIsolation.js;ScriptIsolation.lua;DefoldSteam.lua;DefoldJson.lua;RpgMakerGallery.js;RpgMakerPlayerMovement.js;RpgMakerDataModel.js;GameCharacterRuntimeBridge.js;MenuTranslationParts.js;ComponentFieldFormats.js;GameFontPolicy.js;Construct2Translation.js;WebGamePreload.js;WebGameMain.js;WebGameTransport.js;ElectronDisplay.js;GDevelopTranslation.js;WebGameTranslation.js;ConstructGameSpeed.js;NovelWebTranslation.js;NovelGameData.js;NovelStateBridge.js;TranslationPairsHash.js" LogicalName="Fusion.%(Filename)%(Extension)" />
 
     <Content Include="..\..\Dependencies\GameMakerTool\*" Link="adapters\gamemaker\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
 
@@ -177,9 +180,11 @@
 
     <Content Include="GodotSmazNotice.txt" Link="licenses\GodotSmazNotice.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 
+    <EmbeddedResource Include="$(UnityDisplayFolder)\UnityPackageIndex.json" LogicalName="Fusion.UnityPackageIndex.json" />
     <EmbeddedResource Include="$(UnityDisplayFolder)\UnityEmbeddedMono64.zip" LogicalName="Fusion.UnityEmbeddedMono64.zip" />
     <EmbeddedResource Include="$(UnityDisplayFolder)\UnityEmbeddedMono32.zip" LogicalName="Fusion.UnityEmbeddedMono32.zip" />
     <EmbeddedResource Include="$(UnityDisplayFolder)\UnityEmbeddedMono6.zip" LogicalName="Fusion.UnityEmbeddedMono6.zip" />
+    <EmbeddedResource Include="$(UnityDisplayFolder)\UnityEmbeddedIl2Cpp32.zip" LogicalName="Fusion.UnityEmbeddedIl2Cpp32.zip" />
     <EmbeddedResource Include="$(UnityDisplayFolder)\UnityEmbeddedIl2Cpp64.zip" LogicalName="Fusion.UnityEmbeddedIl2Cpp64.zip" />
 
     <Content Include="..\Plugin\UnityEmbedded\Resources\classdata.tpk" Link="adapters\unity\classdata.tpk" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -312,8 +317,8 @@
 <ItemGroup><AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo"><_Parameter1>AiTools138Tests</_Parameter1></AssemblyAttribute></ItemGroup>
 
   <Target Name="BuildUnityDisplayPackages" BeforeTargets="PrepareForBuild"
-          Inputs="..\Plugin\UnityEmbedded\DisplayAssemblies.zip;..\Plugin\UnityEmbedded\PackDisplayUpdates.ps1;..\Plugin\UnityEmbedded\Resources\UnityEmbeddedMono64.zip;..\Plugin\UnityEmbedded\Resources\UnityEmbeddedMono32.zip;$(FusionComponentSource)\Plugin\UnityEmbedded\Resources\UnityEmbeddedMono6.zip;$(FusionComponentSource)\Plugin\UnityEmbedded\Resources\UnityEmbeddedIl2Cpp64.zip"
-          Outputs="$(UnityDisplayFolder)\UnityEmbeddedMono64.zip;$(UnityDisplayFolder)\UnityEmbeddedMono32.zip;$(UnityDisplayFolder)\UnityEmbeddedMono6.zip;$(UnityDisplayFolder)\UnityEmbeddedIl2Cpp64.zip">
+          Inputs="..\Plugin\UnityEmbedded\DisplayAssemblies.zip;..\Plugin\UnityEmbedded\PackDisplayUpdates.ps1;..\Plugin\UnityEmbedded\Resources\UnityEmbeddedMono64.zip;..\Plugin\UnityEmbedded\Resources\UnityEmbeddedMono32.zip;$(FusionComponentSource)\Plugin\UnityEmbedded\Resources\UnityEmbeddedMono6.zip;$(FusionComponentSource)\Plugin\UnityEmbedded\Resources\UnityEmbeddedIl2Cpp32.zip;$(FusionComponentSource)\Plugin\UnityEmbedded\Resources\UnityEmbeddedIl2Cpp64.zip"
+          Outputs="$(UnityDisplayFolder)\UnityPackageIndex.json;$(UnityDisplayFolder)\UnityEmbeddedMono64.zip;$(UnityDisplayFolder)\UnityEmbeddedMono32.zip;$(UnityDisplayFolder)\UnityEmbeddedMono6.zip;$(UnityDisplayFolder)\UnityEmbeddedIl2Cpp32.zip;$(UnityDisplayFolder)\UnityEmbeddedIl2Cpp64.zip">
     <PropertyGroup>
       <UnityPackShell Condition="'$(OS)' == 'Windows_NT'">$(SystemRoot)\System32\WindowsPowerShell\v1.0\powershell.exe</UnityPackShell>
       <UnityPackShell Condition="'$(OS)' != 'Windows_NT'">pwsh</UnityPackShell>

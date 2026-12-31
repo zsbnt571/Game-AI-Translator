@@ -113,19 +113,49 @@
                 function openPipe(address,sessionSecret){
                     var channel=nodeRequire("net").connect("\\\\.\\pipe\\"+address),buffer="";
                     socket=channel;
+                    // Some NW.js builds expose Socket._write but omit the Duplex
+                    // write method. Use Node's public Writable implementation on
+                    // this socket only. Never patch the game's stream prototypes.
+                    var write=channel.write;
+                    if(typeof write!=="function"){
+                        var streams=nodeRequire("stream");
+                        write=streams.Writable&&streams.Writable.prototype.write;
+                    }
+                    function send(line){
+                        if(closing||channel.destroyed||socket!==channel)return;
+                        try{write.call(channel,line);}catch(_){channel.destroy();}
+                    }
                     channel.setEncoding("utf8");
-                    channel.on("connect",function(){lastConnectedPipe=address;retryMs=2000;log("pipe connected");channel.write(JSON.stringify({hello:1,secret:sessionSecret,pid:process.pid,reconnect:261})+"\n");});
+                    channel.on("connect",function(){
+                        lastConnectedPipe=address;retryMs=2000;log("pipe connected");
+                        send(JSON.stringify({hello:1,secret:sessionSecret,pid:process.pid,reconnect:261})+"\n");
+                    });
+                    // Dispatch on the browser event loop. Refreshing game UI inside
+                    // a native Node read callback can terminate the NW renderer.
+                    // Coalesce chunks without changing the line/size boundary.
+                    var scheduled=false,events=typeof window.MessageChannel==="function"?new window.MessageChannel():null;
+                    if(events)events.port1.onmessage=drain;
                     channel.on("data",function(chunk){
                         buffer+=chunk;if(buffer.length>524288){channel.destroy();return;}
-                        var end;while((end=buffer.indexOf("\n"))>=0){var line=buffer.slice(0,end);buffer=buffer.slice(end+1);var request;
+                        if(scheduled||buffer.indexOf("\n")<0)return;
+                        scheduled=true;
+                        if(events)events.port2.postMessage(0);
+                        else window.setTimeout(drain,0);
+                    });
+                    function drain(){
+                        scheduled=false;
+                        if(closing||socket!==channel||channel.destroyed)return;
+                        var end;while((end=buffer.indexOf("\n"))>=0){var line=buffer.slice(0,end);buffer=buffer.slice(end+1);var request=null;
                             try{request=JSON.parse(line);
                                 if(address!==pipe&&!(typeof request.op==="string"&&(request.op.indexOf("translation")===0||request.op==="fontPreferences")))throw new Error("Translation-only session");
-                                var aiReadOnly=request.aiReadOnly===true&&(request.op==="snapshot"||request.op==="describe");if(request.op==="snapshot"&&!aiReadOnly)request.lookup=translation.lookup;var result=(request.op.indexOf("translation")==0||request.op==="fontPreferences")?translation.command(request):adapter.command(request);if(!aiReadOnly&&(request.op==="snapshot"||request.op==="describe"))result.rows.forEach(function(row){row.chinese=translation.lookup(row.name);translation.capture(row.name,null,false);if(row.description){row.descriptionChinese=translation.lookup(row.description);translation.capture(row.description,null,false);}});if(request.op==="maps")result.maps.forEach(function(m){m.chinese=translation.lookup(m.name);translation.capture(m.name,null,false);});if(request.op==="actorDetails")["skills","states"].forEach(function(kind){result[kind].forEach(function(e){e.chinese=translation.lookup(e.name);translation.capture(e.name,null,false);});});if(result&&typeof result.then==="function"){(function(requestId,pending){pending.then(function(value){channel.write(JSON.stringify({id:requestId,ok:true,result:value})+"\n");},function(error){channel.write(JSON.stringify({id:requestId,ok:false,error:String(error.message||error).slice(0,300)})+"\n");});})(request.id,result);}else channel.write(JSON.stringify({id:request.id,ok:true,result:result})+"\n");}
-                            catch(error){channel.write(JSON.stringify({id:request && request.id || 0,ok:false,error:String(error.message || error).slice(0,300)})+"\n");}
+                                var aiReadOnly=request.aiReadOnly===true&&(request.op==="snapshot"||request.op==="describe");if(request.op==="snapshot"&&!aiReadOnly)request.lookup=translation.lookup;var result=(request.op.indexOf("translation")==0||request.op==="fontPreferences")?translation.command(request):adapter.command(request);if(!aiReadOnly&&(request.op==="snapshot"||request.op==="describe"))result.rows.forEach(function(row){row.chinese=translation.lookup(row.name);translation.capture(row.name,null,false);if(row.description){row.descriptionChinese=translation.lookup(row.description);translation.capture(row.description,null,false);}});if(request.op==="maps")result.maps.forEach(function(m){m.chinese=translation.lookup(m.name);translation.capture(m.name,null,false);});if(request.op==="actorDetails")["skills","states"].forEach(function(kind){result[kind].forEach(function(e){e.chinese=translation.lookup(e.name);translation.capture(e.name,null,false);});});if(result&&typeof result.then==="function"){(function(requestId,pending){pending.then(function(value){send(JSON.stringify({id:requestId,ok:true,result:value})+"\n");},function(error){send(JSON.stringify({id:requestId,ok:false,error:String(error.message||error).slice(0,300)})+"\n");});})(request.id,result);}else send(JSON.stringify({id:request.id,ok:true,result:result})+"\n");}
+                            catch(error){send(JSON.stringify({id:request && request.id || 0,ok:false,error:String(error.message || error).slice(0,300)})+"\n");}
                         }
-                    });
+                    }
                     channel.on("error",function(error){log("pipe error: "+String(error.code||"unknown"));});
                     channel.once("close",function(){
+                        if(events){events.port1.close();events.port2.close();}
+                        buffer="";
                         if(socket!==channel)return;
                         socket=null;adapter.disable();
                         if(!env.FUSION_RPG_RECONNECT){window.clearInterval(observeTimer);translation.disable();return;}

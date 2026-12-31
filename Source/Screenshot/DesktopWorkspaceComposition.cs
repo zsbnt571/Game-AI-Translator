@@ -109,6 +109,7 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
         var own=_fusion.GameOverrides(GamePathText);
         return id switch
         {
+            "japaneseLocale"=>(own.JapaneseLocale,_selectedGame is {} activeGame&&GameDetail.CanUseJapaneseLocale&&KiriJapaneseLaunch.Suggested(activeGame)),
             "wolfSteam"=>(own.WolfSteamLauncher is {} option&&option==GameDetail.WolfSteamOption,false),
             "gender"=>(own.Gender,settings.CharacterGenderEnhancementEnabled),
             "choices"=>(own.Choices,settings.ChoiceContextEnabled),
@@ -134,7 +135,13 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
         var path=game.ExePath;
         try
         {
-            if(id=="wolfSteam")
+            if(id=="japaneseLocale")
+            {
+                if(!GameDetail.CanUseJapaneseLocale||!KiriJapaneseLaunch.Offer(game,refresh:true))return;
+                _fusion.SaveGameOverrides(path,_fusion.GameOverrides(path) with{JapaneseLocale=value});
+                RenderGameSessionState();
+            }
+            else if(id=="wolfSteam")
             {
                 if(SteamTranslationLaunch.WolfOption(game) is not {} option||GameDetail.WolfSteamOption!=option)return;
                 _fusion.SaveGameOverrides(path,_fusion.GameOverrides(path) with{WolfSteamLauncher=value==true?option:null});
@@ -230,6 +237,7 @@ public sealed partial class MainForm : ILibraryWorkspaceHost, IGameDetailsHost, 
     void IDesktopSettingsHost.NativeResetLibraryAppearance() => NativeResetLibraryAppearance();
     int IDesktopSettingsHost.NativeReconnectSeconds=>NativeReconnectSeconds;
     void IDesktopSettingsHost.NativeSetReconnectSeconds(int seconds)=>NativeSetReconnectSeconds(seconds);
+    LibraryTitleReport IDesktopSettingsHost.NativeLibraryTitleReport => _libraryTitleReport;
     System.Threading.Tasks.Task IDesktopSettingsHost.NativeRetryLibraryNames() => NativeRetryLibraryNames();
     void IDesktopSettingsHost.NativeSaveLibraryPreferences(ScreenshotTranslationUiTester.LibraryPreferences preferences) => NativeSaveLibraryPreferences(preferences);
     void IDesktopSettingsHost.NativeSetBinding(ScreenshotTranslationUiTester.InputActionId action, ScreenshotTranslationUiTester.InputBinding binding) => NativeSetBinding(action, binding);

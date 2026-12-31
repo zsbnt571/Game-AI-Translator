@@ -42,7 +42,10 @@ internal sealed class RpgStartupChecks
         workspacePolicy=SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(document));
         string profile=RpgTranslationCache.Id(settings,RpgTranslationCache.Endpoint(settings.ApiUrl));
         path=Path.Combine(TranslationRoute.DataRoot(exe),"rpg-startup-validation",profile+".proof");
-        var policy=new { Content=TranslationContentSettings.From(settings),settings.TranslationEditionId,
+        var content=TranslationContentSettings.From(settings);
+        // Dispatch size does not change the validity of an existing translation.
+        content.OfflineBatchSize=content.BackgroundBatchSize=0;
+        var policy=new { Content=content,settings.TranslationEditionId,
             settings.RequestKind,settings.RequestTerms,Names=settings.RequestNames?.Order(StringComparer.Ordinal).ToArray() };
         string brands=Path.Combine(AppDataPaths.Root,"translation-brand-names.json");
         identity=SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{

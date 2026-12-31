@@ -41,6 +41,8 @@ internal sealed class GameDetailPresentation
     internal DesktopActionState CompactMore { get; } = new("···") { Text = "···" };
     internal DesktopActionState ToggleTranslation { get; } = new("开启翻译") { Text = "开启翻译" };
     internal string? WolfSteamOption {get;set;}
+    internal bool CanUseJapaneseLocale {get;set;}
+    internal DesktopActionState SteamLaunch { get; } = new("Steam 启动") { Text = "Steam 启动", Visible=false };
     internal DesktopActionState SteamTranslateLaunch { get; } = new("Steam 翻译启动") { Text = "Steam 翻译启动", Visible=false };
     internal DesktopActionState TranslateLaunch { get; } = new("翻译并启动") { Text = "翻译并启动" };
     internal DesktopActionState MissingText { get; } = new("还没翻的") { Text = "还没翻的" };
@@ -51,6 +53,7 @@ internal sealed class GameDetailPresentation
     internal DesktopActionState ScanKeyEdit { get; } = new("编辑") { Text = "编辑" };
     internal DesktopActionState ScreenTranslation { get; } = new("屏幕翻译并启动") { Text = "屏幕翻译并启动" };
     internal DesktopLabelState Badge { get; } = new();
+    internal string? SourceNotice { get; set; }
     internal DesktopLabelState FontCapability { get; } = new();
     internal DesktopLabelState FontPreference { get; } = new();
     internal DesktopActionState FontEdit { get; } = new("更换字体") { Text = "更换字体" };
@@ -61,6 +64,7 @@ internal sealed class GameDetailPresentation
     internal DesktopLabelState TranslationStatus { get; } = new();
     internal DesktopLabelState LaunchTiming { get; } = new();
     internal DesktopLabelState ActionFeedback { get; } = new();
+    internal DesktopActionState LoaderFolder { get; }=new("打开加载日志所在文件夹"){Text="打开加载日志所在文件夹",Visible=false};
     internal DesktopLabelState ScanKey { get; } = new();
     internal DesktopLabelState ScreenStatus { get; } = new();
     internal DesktopLabelState Diagnostic { get; } = new();
@@ -94,10 +98,11 @@ public sealed partial class MainForm
         bool embedded=EmbeddedGameAdapters.Handles(game);
         
         bool supported=GameCapabilities.EmbeddedTranslation(game);
-        string? patchHint=supported?null:ScenarioFilePatch.Hint(game);
+        string? patchHint=supported||game?.NeedsGalComponent==true?null:ScenarioFilePatch.Hint(game);
         GameDetail.TextPatchAvailable=patchHint is not null;
         GameDetail.ScreenTranslationPrimary=game is not null&&!supported;
         var translationPresentation=TranslationPresentation(game);
+        GameDetail.SourceNotice=missing?null:translationPresentation.SourceNotice;
         SetLabelText(GameDetail.Badge,stopped&&state?.Plugin=="旧版翻译组件"?"旧版翻译组件":patchHint!=null?UiLanguage.Text("译文补丁"):translationPresentation.Badge);
         if(GameDetail.FontCapability is not null)SetLabelText(GameDetail.FontCapability,translationPresentation.Font);
         GameDetail.FontEdit.Enabled=supported&&game is not null&&GameFontSettings.Supports(game)&&!busy;
@@ -108,6 +113,8 @@ public sealed partial class MainForm
         if(_wpfDetails&&game is not null)_sessionGamePath=game.ExePath;
         GameDetail.Launch.Text="普通启动";
         GameDetail.Launch.Visible=!running; GameDetail.Launch.Enabled=game is not null&&stopped&&!busy;
+        GameDetail.SteamLaunch.Visible=current&&!missing&&!running&&state?.SteamAppId!=null;
+        GameDetail.SteamLaunch.Enabled=GameDetail.SteamLaunch.Visible&&GameDetail.Launch.Enabled;
         bool restarting=IsGameRestartPending(game);
         GameDetail.Return!.Visible=running; GameDetail.Return.Enabled=!busy||restarting;
         GameDetail.Restart!.Visible=running||restarting;GameDetail.Restart.Enabled=restarting||running&&!busy;GameDetail.Restart.Text=restarting?"取消重启":"重启游戏";
@@ -155,6 +162,7 @@ public sealed partial class MainForm
         }
         }
         GameDetail.TranslateLaunch!.Visible=!running; GameDetail.TranslateLaunch.Enabled=stopped&&supported&&ready&&!busy;
+        GameDetail.CanUseJapaneseLocale=supported&&game is not null&&KiriJapaneseLaunch.Offer(game);
         GameDetail.WolfSteamOption=supported&&game is not null?SteamTranslationLaunch.WolfOption(game):null;
         GameDetail.SteamTranslateLaunch.Visible=stopped&&supported&&!GameDetail.ScreenTranslationPrimary&&game is not null
             &&SteamTranslationLaunch.Available(game,_fusion?.GameOverrides(game.ExePath).WolfSteamLauncher);
@@ -165,7 +173,7 @@ public sealed partial class MainForm
         GameDetail.PrepareRemaining.Visible=false;
         if(GameDetail.PrepareText is not null){GameDetail.PrepareText.Visible=canPrepare;GameDetail.PrepareText.Enabled=canPrepare&&!busy;}
         GameDetail.MissingText.Visible=canPrepare;GameDetail.MissingText.Enabled=canPrepare&&!busy;
-        if(canPrepare&&!supported&&game is not null){GameDetail.TranslateLaunch.Visible=false;GameDetail.ToggleTranslation!.Visible=false;GameDetail.TranslationStatus!.Text=patchHint!=null?UiLanguage.Text(patchHint):offlineCapability!.OfflineUse;}
+        if(canPrepare&&!supported&&game is not null){GameDetail.TranslateLaunch.Visible=false;GameDetail.ToggleTranslation!.Visible=false;GameDetail.TranslationStatus!.Text=GameDetail.SourceNotice is {} sourceNotice?UiLanguage.Text(sourceNotice):patchHint!=null?UiLanguage.Text(patchHint):offlineCapability!.OfflineUse;}
         GameDetail.Restore!.Enabled=(rpg||current&&state?.HasRecord==true)&&stopped&&!busy;
         GameDetail.Install!.Enabled=supported&&stopped&&!busy;
         GameDetail.Install.Visible=supported&&stopped;
@@ -187,7 +195,8 @@ public sealed partial class MainForm
             {
                 GameDetail.PrepareRemaining.Visible=offlineCapability?.CanPrepare==true && activeTranslation.Snapshot.Coverage?.Prepare>0;
                 GameDetail.PrepareRemaining.Enabled=!busy;
-                GameDetail.TranslationStatus.Text=TranslationProgressPresentation.Overview(activeTranslation.Snapshot);
+                GameDetail.TranslationStatus.Text=GameDetail.SourceNotice is {} notice
+                    ?UiLanguage.Text(notice):TranslationProgressPresentation.Overview(activeTranslation.Snapshot);
                 if(activeTranslation.CacheWarning.Length>0)GameDetail.TranslationStatus.Text+="\n"+activeTranslation.CacheWarning;
                 if(activeTranslation.Snapshot.RuntimeNote.Length>0)GameDetail.TranslationStatus.Text+="\n"+ComponentDiagnostic.Runtime(activeTranslation.Snapshot.RuntimeNote);
             }
@@ -196,6 +205,8 @@ public sealed partial class MainForm
             GameDetail.Retry!.Visible=connected&&data?.Translation?.Enabled==true&&(data.Translation.FailedCount>0||data.Translation.Reconnecting||data.Translation.ReconnectStopped);
             GameDetail.Retry.Enabled=!busy&&data?.Translation?.RestorePending!=true;
             var runtime=data?.Translation;
+            if(session?.LoaderLog!=null&&session.Feedback==session.TranslationBlockedReason&&!connected&&!busy&&!restorePending)
+                GameDetail.TranslationStatus.Text=UiLanguage.Text("接入失败，请先检查游戏目录中的加载日志。");
             GameDetail.Retry.Text=runtime?.Reconnecting==true?"停止重连":runtime?.ReconnectStopped==true?"继续重连":"重试失败项";
             if(connected&&runtime?.Enabled==true&&(runtime.Reconnecting||runtime.ReconnectStopped) && !GameDetail.TranslationStatus.Text.Contains(runtime.ReconnectStatus,StringComparison.Ordinal))
                 GameDetail.TranslationStatus.Text+="\n"+runtime.ReconnectStatus;
@@ -214,6 +225,8 @@ public sealed partial class MainForm
         if(missing)GameDetail.TranslationStatus.Text="重新定位游戏程序后可核对翻译适配；当前可以查看和编辑笔记。";
         GameDetail.LaunchTiming.Text=session?.LaunchTimingText??"";
         GameDetail.LaunchTiming.Visible=GameDetail.LaunchTiming.Text.Length>0;
+        GameDetail.LoaderFolder.Visible=game!=null&&session?.LoaderLog!=null&&session.Feedback==session.TranslationBlockedReason;
+        GameDetail.LoaderFolder.Enabled=GameDetail.LoaderFolder.Visible&&!busy;
         GameDetail.ActionFeedback.Text=session?.Feedback??""; GameDetail.ActionFeedback.Visible=GameDetail.ActionFeedback.Text.Length>0;
         if(GameDetail.ScanKey is not null)GameDetail.ScanKey.Text=rpg||renpy||embedded?
             translationPresentation.CanToggle?"使用本页翻译开关":translationPresentation.Blocked?"当前无法开关翻译":translationPresentation.OrdinaryLaunch?"翻译开启后可用":"接入后可用":

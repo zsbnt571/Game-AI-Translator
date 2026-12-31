@@ -58,9 +58,12 @@ internal sealed partial class RpgTranslationSession
                     session.lifetime.Token.ThrowIfCancellationRequested();
                     await WaitForWorkAsync(loopStarted);
                 }
-                if(!session.lifetime.IsCancellationRequested){session.TransportLost=true;session.Status=UiLanguage.Text("翻译连接已断开，已有译文缓存保留。");AppLog.Write("translation",session.Status);}
+                if(!session.lifetime.IsCancellationRequested&&session.ScriptPeerExited)session.Status=UiLanguage.Text("已关闭翻译");
+                else if(!session.lifetime.IsCancellationRequested){session.TransportLost=true;session.Status=UiLanguage.Text("翻译连接已断开，已有译文缓存保留。");AppLog.Write("translation",session.Status);}
             }
             catch(OperationCanceledException)when(session.lifetime.IsCancellationRequested||CharacterGenderEnhancementPolicy.Revoked(session.cacheSettings)){}
+            catch(IOException ex)when(ReferenceEquals(ex,Volatile.Read(ref session.lastTransportError))&&session.ScriptPeerExited)
+            {session.Status=UiLanguage.Text("已关闭翻译");}
             catch(Exception ex)
             {
                 session.TransportLost=ReferenceEquals(ex,Volatile.Read(ref session.lastTransportError))||!session.connection.Connected;
@@ -96,7 +99,7 @@ internal sealed partial class RpgTranslationSession
                     session.Status+=" · 原文恢复未确认："+SafeDiagnosticOutput.ExceptionSummary(restoreError);
                     if(!PreserveConnectionAfterRestore(restoreError))session.connection.Dispose();
                 }
-            else if(restoreAfterFailure&&session.options.StartupCache){session.RestorePending=true;session.Status+=" · 连接已断开，原文恢复未确认";}
+            else if(restoreAfterFailure&&session.options.StartupCache&&!session.ScriptPeerExited){session.RestorePending=true;session.Status+=" · 连接已断开，原文恢复未确认";}
             await session.FlushCacheAsync();
             session.sightings.Flush(session.workspace);
             var sendCounts=session.requestBudget.Counts();
@@ -112,7 +115,7 @@ internal sealed partial class RpgTranslationSession
             // Wake when a provider or bridge reply is ready, while retaining
             // the 100 ms polling cadence and a small anti-spin loop floor.
             var signals=new List<Task>();
-            if(session.connection is ArtemisLiveConnection script&&!CatalogTurnDue&&DateTime.UtcNow>=nextBridgeAttempt&&
+            if(session.connection is IScriptTranslationActivity script&&!CatalogTurnDue&&DateTime.UtcNow>=nextBridgeAttempt&&
                 pollWork is null&&applyWork is null&&catalogWork is null&&!pendingWritebacks.Ready&&!jobs.Any(j=>j.HasResults))
                 signals.Add(script.Activity);
             if(pollWork is not null)signals.Add(pollWork);if(applyWork is not null)signals.Add(applyWork);if(catalogWork is not null)signals.Add(catalogWork);
@@ -123,8 +126,17 @@ internal sealed partial class RpgTranslationSession
             int wakeAfter=100;
             if(pollWork is null&&applyWork is null&&catalogWork is null&&nextPollAt>DateTime.UtcNow)
                 wakeAfter=Math.Clamp((int)Math.Ceiling((nextPollAt-DateTime.UtcNow).TotalMilliseconds),10,100);
-            if(remote&&!catalogDone&&!bridgePaused&&pollWork is null&&applyWork is null&&catalogWork is null)
+            if(remote&&!catalogDone&&!catalogNeedsPoll&&!bridgePaused&&pollWork is null&&applyWork is null&&catalogWork is null)
                 wakeAfter=Math.Min(wakeAfter,Math.Clamp((int)Math.Ceiling((nextCatalogPoll-DateTime.UtcNow).TotalMilliseconds),10,100));
+            // The previous turn already consumed a bounded slice. There is
+            // more ready work, so yield without paying a Windows timer tick
+            // for every group of 256 lines. Poll and drain replies next.
+            if(remainingDesktop is {Count:>0}&&extractionLoaded&&ScriptCatalog)
+            {
+                await Task.Yield();
+                return;
+            }
+            if(catalogNames!=null)signals.Add(catalogNames);
             signals.Add(Task.Delay(wakeAfter,session.lifetime.Token));
             await Task.WhenAny(signals).WaitAsync(session.lifetime.Token);
             int pause=10-(int)loopStarted.ElapsedMilliseconds;if(pause>0)await Task.Delay(pause,session.lifetime.Token);

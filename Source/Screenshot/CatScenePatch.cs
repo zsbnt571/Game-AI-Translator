@@ -20,6 +20,7 @@ internal static partial class CatSceneCatalog
         ["fr"]="Nouvelle partie|Continuer|Sauvegarder|Charger la partie|Retour|Paramètres|Merci.|Ça va ?|À demain.|Rentrons à la maison.",
         ["de"]="Neues Spiel|Fortsetzen|Speichern|Spiel laden|Zurück|Einstellungen|Danke schön.|Geht es dir gut?|Bis morgen.|Gehen wir nach Hause.",
         ["ru"]="Новая игра|Продолжить|Сохранить|Загрузить|Назад|Настройки|Спасибо.|Всё хорошо?|До завтра.|Пойдём домой.",
+        ["pt-BR"]="Novo jogo|Continuar|Salvar|Carregar jogo|Voltar|Configurações|Obrigado.|Tudo bem?|Até amanhã.|Vamos para casa.",
         ["pl"]="Nowa gra|Kontynuuj|Zapisz|Wczytaj grę|Wróć|Ustawienia|Dziękuję.|Wszystko w porządku?|Do jutra.|Chodźmy do domu."
     };
 

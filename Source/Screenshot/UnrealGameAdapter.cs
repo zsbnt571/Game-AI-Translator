@@ -438,7 +438,7 @@ internal static class UnrealGameAdapter
         token.ThrowIfCancellationRequested();
         var paks=CatalogPackages(engine);
         var runtimeInfo=new FileInfo(engine.Runtime);
-        string fingerprint="200.2|"+engine.Version+"|"+runtimeInfo.Length+":"+runtimeInfo.LastWriteTimeUtc.Ticks+"|"+string.Join("|",paks.Select(p=>{var f=new FileInfo(p);return f.Name+":"+f.Length+":"+f.LastWriteTimeUtc.Ticks;}));
+        string fingerprint="216.1|"+engine.Version+"|"+runtimeInfo.Length+":"+runtimeInfo.LastWriteTimeUtc.Ticks+"|"+string.Join("|",paks.Select(p=>{var f=new FileInfo(p);return f.Name+":"+f.Length+":"+f.LastWriteTimeUtc.Ticks;}));
         string full=Path.Combine(Storage(exe),"catalog.json");
         string catalog=fontFacesOnly?Path.Combine(Storage(exe),"font-faces.json"):full;
         string stamp=catalog+".stamp";

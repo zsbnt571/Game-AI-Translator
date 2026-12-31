@@ -9,6 +9,7 @@ if($LASTEXITCODE -ne 0){throw 'IL2CPP compilation failed.'}
 $packages=@(
     @{Input='BepInEx_win_x64_5.4.23.5.zip';Output='UnityEmbeddedMono64.zip';Runtime='Mono'},
     @{Input='BepInEx_win_x86_5.4.23.5.zip';Output='UnityEmbeddedMono32.zip';Runtime='Mono'},
+    @{Input='BepInEx-Unity.IL2CPP-win-x86-6.0.0-be.788+5b766a3.zip';Output='UnityEmbeddedIl2Cpp32.zip';Runtime='IL2CPP'},
     @{Input='BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.788+5b766a3.zip';Output='UnityEmbeddedIl2Cpp64.zip';Runtime='IL2CPP'}
 )
 $resourceRoot=Join-Path $PSScriptRoot 'Resources'

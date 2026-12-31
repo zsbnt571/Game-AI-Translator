@@ -11,7 +11,12 @@ internal static class PortableDataStorage
     internal static string Resolve(string applicationRoot)
     {
         var locationFile=System.IO.Path.Combine(applicationRoot,"data-location.json");
-        if(!File.Exists(locationFile))return DataContinuity.Resolve(applicationRoot)??System.IO.Path.Combine(applicationRoot,"data");
+        if(!File.Exists(locationFile))
+        {
+            if(FusionPortableLayout.Enabled&&Same(applicationRoot,AppContext.BaseDirectory))
+                throw new IOException("数据位置配置无法读取，未使用其他位置。");
+            return DataContinuity.Resolve(applicationRoot)??System.IO.Path.Combine(applicationRoot,"data");
+        }
         if(new FileInfo(locationFile).Length>16384)throw new IOException("数据位置配置无法读取，未使用其他位置。");
         byte[] descriptor=File.ReadAllBytes(locationFile);
         ReadOnlySpan<byte> json=descriptor;

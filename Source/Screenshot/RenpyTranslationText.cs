@@ -7,6 +7,14 @@ namespace ScreenshotTranslationUiTester;
 
 internal static class RenpyTranslationText
 {
+    // Older installed bridges may still observe the engine's exception page.
+    // It contains source paths and code. Keep it out of both translation lanes.
+    internal static bool IsDiagnostic(string text)=>
+        text.Contains("{a=edit:",StringComparison.Ordinal)||
+        (text.Contains("File \"",StringComparison.Ordinal)&&text.Contains("\", line ",StringComparison.Ordinal)&&
+         (text.Contains(".rpy",StringComparison.Ordinal)||text.Contains(".py\"",StringComparison.Ordinal)||
+          text.Contains("traceback:",StringComparison.Ordinal)||text.Contains("Traceback (most recent call last):",StringComparison.Ordinal)));
+
     private sealed record Proof(string Inputs,string[] Names);
     private static readonly AsyncLocal<IReadOnlySet<string>?> current=new();
     private static readonly Regex Argument=new("""^\[(?<fn>[A-Za-z_]\w*)[ \t]*\([ \t]*(?<q>['"])(?<text>(?:(?!\k<q>)[^\[\]{}\\%\r\n])+)\k<q>""",RegexOptions.CultureInvariant);

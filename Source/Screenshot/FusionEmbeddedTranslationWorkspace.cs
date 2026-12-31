@@ -30,7 +30,7 @@ public sealed partial class MainForm
             // translation session. Preparation details are an optional view.
             if(_embeddedTranslationSessions.Remove(game.ExePath,out var old)){ResetNovelSpeed(old.Connection);old.Dispose();}
             if(game.AdapterId=="unreal"&&action!="restore"){session.Feedback=action=="gallery"?"正在准备游戏画廊连接…":"正在准备游戏文本，完成后继续启动…";RenderGameSessionState();}
-            if(game.AdapterId is ArtemisScenario.LiveId or KiriLivePatch.Id or "visionaire" or "defold" or "wolf"&&action!="restore"){session.Feedback="正在准备游戏内翻译，完成后继续启动…";RenderGameSessionState();}
+            if(game.AdapterId is ArtemisScenario.LiveId or KiriLivePatch.Id or "visionaire" or "defold" or "wolf"&&action!="restore"){session.Feedback=game.AdapterId=="defold"?"正在准备翻译字库，完成后自动启动游戏…":"正在准备游戏内翻译，完成后继续启动…";RenderGameSessionState();}
             if(action=="restore")await Task.Run(()=>GameComponentSafety.PrepareBare(game,()=>EmbeddedGameAdapters.Restore(game)));
             else {ticket=await PrepareGameComponent(game,action,()=>EmbeddedGameAdapters.Install(game,prepareUnrealCatalog:action is not ("launch" or "gallery")));if(ticket is null)return;}
             if(action=="restore"){session.Feedback="翻译组件已恢复，译文缓存保留。";return;}
@@ -59,6 +59,16 @@ public sealed partial class MainForm
             _embeddedTranslationSessions[game.ExePath]=data;
             var observation=new GameComponentObservation(ticket!);
             SteamTranslationLaunch.Configure(connection,viaSteam);
+            if(connection is GalRuntimeConnection locale&&game.AdapterId==GalRuntime.Kiri&&!viaSteam)
+                locale.JapaneseLocale=_fusion?.GameOverrides(game.ExePath).JapaneseLocale;
+            if(connection is KiriLiveConnection kag&&game.AdapterId==KiriLivePatch.Id&&game.Engine=="KiriKiri 2"&&!viaSteam)
+                kag.JapaneseLocale=_fusion?.GameOverrides(game.ExePath).JapaneseLocale;
+            if(viaSteam)ShowSteamLaunchProgress(session);
+            else if(connection is GalRuntimeConnection&&action=="launch")
+            {
+                session.Feedback="正在准备游戏内翻译，完成后继续启动…";
+                RenderGameSessionState();
+            }
             using var process=await connection.LaunchAsync(action=="launch",_desktopLifetime.Token);
             launched=true;GameComponentSafety.Arm(ticket!,process);
             connection.Launched(process.Id);
@@ -97,8 +107,7 @@ public sealed partial class MainForm
                 connection?.Dispose();
                 if(_embeddedTranslationSessions.Remove(game.ExePath,out var failed))failed.Dispose();
             }
-            session.TranslationBlockedReason=ex is OperationCanceledException?"翻译连接已取消。":SafeDiagnosticOutput.ExceptionSummary(ex);
-            session.Feedback=session.TranslationBlockedReason;
+            session.ConnectionFailed(ex,"翻译连接已取消。");
         }
         finally{session.TranslationRuntimePending=false;session.Busy=false;_gameRootOperations.Remove(root);if(!IsDisposed){InvalidateGameState();RenderGameSessionState();}}
     }

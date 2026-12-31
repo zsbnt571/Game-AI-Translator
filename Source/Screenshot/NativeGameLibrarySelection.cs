@@ -4,6 +4,7 @@ internal sealed partial class NativeGameLibraryGrid
 {
     private HashSet<string> selection=new(StringComparer.Ordinal);
     private HashSet<string> boxBefore=[];
+    private HashSet<string> nextBoxSelection=new(StringComparer.Ordinal);
     private int selectionAnchor=-1;
     private bool plainAnchor;
     private bool selecting;
@@ -70,10 +71,20 @@ internal sealed partial class NativeGameLibraryGrid
     {
         boxPointer=point;var end=new Point(point.X+scrollOffset.X,point.Y+scrollOffset.Y);
         var box=Rectangle.FromLTRB(Math.Min(boxStart.X,end.X),Math.Min(boxStart.Y,end.Y),Math.Max(boxStart.X,end.X),Math.Max(boxStart.Y,end.Y));
-        selectionBox=new(box.X-scrollOffset.X,box.Y-scrollOffset.Y,box.Width,box.Height);selection=new(boxBefore);
-        for(int i=0;i<tiles.Length;i++)if(selectionBox.IntersectsWith(BoundsFor(i)))selection.Add(tiles[i].Game.Id);
-        wpfCanvas?.UpdateSelectionDrawing();
-        Invalidate();SelectionChanged?.Invoke();
+        selectionBox=new(box.X-scrollOffset.X,box.Y-scrollOffset.Y,box.Width,box.Height);
+        nextBoxSelection.Clear();
+        nextBoxSelection.UnionWith(boxBefore);
+        // Include offscreen rows crossed during auto-scroll. For a line or point,
+        // use one pixel to find candidates and preserve the exact hit test.
+        var scan=selectionBox;
+        bool line=scan.Width==0||scan.Height==0;
+        if(line){scan.Width=Math.Max(1,scan.Width);scan.Height=Math.Max(1,scan.Height);}
+        foreach(int i in VisibleTileIndices(scan))
+            if(!line||selectionBox.IntersectsWith(BoundsFor(i)))nextBoxSelection.Add(tiles[i].Game.Id);
+        bool changed=!selection.SetEquals(nextBoxSelection);
+        if(changed)(selection,nextBoxSelection)=(nextBoxSelection,selection);
+        RefreshVisibleCards();
+        if(changed)SelectionChanged?.Invoke();
     }
 
 }

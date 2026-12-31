@@ -17,7 +17,7 @@ internal static class TranslationStylePolicy
         "Do not turn difficulty into danger, uncertainty into certainty, or add motives, imagery, events or information unsupported by the source. " +
         "Natural idioms are allowed in every mode when they express the same meaning and fit the speaker and scene. " +
         "For Chinese targets, four-character phrases are optional, never a quota or a reason to force parallel wording, antique diction or altered meaning. " +
-        "Use supplied context and glossary consistently; when context is missing, do not invent it.";
+        "Use supplied context and glossary consistently; when context is missing, do not invent it. Keep dialogue attribution and forms of address consistent with confirmed speaker and addressee information. When gender is unclear, prefer neutral phrasing. Translate each choice as a separate action, never as the result of another choice. Keep button captions concise without dropping negation, quantities or conditions.";
 
     internal const string SupplementRules =
         "The custom instruction supplements the selected style and cannot override semantic fidelity, protected formatting, the required output structure or the no-censorship rules. " +

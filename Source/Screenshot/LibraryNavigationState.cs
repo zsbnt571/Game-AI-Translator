@@ -4,6 +4,11 @@ namespace ScreenshotTranslationUiTester;
 
 internal static class LibraryNavigationIcon
 {
+    internal const double CountPadding=17;
+    // Anchor the count independently. Leave an 8-DIP gap at any digit
+    // count or scale, and allow the label to use the remaining width.
+    internal static double LabelWidth(double width,double? count)=>
+        Math.Max(1,width-(count is {} number?CountPadding+Math.Ceiling(number)+8:15));
     internal static string EngineName(string? value)=>string.IsNullOrWhiteSpace(value)?"待识别":value;
     internal static string Count(LibraryNavigationTarget target,string text)
     {

@@ -10,7 +10,7 @@ internal sealed record CatalogReadReport(bool Completed,CatalogReadIssue[] Issue
     {
         bool completed=Completed&&Issues.All(i=>i.Kind==CatalogIssueKind.Skipped);
         var parts=new List<string>{completed?UiLanguage.Format($"已完成本次来源扫描（读取 {files} 个文件）"):UiLanguage.Format($"来源扫描部分完成（读取 {files} 个文件）")};
-        foreach(var pair in new[]{(CatalogIssueKind.Failed,"读取或解析失败"),(CatalogIssueKind.Unsupported,"格式或结构暂不支持"),(CatalogIssueKind.Limited,"达到读取上限"),(CatalogIssueKind.Incomplete,"未能完整检查"),(CatalogIssueKind.Skipped,"已跳过占位样例")})
+        foreach(var pair in new[]{(CatalogIssueKind.Failed,"读取或解析失败"),(CatalogIssueKind.Unsupported,"格式或结构暂不支持"),(CatalogIssueKind.Limited,"达到读取上限"),(CatalogIssueKind.Incomplete,"未能完整检查"),(CatalogIssueKind.Skipped,"已跳过")})
         {
             int count=Issues.Count(i=>i.Kind==pair.Item1);
             if(count>0)parts.Add(UiLanguage.Format($"{UiLanguage.Text(pair.Item2)} {count} 处"));

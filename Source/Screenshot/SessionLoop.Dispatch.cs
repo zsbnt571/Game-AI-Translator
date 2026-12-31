@@ -5,6 +5,8 @@ internal sealed partial class RpgTranslationSession
     private sealed partial class SessionLoop
     {
         private readonly Dictionary<string,GameScreenBatch> screenBatches=new(StringComparer.Ordinal);
+        private GameBatchPolicy? backgroundPolicy;
+        private GameBatchPolicy BackgroundBatch=>backgroundPolicy??=GameBatchPolicy.For(session.cacheSettings,background:true);
         private Queue<string>? wordRepairs;
         private List<string> TakeWordRepairs()
         {
@@ -38,7 +40,7 @@ internal sealed partial class RpgTranslationSession
                     || ObservedRepair(source,text));
             wordRepairs??=new Queue<string>(session.cache.Keys.Where(NeedsRepair).Order(StringComparer.Ordinal));
             int remaining=wordRepairs.Count,chars=0;
-            while(remaining-->0 && batch.Count<8 && chars<2400 && wordRepairs.TryDequeue(out var source))
+            while(remaining-->0 && wordRepairs.TryPeek(out var next)&&BackgroundBatch.Fits(batch.Count,chars,next)&&wordRepairs.TryDequeue(out var source))
             {
                 if(!observed.Contains(source) && !readOnlySources.Contains(source)
                     && session.cache.TryGetValue(source,out var cachedPair)
@@ -53,20 +55,57 @@ internal sealed partial class RpgTranslationSession
                     continue;
                 }
                 if(active.Contains(source)||session.failures.ContainsKey(source)||!NeedsRepair(source))continue;
-                active.Add(source);forced.Add(source);batch.Add(source);chars+=source.Length;
+                active.Add(source);forced.Add(source);batch.Add(source);chars+=GameBatchPolicy.Weight(source);
             }
             return batch;
         }
+        private bool openingAheadDispatched;
+        private bool SplitOpeningLine()
+        {
+            // A cold script preview may include the first line, subsequent
+            // pages and several choices. Allow one independent opening line
+            // per session, only for proven ahead text and never for a menu.
+            if(openingAheadDispatched||seenDialogue||!reportsCurrentDialogue||upcoming.Count<2)return false;
+            var lead=upcoming.Peek();
+            // A verified scenario hint has at most two lines. A slow second
+            // request must not delay the first just because both arrived together.
+            if(session.connection is ArtemisLiveConnection)
+                return aheadObserved.Contains(lead)&&session.FindChoices(lead)==null;
+            if(upcoming.Count<3)return false;
+            if(!aheadObserved.Contains(lead)||session.FindChoices(lead)!=null)return false;
+            var text=lead.AsSpan().TrimEnd();
+            return text.Length>=3 && text[^1] is '.' or '?' or '!' or '。' or '？' or '！' or '…' or '」' or '』' or '”';
+        }
         private async Task DispatchBatchesAsync(Dictionary<string,string> updates, List<string> currentPriority)
         {
-            foreach(var pair in session.failures.ToArray())
-                if(pair.Value.Due<=DateTime.UtcNow&&!active.Contains(pair.Key)&&MayTranslate(pair.Key))
+            // A later draw of a failed line gets a new renderer deadline.
+            // The original failure may already have scheduled a retry, so
+            // there may be no new result to wake this particular page.
+            // A ready or in-flight translation must still get its chance.
+            if(session.connection is IScriptTranslationActivity script)
+                foreach(string source in currentPriority)
+                    if(session.failures.TryGetValue(source,out var pending)&&!active.Contains(source)&&
+                       !updates.ContainsKey(source)&&!session.provisional.Contains(source)&&
+                       !session.TryNativeUnwrapped(source,out _)&&!session.displayCache.ContainsKey(source))
+                        script.RetryScheduled(epoch,source,pending.Due);
+            if(session.failures.Scheduled!=0)
+            {
+                // Do not make a reappearing line wait for a full rotation of
+                // a large failed catalogue. Both lanes still check backoff,
+                // provider state, cached translations and in-flight requests.
+                var now=DateTime.UtcNow;
+                foreach(string source in currentPriority)
+                    if(session.failures.TryGetValue(source,out var retry)&&retry.Due<=now&&!active.Contains(source)&&MayTranslate(source))
+                        visible.Enqueue(source);
+                foreach(string source in session.failures.Due(now,2*ForegroundQueue.PreviewLimit))
                 {
-                    // A failed catalogue batch must not consume the slot
-                    // reserved for text actually observed in the game.
-                    if(observed.Contains(pair.Key)||readOnlySources.Contains(pair.Key))visible.Enqueue(pair.Key);
-                    else if(aheadQueued.Add(pair.Key))upcoming.Enqueue(pair.Key);
+                    if(active.Contains(source)||visible.Contains(source)||upcoming.Contains(source))continue;
+                    bool onScreen=observed.Contains(source)||readOnlySources.Contains(source);
+                    if(!onScreen&&upcoming.Count>=ForegroundQueue.PreviewLimit||!MayTranslate(source))continue;
+                    if(onScreen)visible.Enqueue(source);
+                    else upcoming.Enqueue(source);
                 }
+            }
             // Keep retry backoff above; promoting an existing entry cannot
             // bypass it, cancel an active batch, or create a duplicate job.
             if(Interlocked.Exchange(ref session.prefixProjectionChanged,0)!=0)
@@ -85,7 +124,7 @@ internal sealed partial class RpgTranslationSession
             }
             visible.Promote(currentPriority);
             // Two bounded background requests leave two slots for visible text. No duplicate or cancelled batch replay.
-            var awaitingNames=new List<(string Source,bool Foreground)>();
+            var awaitingNames=new List<(string Source,bool Foreground,bool Preview)>();
             // A first poll or locale change can make an already-completed
             // catalogue ready for admission on the next worker turn. Keep
             // processing this receipt and its one-shot texts normally, but
@@ -103,14 +142,19 @@ internal sealed partial class RpgTranslationSession
             bool drainVisible=visible.Count>4;
             while(session.AllowProvider&&jobs.Count+(session.characterRuntime?.ActiveCount??0)<4&&!session.providerPause.Blocked(DateTime.UtcNow)&&(extractionLoaded||!extractionTask.IsCompleted))
             {
-                var work=TakeWordRepairs();bool repairingWords=work.Count>0;
+                // Check connectivity with one real pending line. Do not turn
+                // the first screen after an outage into a multi-line probe.
+                bool probing=session.providerPause.Reconnecting;
+                var work=probing||visible.Count>0?new List<string>():TakeWordRepairs();
+                bool repairingWords=work.Count>0;
                 bool foreground=false,lookahead=repairingWords;
                 // A Ren'Py menu can expose many short labels at once. Group the
                 // already-queued labels without delaying the first request.
-                bool reserveAhead=upcoming.Count>0&&!jobs.Any(j=>j.Lookahead)&&jobs.Count+(session.characterRuntime?.ActiveCount??0)>=3;
-                int visibleLimit=visible.Count>0&&currentPriority.FirstOrDefault()==visible.Peek()?1:
+                bool reserveAhead=!probing&&upcoming.Count>0&&!jobs.Any(j=>j.Lookahead)&&jobs.Count+(session.characterRuntime?.ActiveCount??0)>=3&&
+                    !currentPriority.Any(visible.Contains);
+                int visibleLimit=probing||visible.Count>0&&currentPriority.FirstOrDefault()==visible.Peek()?1:
                     drainVisible?8:Math.Clamp(session.options.ForegroundBatchSize,1,8);
-                var page=!repairingWords&&visible.Count>0?screenBatches.GetValueOrDefault(visible.Peek()):null;
+                var page=!probing&&!repairingWords&&visible.Count>0&&visible.Peek()!=authoredPage?screenBatches.GetValueOrDefault(visible.Peek()):null;
                 int used=0;
                 while(!repairingWords&&!reserveAhead&&visible.Count>0&&(page!=null||work.Count<visibleLimit&&work.Sum(s=>s.Length)<2400))
                 {
@@ -120,35 +164,41 @@ internal sealed partial class RpgTranslationSession
                     if(work.Count>0&&page!=null&&(!ReferenceEquals(page,screenBatches.GetValueOrDefault(visible.Peek()))||!page.Fits(used,visible.Peek())))break;
                     var source=visible.Dequeue();screenBatches.Remove(source);
                     if(session.AwaitDisplayProof(source)){waitingForDisplayProof.Add(source);continue;}
-                    if(nativeMissing is null&&terminology.IsPreparing(source,session.cacheSettings)){awaitingNames.Add((source,true));continue;}
+                    if(nativeMissing is null&&terminology.IsPreparing(source,session.cacheSettings)){awaitingNames.Add((source,true,false));continue;}
                     if(MayTranslate(source)&&NeedsTranslation(source)&&(!session.failures.TryGetValue(source,out var failure)||failure.Due<=DateTime.UtcNow)&&active.Add(source)){work.Add(source);used+=GameScreenBatch.Cost(source);foreground=true;if(session.failures.ContainsKey(source))break;}
                 }
                 if(work.Count==0)
                 {
                     page=null;
                     if(jobs.Count(j=>!j.Foreground)>=3||upcoming.Count==0&&(reserveAhead||jobs.Count(j=>!j.Foreground&&!j.Lookahead)>=2))break;
+                    if(upcoming.Count==0&&ScriptCatalog&&!DesktopReady)break;
                     bool takeAhead=upcoming.Count>0;
+                    bool separate=takeAhead&&!probing&&SplitOpeningLine();
+                    if(takeAhead)openingAheadDispatched=true;
                     int chars=0;
-                    while((takeAhead?upcoming.Count>0:backlog.Count>0)&&work.Count<8&&chars<2400)
+                    while((takeAhead?upcoming.Count>0:backlog.Count>0)&&work.Count<(probing||separate?1:BackgroundBatch.Limit))
                     {
                         var next=upcoming.Count>0?upcoming.Peek():backlog.Peek();
+                        if(!BackgroundBatch.Fits(work.Count,chars,next))break;
                         bool singleRetry=session.failures.TryGetValue(next,out var retry)&&TranslationAttemptStatus.RetryIndividually(retry.Code);
                         if(work.Count>0&&(singleRetry||session.FindChoices(work[0])!=null||session.FindChoices(next)!=null))break;
                         bool fromLookahead=upcoming.Count>0;
-                        var source=fromLookahead?upcoming.Dequeue():backlog.Dequeue();aheadQueued.Remove(source);
+                        var source=fromLookahead?upcoming.Dequeue():backlog.Dequeue();
                         if(session.AwaitDisplayProof(source)){waitingForDisplayProof.Add(source);continue;}
-                        if(terminology.IsPreparing(source,session.cacheSettings)){awaitingNames.Add((source,false));continue;}
+                        if(terminology.IsPreparing(source,session.cacheSettings)){awaitingNames.Add((source,false,fromLookahead));continue;}
                         if(!MayTranslate(source)||!NeedsTranslation(source)||session.failures.TryGetValue(source,out var failure)&&failure.Due>DateTime.UtcNow||!active.Add(source))continue;
-                        lookahead|=fromLookahead;work.Add(source);chars+=source.Length;if(singleRetry)break;
+                        lookahead|=fromLookahead;work.Add(source);chars+=GameBatchPolicy.Weight(source);if(singleRetry)break;
                     }
                 }
                 if(work.Count==0){if(reserveAhead&&visible.Count>0&&upcoming.Count==0)continue;break;}
                 var choice=repairingWords?null:session.FindChoices(work[0]);
-                if(choice is not null&&work[0]!=authoredPage)
+                if(!probing&&choice is not null&&work[0]!=authoredPage)
                     foreach(string option in choice.Options)
-                        if(ReferenceEquals(session.FindChoices(option),choice)&&(page!=null?page.Fits(used,option):work.Count<8)&&MayTranslate(option)&&NeedsTranslation(option)&&!session.AwaitDisplayProof(option)&&!terminology.IsPreparing(option,session.cacheSettings)&&
+                        if(ReferenceEquals(session.FindChoices(option),choice)&&
+                            (foreground?(page!=null?page.Fits(used,option):work.Count<8):BackgroundBatch.Fits(work.Count,work.Sum(GameBatchPolicy.Weight),option))&&
+                            MayTranslate(option)&&NeedsTranslation(option)&&!session.AwaitDisplayProof(option)&&!terminology.IsPreparing(option,session.cacheSettings)&&
                             (!session.failures.TryGetValue(option,out var retry)||retry.Due<=DateTime.UtcNow)&&active.Add(option)){work.Add(option);used+=GameScreenBatch.Cost(option);}
-                var sources=work.ToArray();session.latency.Dispatched(sources);session.pageEvidence.SetLane(sources,foreground?"live":lookahead?"ahead":"background");var jobCancellation=CancellationTokenSource.CreateLinkedTokenSource(session.lifetime.Token);var progress=new RpgTranslationBatchProgress();
+                var sources=work.ToArray();if(lookahead)outcomes.Ahead(sources);session.latency.Dispatched(sources);session.pageEvidence.SetLane(sources,foreground?"live":lookahead?"ahead":"background");var jobCancellation=CancellationTokenSource.CreateLinkedTokenSource(session.lifetime.Token);var progress=new RpgTranslationBatchProgress();
                 var doc=session.EffectiveWorkspace();var contexts=GameCharacterAgreement.Combine(session.characters,session.cacheSettings,sources,session.dialogueContexts.ForSources(sources),session.roleBlockedSources);
                 contexts=GameChoiceGroup.Attach(contexts,sources,choice,session.cacheSettings);
                 var currentSingle=SourceLocaleTranslations.ForRequest(session.singleSettings,session.SourceLocale);
@@ -170,6 +220,8 @@ internal sealed partial class RpgTranslationSession
                 var familyExamples=sources.SelectMany(source=>session.fieldFormats.FamilyExamples(source,s=>session.ReadFormatOwner(s,doc))).DistinctBy(pair=>pair.Key).Take(4).ToArray();
                 var wordReferences=sources.SelectMany(s=>UntranslatedGameWords.References(s,k=>session.ReadFormatOwner(k,doc),session.fieldFormats.ProtectedWords))
                     .GroupBy(p=>p.Key,StringComparer.Ordinal).ToDictionary(g=>g.Key,g=>g.First().Value,StringComparer.Ordinal);
+                var replyTurn=foreground&&sources.Length==1&&session.connection is IScriptTranslationActivity bridge
+                    ?bridge.PendingTurn(epoch,sources[0]):null;
                 Task<string> Provider(string prompt,ApiSettings settings,CancellationToken token)
                 {
                     settings=UntranslatedGameWords.WithReferences(settings,wordReferences);
@@ -181,7 +233,7 @@ internal sealed partial class RpgTranslationSession
                         bool received=false;
                         try{
                             var lane=foreground?FreeServiceTraffic.Lane.Current:lookahead?FreeServiceTraffic.Lane.Upcoming:FreeServiceTraffic.Lane.Background;
-                            var result=await session.latency.MeasureAsync(TranslationLatency.Stage.Provider,()=>FreeServiceTraffic.Run(lane,()=>Interlocked.Increment(ref session.providerRequests[(int)lane]),()=>TranslationFlightPool.Shared.Request(session.translate,prompt,choice?.WithContext(settings)??settings,token)));
+                            var result=await session.latency.MeasureAsync(TranslationLatency.Stage.Provider,()=>FreeServiceTraffic.Run(lane,()=>Interlocked.Increment(ref session.providerRequests[(int)lane]),()=>TranslationFlightPool.Shared.Request(session.translate,prompt,choice?.WithContext(settings)??settings,token,outcomes.Request),replyTurn));
                             received=true;
                             if(!string.IsNullOrWhiteSpace(result))session.openingFailed=false;
                             return result;
@@ -191,10 +243,13 @@ internal sealed partial class RpgTranslationSession
                     }
                     return foreground?CatalogApiDispatch.WithCurrentPriority(()=>session.latency.MeasureAsync(TranslationLatency.Stage.ForegroundProvider,Call)):Call();
                 }
-                if(session.providerPause.BeginProbe())session.providerProbeSource=sources[0];
+                if(session.providerPause.BeginProbe())session.providerProbe=progress;
                 jobs.Add(new(sources,RpgTranslationBatch.TranslateBudgeted(sources,prompts.Single,prompts.Batch,Provider,jobCancellation.Token,session.UsesRenpy,session.options.Syntax,doc.Terms,session.templates,progress:progress,bypassTemplates:bypassTemplates,dialogueContexts:contexts,standalone:s=>TranslationWorkspaceStore.WithTerms(doc,[s],currentSingle,currentBatch,session.options.Syntax),retryNamesSeparately:true,knownPages:knownPages,budget:session.requestBudget),foreground,jobCancellation,sources.ToDictionary(s=>s,s=>doc.Requests.GetValueOrDefault(s,""),StringComparer.Ordinal),doc.Terms,progress,contexts){Locale=session.SourceLocale,LocaleGeneration=ObserveLocale(),Lookahead=lookahead,Slots=sources.Where(reportedSlots.ContainsKey).ToDictionary(k=>k,k=>reportedSlots[k],StringComparer.Ordinal),SourcePaths=sources.ToDictionary(s=>s,s=>sourcePaths.GetValueOrDefault(s,foreground?"bridge.visible":"catalog"),StringComparer.Ordinal)});
             }
-            foreach(var waiting in awaitingNames)if(waiting.Foreground)visible.Enqueue(waiting.Source);else backlog.Enqueue(waiting.Source);
+            foreach(var waiting in awaitingNames)
+                if(waiting.Foreground)visible.Enqueue(waiting.Source);
+                else if(waiting.Preview)upcoming.Enqueue(waiting.Source);
+                else backlog.Enqueue(waiting.Source);
             // Dispatch current-screen work and apply ready results before
             // asking for another directory page. Pace pages without starving
             // them while the foreground is active; an in-flight IPC request

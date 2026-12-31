@@ -20,11 +20,24 @@ init 997 python hide:
             import json, re, struct
             app = os.environ.get('SteamAppId', '')
             if os.name != 'nt' or not re.match(r'^[1-9][0-9]{0,9}$', app): return
+            # Python 2's buffered update stream can seek on read -> write.
+            # A Windows named pipe is duplex but cannot seek. Keep the binary
+            # descriptor for both the payload and its one-byte acknowledgement.
+            def read_exact(fd, size):
+                chunks = []
+                while size:
+                    chunk = os.read(fd, size)
+                    if not chunk: raise IOError('Incomplete Steam launch data')
+                    chunks.append(chunk)
+                    size -= len(chunk)
+                return b''.join(chunks)
+
             try:
-                with open(r'\\.\pipe\fusion-steam-' + app, 'r+b', 0) as channel:
-                    size = struct.unpack('<I', channel.read(4))[0]
+                channel = os.open(r'\\.\pipe\fusion-steam-' + app, os.O_RDWR | os.O_BINARY)
+                try:
+                    size = struct.unpack('<I', read_exact(channel, 4))[0]
                     if not 0 < size <= 16384: return
-                    data = json.loads(channel.read(size).decode('utf-8'))
+                    data = json.loads(read_exact(channel, size).decode('utf-8'))
                     if not re.match(r'^fusion-rpg-[a-f0-9]{32}$', data.get('FUSION_RENPY_PIPE', '')): return
                     if not re.match(r'^[a-f0-9]{64}$', data.get('FUSION_RENPY_SECRET', '')): return
                     allowed = ['FUSION_RENPY_' + key for key in ('PIPE','SECRET','RECONNECT','TRANSLATION_START','STARTUP_FILE','CURSOR_LOG','DATA_LOG')]
@@ -33,8 +46,10 @@ init 997 python hide:
                     for key in allowed:
                         if key in data:
                             values[key] = data[key] if sys.version_info[0] >= 3 else data[key].encode(sys.getfilesystemencoding() or 'utf-8')
-                    channel.write(b'\x01')
-                    os.environ.update(values)
+                    if os.write(channel, b'\x01') != 1: return
+                finally:
+                    os.close(channel)
+                os.environ.update(values)
             except Exception: return
         try: text_type = unicode
         except NameError: text_type = str

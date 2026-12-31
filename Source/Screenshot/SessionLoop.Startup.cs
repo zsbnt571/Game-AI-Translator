@@ -37,7 +37,7 @@ internal sealed partial class RpgTranslationSession
             confirmedResourceLanguage=CatalogConfirmedLanguage.Manual(session.exe);
             catalogDone=!remote;
             remoteScan=new(!remote,0);
-            session.requestBudget.OnSend=keys=>session.pageEvidence.Sent(keys);
+            session.requestBudget.OnSend=keys=>{session.lineHistory.Submitted(keys);session.pageEvidence.Sent(keys);};
             session.requestBudget.OnDiscard=(reason,source)=>{session.presentation.Discard(reason,source);session.pageEvidence.Reply(source,false);session.pageEvidence.Problem("quality",source);};
             visibleStability=new VisibleTextStability(s=>session.presentation.Block("host.visible",s));
             observedStability=new VisibleTextStability(s=>session.presentation.Block("host.observed",s));

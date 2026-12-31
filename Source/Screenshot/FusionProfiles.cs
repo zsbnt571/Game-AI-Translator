@@ -34,6 +34,7 @@ internal sealed partial class FusionConfiguration
             File.Move(tmp,_path,true);
             State=FusionSecrets.Deserialize<FusionState>(File.ReadAllText(_path), _path);
             TranslationModelFallback.Configure(State);
+            FusionGameFolders.ConfigurationSaved(State);
         }
         finally{UnavailableCredentials.Forget(tmp);if(File.Exists(tmp))File.Delete(tmp);}
     }

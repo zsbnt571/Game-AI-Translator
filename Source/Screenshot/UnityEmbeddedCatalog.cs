@@ -11,16 +11,22 @@ namespace ScreenshotTranslationUiTester;
 internal static class UnityEmbeddedCatalog
 {
     private static readonly Regex TextField=new(@"(?:^m_?text$|dialog|speech|subtitle|caption|description|display.?name|localized|localised|(?:^|_)message$|^(?:m_?)?(?:storyText|narrativeText|dialogueText|desc|helpText|body|prompt|title|label|text|content|sentence)$)",RegexOptions.IgnoreCase|RegexOptions.Compiled);
-    private static readonly Regex CompoundCaption=new(@"(?:[a-z0-9](?:Text|Message|Line)s?|_(?i:texts?|messages?|lines?))\z",RegexOptions.CultureInvariant|RegexOptions.Compiled);
+    private static readonly Regex CompoundCaption=new(@"(?:(?i:^(?:m_?)?(?:quest|item|skill|objective|mission|tooltip|tutorial|achievement|option|choice|button|ability|effect|task|hint)_?(?:desc|prompt|help|hint|title|summary|details|instructions?|tooltip|caption|label))|[a-z0-9](?:Text|Message|Line)s?|_(?i:texts?|messages?|lines?))\z",RegexOptions.CultureInvariant|RegexOptions.Compiled);
     // These members store source code, shader properties or diagnostics even
     // when their serialized name ends in "Text" or "Message".
     private static readonly Regex TechnicalCaption=new(@"(?:^|_)(?:m_)?(?:script|shader|raw|diagnostic|debug|log)(?=Text|Message|Line)|(?:NoTranslationFound|MissingTranslation)(?:Text|Message)$",RegexOptions.CultureInvariant|RegexOptions.Compiled);
+    internal static bool LegacyDisplayField(string key,string value)
+    {
+        if(key.Length>120||value.Length is 0 or >6000||key.StartsWith("editor",StringComparison.OrdinalIgnoreCase)
+            ||key is "name" or "m_Name" or "label"||UnityTextResourceLanguageSelection.IsIdentifier(key)||TechnicalCaption.IsMatch(key))return false;
+        return (TextField.IsMatch(key)||UnityTextResourceLanguageSelection.IsTextField(key)||CompoundCaption.IsMatch(key))&&CaptionValue(value);
+    }
     private static bool CaptionValue(string value)
     {
         if(Regex.IsMatch(value,@"(?:^|\n)\s*@\w+(?:\s|$)|^_[\w]+$")||GameResourcePath.IsColorLiteral(value)||GameResourcePath.IsFile(value)||GameResourcePath.IsProgram(value))return false;
         return !Regex.IsMatch(value,@"^(?:[a-zA-Z]+[0-9]+|[\w]+_[\w]+|[a-z]+(?:[A-Z][A-Za-z0-9]*)+|(?:\w+[/\\])+\S+)$");
     }
-    private static readonly Regex AssetCandidate=new(@"(?:\.assets$|^level\d+$|^globalgamemanagers$|\.bundle$|\.unity3d$|\.assetbundle$|^cab-|^[a-f\d]{32}$)",RegexOptions.IgnoreCase|RegexOptions.Compiled);
+    private static readonly Regex AssetCandidate=new(@"(?:\.assets$|^level\d+$|^globalgamemanagers$|^mainData$|\.bundle$|\.unity3d$|\.assetbundle$|^cab-|^[a-f\d]{32}$)",RegexOptions.IgnoreCase|RegexOptions.Compiled);
     internal static RpgTextCatalogResult Read(string exe,CancellationToken cancellation)=>Read(exe,cancellation,SourceLanguageMode.Auto);
     internal static RpgTextCatalogResult Read(string exe,CancellationToken cancellation,ApiSettings settings)
     {
@@ -41,6 +47,7 @@ internal static class UnityEmbeddedCatalog
         bool textPhase=true;var visitedFiles=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var sourceHashes=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);string originAbsolute="";
         var selected=new UnityTextResourceLanguageSelection(sourceLanguage,preferredLanguage);
+        var companions=new List<UnityLocaleFiles.Pack>();
         var localizedTables=new UnityLocalizedTableSelection(sourceLanguage,preferredLanguage);
         var origins=new CatalogOrigins();var dialogue=new StaticDialogueContexts();string originFile="",originContainer="",originLocation="",originHash="",originContext="";
         UnityScanCheckpoint182? checkpoint=null;
@@ -97,7 +104,10 @@ internal static class UnityEmbeddedCatalog
             }
         });
         selected.Journal=checkpoint.Record;localizedTables.Journal=checkpoint.Record;dialogue.Journal=checkpoint.Record;
-        var manager=new AssetsManager();
+        // The manager belongs to this one game and is released at the end of
+        // the scan. Reuse its typed component layouts and asset index, never
+        // decoded values or a script lookup keyed only by a file-local path ID.
+        var manager=new AssetsManager{UseQuickLookup=true,UseTemplateFieldCache=true,UseMonoTemplateFieldCache=true};
         using var scriptShapes=new UnityScriptShape(Path.Combine(game.DataRoot,"Managed"));
         var nativeSources=Array.Empty<EmbeddedCatalogSource>();
         try
@@ -109,6 +119,7 @@ internal static class UnityEmbeddedCatalog
             {
                 cancellation.ThrowIfCancellationRequested();
                 if(File.Exists(types))try{manager.LoadClassDatabaseFromPackage(instance.file.Metadata.UnityVersion);}catch{Fail(identity,"资源版本不在类型数据库中",CatalogIssueKind.Unsupported);}
+                var scripts=new UnityScriptResolver(manager,instance);bool unresolvedHeader=false;int partialPages=0;
                 foreach(var asset in instance.file.AssetInfos)
                 {
                     cancellation.ThrowIfCancellationRequested();
@@ -122,14 +133,22 @@ internal static class UnityEmbeddedCatalog
                     try
                     {
                         originContainer=identity;originLocation="pathid:"+asset.PathId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                        var value=manager.GetBaseField(instance,asset);
-                        originContext=kind==114?UnityCatalogPlaceholder.Component(manager,instance,value):"";
+                        var value=UnityObjectReader.ReadObject(manager,instance,asset);
+                        originContext=kind==114?UnityCatalogPlaceholder.Component(scripts,value):"";
+                        // Cubism user-data tags are model parameters, not labels.
+                        // Keep separately observed text and ordinary UI components.
+                        if(kind==114 && originContext.EndsWith("|Live2D.Cubism.Framework.UserData|CubismUserDataTag",StringComparison.Ordinal))continue;
                         if(value.IsDummy||(kind==114&&value.Children.All(child=>child.FieldName is "m_GameObject" or "m_Enabled" or "m_Script" or "m_Name")))
                         {
-                            if(UnityBuiltinTextCatalog.TryRead(manager,instance,asset,value,out var builtinText))
+                            if(UnityBuiltinTextCatalog.TryRead(scripts,instance,asset,value,out var builtinText))
                             {selected.AddValue(identity+"#"+asset.PathId,null,builtinText);continue;}
-                            if(!value.IsDummy&&game.Backend=="Mono"&&scriptShapes.HasNoSerializedFields(manager,instance,value))continue;
-                            Fail(identity,"部分组件的字段结构尚未读出，不能据此判断没有文字",CatalogIssueKind.Unsupported);continue;
+                            if(!value.IsDummy&&game.Backend=="Mono"&&scriptShapes.HasNoSerializedFields(scripts,value))continue;
+                            if(!unresolvedHeader)
+                            {
+                                unresolvedHeader=true;
+                                Incomplete(identity,"部分组件的字段结构尚未读出，不能据此判断没有文字",CatalogIssueKind.Unsupported);
+                            }
+                            continue;
                         }
                         if(kind==114&&ReadLocalizedTable(value,localizedTables,cancellation,()=>Incomplete(identity,"文本字段层级超过本次读取上限")))continue;
                         if(kind==114&&ReadSharedTableMetadata(value,cancellation,reason=>Incomplete(identity,reason,CatalogIssueKind.Unsupported)))continue;
@@ -145,14 +164,18 @@ internal static class UnityEmbeddedCatalog
                         {
                             string name=value["m_Name"].AsString,body=value["m_Script"].AsString;
                             if(body.Length>StructuredResource181.MaxTextBytes)Incomplete(identity,"大型文本资源未展开");
-                            selected.Read(name,body,cancellation,(issueKind,reason)=>Fail(identity+"/"+name,reason,issueKind));
+                            selected.Read(name,body,cancellation,(issueKind,reason)=>
+                            {
+                                if(issueKind==CatalogIssueKind.Unsupported&&reason==UnityPageText.Incomplete){partialPages++;return;}
+                                Fail(identity+"/"+name,reason,issueKind);
+                            });
                         }
                         else
                         {
                             ReadSerializedFields(value,false,selected,identity+"#"+asset.PathId,cancellation,reason=>Incomplete(identity,reason));
                             if(kind==114&&game.Backend=="Mono")
                             {
-                                var displayFields=scriptShapes.DisplayFields(manager,instance,value,cancellation);
+                                var displayFields=scriptShapes.DisplayFields(scripts,value,cancellation);
                                 foreach(var child in value.Children.Where(c=>displayFields.Contains(c.FieldName)))ReadSerializedFields(child,true,selected,identity+"#"+asset.PathId,cancellation,reason=>Incomplete(identity,reason));
                             }
                         }
@@ -160,15 +183,35 @@ internal static class UnityEmbeddedCatalog
                     catch(Exception ex)when(ex is not OperationCanceledException and not OutOfMemoryException)
                     {Fail(identity,"部分文本对象解析失败（"+ex.GetType().Name+"），运行时继续补译",CatalogIssueKind.Failed);}
                 }
+                if(partialPages>0)Incomplete(identity,UiLanguage.FormatTemplate("有 {0} 份资源包含无法确认的对白页，已保留其余完整页面",partialPages),CatalogIssueKind.Unsupported);
                 checkpoint.Record(new("visit",[identity]));if(visitedFiles.Add(identity))fileCount++;
             }
+            string gameRoot=Path.GetDirectoryName(exe)!;
+            UnityLocaleFiles.Read(gameRoot,cancellation,pack=>
+            {
+                // Defer occurrences until locale selection. Six complete packs
+                // must not crowd out untagged asset and script provenance.
+                companions.Add(pack);
+                originFile="";
+                foreach(var (key,text) in pack.Rows)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    string value=text.Trim();
+                    if(key!=value&&UnityLocaleFiles.Display(value))
+                        selected.AddValue("sidecar/"+pack.Family,pack.Language,value,location:"/"+key);
+                }
+                if(UnityLocaleFiles.HasText(pack))GameNativeLocalization.Observe(exe,pack.Language,Path.GetRelativePath(gameRoot,pack.Path));
+                fileCount++;
+            },file=>Incomplete(Path.IsPathRooted(file)?Path.GetRelativePath(gameRoot,file):file,"文本文件未能读取",CatalogIssueKind.Incomplete));
+            originFile="";originAbsolute="";originHash="";
             string streaming=Path.Combine(game.DataRoot,"StreamingAssets");
-            if(Directory.Exists(streaming))foreach(var file in SafeFiles(streaming,cancellation,TraversalIncomplete).Where(p=>new[]{".json",".csv",".tsv",".txt",".ink",".yarn",".xml",".resx",".nani",".character",".story"}.Contains(Path.GetExtension(p),StringComparer.OrdinalIgnoreCase)))
+            if(Directory.Exists(streaming))foreach(var file in SafeFiles(streaming,cancellation,TraversalIncomplete).Where(p=>new[]{".json",".csv",".tsv",".txt",".ink",".yarn",".xml",".uxml",".resx",".nani",".character",".story"}.Contains(Path.GetExtension(p),StringComparer.OrdinalIgnoreCase)))
             {
                 cancellation.ThrowIfCancellationRequested();
                 if(checkpoint.Begin(file,"streaming",out int restoredFiles,cancellation)){fileCount+=restoredFiles;continue;}
                 try{using var sourceGuard=File.OpenRead(file);if(new FileInfo(file).Length>StructuredResource181.MaxTextBytes){Incomplete(Path.GetRelativePath(game.DataRoot,file),"大型文本文件未展开");continue;}originFile=Path.GetRelativePath(game.DataRoot,file);originContainer="";originLocation="";originContext="";originAbsolute=file;originHash="";selected.Read(Path.GetRelativePath(streaming,file),File.ReadAllText(file,new UTF8Encoding(false,true)),cancellation,(kind,reason)=>Fail(Path.GetRelativePath(game.DataRoot,file),reason,kind));fileCount++;checkpoint.Commit(file,1,cancellation);}catch(Exception ex)when(ex is IOException or DecoderFallbackException or UnauthorizedAccessException){Fail(Path.GetRelativePath(game.DataRoot,file),"文本文件未能读取");}
             }
+            using var legacy=new UnityV9Catalog(game.DataRoot,cancellation);
             var candidates=CandidateFiles(game.DataRoot,cancellation,TraversalIncomplete).ToArray();
             var textBundles=UnityAddressables181.TextBundles(game.DataRoot,candidates,cancellation,reason=>Incomplete("Addressables",reason,CatalogIssueKind.Incomplete));
             for(int phase=0;phase<2;phase++)
@@ -208,7 +251,31 @@ internal static class UnityEmbeddedCatalog
                     using var sourceGuard=File.OpenRead(file);
                     originFile=relative;originAbsolute=file;originHash="";
                     long size=new FileInfo(file).Length;if(size<20){Fail(relative,"资源头不完整，无法读取");continue;}
-                    using var probe=File.OpenRead(file);var header=new byte[8];int read=probe.Read(header,0,header.Length);probe.Position=0;
+                    using var probe=File.OpenRead(file);var header=new byte[20];int read=probe.Read(header,0,header.Length);probe.Position=0;
+                    if(game.Backend=="Mono"&&UnityV9Catalog.Header(header))
+                    {
+                        if(textPhase)
+                        {
+                            try
+                            {
+                                legacy.Read(file,probe,(id,type,path,text)=>
+                                {
+                                    originContainer=relative;originLocation="pathid:"+id;originContext=type;
+                                    selected.AddValue(relative+"#"+id,null,text,location:path);
+                                },(id,name,body)=>
+                                {
+                                    originContainer=relative;originLocation="pathid:"+id;originContext="";
+                                    selected.Read(name,body,cancellation,(kind,reason)=>Fail(relative+"/"+name,reason,kind));
+                                },reason=>Incomplete(relative,reason,CatalogIssueKind.Unsupported));
+                                if(visitedFiles.Add(relative))fileCount++;
+                            }
+                            catch(NotSupportedException){Incomplete(relative,"旧版资源的字段表格式尚未支持，运行时继续补译",CatalogIssueKind.Unsupported);}
+                        }
+                        // Legacy fields can depend on a sibling script table. Do not
+                        // reuse just this file's journal across catalogue changes.
+                        continue;
+                    }
+                    if(Path.GetFileName(file).Equals("mainData",StringComparison.OrdinalIgnoreCase))continue;
                     bool bundle=read>=7&&Encoding.ASCII.GetString(header,0,7).StartsWith("Unity",StringComparison.Ordinal);
                     if(bundle)
                     {
@@ -283,6 +350,17 @@ internal static class UnityEmbeddedCatalog
         userCancellation.ThrowIfCancellationRequested();
         var result=CompleteSelection(selected,localizedTables,sourceLanguage,fileCount,failures,readCompleted,issues,preferredLanguage);
         var admitted=result.Texts.ToHashSet(StringComparer.Ordinal);
+        foreach(var pack in companions.Where(p=>p.Language==result.SelectedLanguage))
+        {
+            string path=Path.GetRelativePath(Path.GetDirectoryName(exe)!,pack.Path);
+            foreach(var (key,raw) in pack.Rows)
+            {
+                userCancellation.ThrowIfCancellationRequested();
+                string text=raw.Trim();
+                if(text!=key&&admitted.Contains(text)&&UnityLocaleFiles.Display(text))
+                    origins.Add(new(text,path,"/"+key,pack.Hash,"unity-locale-table","unicode",Language:pack.Language));
+            }
+        }
         result=result with{Sources=scriptSources.Where(source=>admitted.Contains(source.Text)).ToArray(),
             Origins=origins.Items.Where(o=>admitted.Contains(o.Text)&&(o.Language.Length==0||o.Language==result.SelectedLanguage)).ToArray(),OriginsTruncated=origins.Truncated,
             DialogueContexts=dialogue.Finish(origins.Items,origins.Truncated||!result.ReadCompleted,
@@ -339,16 +417,34 @@ internal static class UnityEmbeddedCatalog
             SelectedLanguage=sourceLanguage==SourceLanguageMode.Mixed?"":chosen.Length>0?chosen:selected.SelectedLanguage,
             SkippedByLanguage=localizedTables.Excluded(otherTexts,excludedOther,chosen),TrustedSourceTexts=trusted,UnlocalizedSourceTexts=unlocalized};
     }
+    internal readonly record struct FieldHints(bool Container,bool Excluded,bool Display,bool Caption,string? Locale);
+    private static FieldHints Hints(UnityTextResourceLanguageSelection selected,string name)
+    {
+        if(selected.FieldNames.TryGetValue(name,out var match))return match;
+        var hints=new FieldHints(UnityTextResourceLanguageSelection.IsActionContainer(name),
+            UnityTextResourceLanguageSelection.IsIdentifier(name)||name.Equals("name",StringComparison.OrdinalIgnoreCase)||name.Equals("m_Name",StringComparison.OrdinalIgnoreCase),
+            TextField.IsMatch(name)||UnityTextResourceLanguageSelection.IsTextField(name)||name is "Languages" or "m_Localized",
+            CompoundCaption.IsMatch(name)&&!TechnicalCaption.IsMatch(name),UnityTextResourceLanguageSelection.Locale(name));
+        if(selected.FieldNames.Count<8192&&name.Length<=256)selected.FieldNames[name]=hints;
+        return hints;
+    }
     internal static void ReadSerializedFields(AssetTypeValueField value,bool context,UnityTextResourceLanguageSelection selected,string family,CancellationToken cancellation,Action<string> incomplete)
     {
-        int nodes=0;
+        const int branchBudget=600000, leafBudget=2200000;
+        int nodes=0, leaves=0;
         var seen=new HashSet<AssetTypeValueField>(ReferenceEqualityComparer.Instance);
         void Visit(AssetTypeValueField field,bool context,string family,string? locale=null,int depth=0,bool referenceRoot=false,string path="",bool actionContext=false,bool localeField=false,bool captionArray=false,bool scriptLabel=false)
         {
-            cancellation.ThrowIfCancellationRequested();if(++nodes>200000){incomplete("文本字段数量超过本次读取上限");return;}if(depth>64){incomplete("文本字段层级超过本次读取上限");return;}if(field.IsDummy||!seen.Add(field))return;
+            cancellation.ThrowIfCancellationRequested();if(++nodes>branchBudget||leaves>leafBudget){incomplete("文本字段数量超过本次读取上限");return;}if(depth>64){incomplete("文本字段层级超过本次读取上限");return;}if(field.IsDummy||!seen.Add(field))return;
+            // Numeric leaves (animation curves, vertices, colours, etc.) have
+            // no strings. Bound numeric work separately, including arrays of
+            // vectors, so a curve cannot exhaust the dialogue budget.
+            if(field.TemplateField.ValueType is not (AssetValueType.String or AssetValueType.ManagedReferencesRegistry)
+                &&field.Children.Count==0){nodes--;leaves++;return;}
             string name=field.TemplateField.Name;
             if(actionContext&&UnityTextResourceLanguageSelection.IsActionArguments(name))return;
-            actionContext|=UnityTextResourceLanguageSelection.IsActionContainer(name);
+            var hints=Hints(selected,name);
+            actionContext|=hints.Container;
             // SerializeReference objects live in Value, not Children. Traverse
             // decoded data only; never load or instantiate a game script type.
             if(field.TemplateField.ValueType==AssetValueType.ManagedReferencesRegistry)
@@ -358,15 +454,15 @@ internal static class UnityEmbeddedCatalog
                 foreach(var reference in registry.references)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if(nodes>=200000){incomplete("文本字段数量超过本次读取上限");break;}
+                    if(nodes>=branchBudget||leaves>leafBudget){incomplete("文本字段数量超过本次读取上限");break;}
                     if(reference.data is {IsDummy:false} data)Visit(data,false,family,locale,depth+1,true,path+"/managed-reference:"+reference.rid,actionContext,scriptLabel:reference.type?.ClassName?.Contains("Label",StringComparison.OrdinalIgnoreCase)==true);
                 }
                 return;
             }
-            bool excluded=!referenceRoot&&(UnityTextResourceLanguageSelection.IsIdentifier(name)||name.Equals("name",StringComparison.OrdinalIgnoreCase)||name.Equals("m_Name",StringComparison.OrdinalIgnoreCase));
-            locale=(localeField?UnityTextResourceLanguageSelection.Locale(name):null)??locale;
-            bool textContext=!referenceRoot&&!excluded&&(context||TextField.IsMatch(name)||UnityTextResourceLanguageSelection.IsTextField(name)||name is "Languages" or "m_Localized"||localeField);
-            bool caption=!excluded && !actionContext && (CompoundCaption.IsMatch(name) && !TechnicalCaption.IsMatch(name) && !(scriptLabel && name.Equals("labelText",StringComparison.OrdinalIgnoreCase))||captionArray && name is ("Array" or "data"));
+            bool excluded=!referenceRoot&&hints.Excluded;
+            locale=(localeField?hints.Locale:null)??locale;
+            bool textContext=!referenceRoot&&!excluded&&(context||hints.Display||localeField);
+            bool caption=!excluded && !actionContext && (hints.Caption && !(scriptLabel && name.Equals("labelText",StringComparison.OrdinalIgnoreCase))||captionArray && name is ("Array" or "data"));
             if(field.TemplateField.ValueType==AssetValueType.String)
             {
                 string value=field.AsString;
@@ -375,9 +471,26 @@ internal static class UnityEmbeddedCatalog
                 return;
             }
             if(excluded)return;
-            var paired=UnityTextResourceLanguageSelection.PairedStringFields(field.Children.Where(child=>child.TemplateField.ValueType==AssetValueType.String).Select(child=>child.TemplateField.Name));
-            foreach(var child in field.Children.Where(child=>child.TemplateField.ValueType==AssetValueType.String&&new[]{"sourceLanguage","originalLanguage","baseLanguage"}.Contains(child.TemplateField.Name,StringComparer.OrdinalIgnoreCase)))
-                selected.SetOriginalLanguage(family,child.AsString);
+            bool strings=false,branch=false;
+            foreach(var child in field.Children)
+            {
+                if(child.TemplateField.ValueType==AssetValueType.String)
+                {
+                    strings=true;
+                    var n=child.TemplateField.Name;
+                    if(n.Equals("sourceLanguage",StringComparison.OrdinalIgnoreCase)||
+                        n.Equals("originalLanguage",StringComparison.OrdinalIgnoreCase)||
+                        n.Equals("baseLanguage",StringComparison.OrdinalIgnoreCase))
+                        selected.SetOriginalLanguage(family,child.AsString);
+                }
+                else if(child.Children.Count>0||child.TemplateField.ValueType==AssetValueType.ManagedReferencesRegistry)branch=true;
+            }
+            if(!strings&&!branch)
+            {
+                if(field.Children.Count>leafBudget-leaves){leaves=leafBudget+1;incomplete("文本字段数量超过本次读取上限");return;}
+                leaves+=field.Children.Count;return;
+            }
+            var paired=strings?UnityTextResourceLanguageSelection.PairedStringFields(field.Children.Where(child=>child.TemplateField.ValueType==AssetValueType.String).Select(child=>child.TemplateField.Name)):null;
             static bool LocaleField(AssetTypeValueField child)
             {
                 string name=child.FieldName.TrimStart('_');
@@ -393,14 +506,24 @@ internal static class UnityEmbeddedCatalog
                     v.TemplateField.ValueType==AssetValueType.String && v.FieldName.Equals("enumValueName",StringComparison.OrdinalIgnoreCase));
                 if(key!=null)locale=UnityTextResourceLanguageSelection.DeclaredLocale(key.AsString);
             }
-            bool localeColumns=StructuredResource181.LocaleColumns(field.Children.Select(c=>c.FieldName));
+            bool localeColumns=false;
+            if(field.Children.Count>=2)
+            {
+                string? first=null;
+                foreach(var child in field.Children)
+                {
+                    if(Hints(selected,child.FieldName).Locale is not {} code)continue;
+                    if(first!=null&&first!=code){localeColumns=true;break;}
+                    first=code;
+                }
+            }
             int index=0;foreach(var child in field.Children)
             {
                 if(LocaleField(child)||actionContext&&UnityTextResourceLanguageSelection.IsActionArguments(child.TemplateField.Name)){index++;continue;}
-                if(paired.TryGetValue(child.TemplateField.Name,out bool original)&&child.TemplateField.ValueType==AssetValueType.String)
+                if(paired is not null&&paired.TryGetValue(child.TemplateField.Name,out bool original)&&child.TemplateField.ValueType==AssetValueType.String)
                 {if(original)selected.AddValue(family,null,child.AsString,true,path+"/"+child.FieldName);else if(locale is not null)selected.AddValue(family,locale,child.AsString,location:path+"/"+child.FieldName);continue;}
-                if(nodes>=200000){incomplete("文本字段数量超过本次读取上限");break;}
-                Visit(child,textContext,family,locale,depth+1,path:path+"/"+child.FieldName+"["+index+++"]",actionContext:actionContext,localeField:localeColumns&&UnityTextResourceLanguageSelection.Locale(child.FieldName) is not null,captionArray:caption,scriptLabel:scriptLabel);
+                if(nodes>=branchBudget||leaves>leafBudget){incomplete("文本字段数量超过本次读取上限");break;}
+                Visit(child,textContext,family,locale,depth+1,path:path+"/"+child.FieldName+"["+index+++"]",actionContext:actionContext,localeField:localeColumns&&Hints(selected,child.FieldName).Locale is not null,captionArray:caption,scriptLabel:scriptLabel);
             }
         }
         Visit(value,context,family);

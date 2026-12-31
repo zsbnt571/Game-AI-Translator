@@ -52,6 +52,10 @@ internal sealed partial class NativeGameLibraryGrid
         else{Font=font;fontPixelHeight=font.Height;DeviceDpi=dpi;Reflow();}
     }
     private void Invalidate() => wpfCanvas?.InvalidateVisual();
+    private void RefreshVisibleCards()
+    {
+        if(wpfCanvas?.TryRefreshCards()!=true)Invalidate();
+    }
 
     // O(visible rows), including overscan. BoundsFor remains the shared source of
     // truth for rendering, hit testing, box selection and keyboard navigation.
@@ -64,16 +68,17 @@ internal sealed partial class NativeGameLibraryGrid
             for(int i=ListIndexAt(relative);i<tiles.Length;i++){var bounds=BoundsFor(i);if(bounds.Top>viewport.Bottom)break;if(bounds.IntersectsWith(viewport))yield return i;}
             yield break;
         }
-        var cell = Cell;
+        int cardColumns = Columns;
+        var cell = CellFor(cardColumns);
         int stride = ShelfMode ? cell.Width + S(12) : cell.Height + S(12);
         int start = ShelfMode ? viewport.Left + scrollOffset.X - S(2+HorizontalInset) : viewport.Top + scrollOffset.Y - S(3) - (pageScrollEnabled?pageLeadingHeight:0);
         int end = ShelfMode ? viewport.Right + scrollOffset.X : viewport.Bottom + scrollOffset.Y - (pageScrollEnabled?pageLeadingHeight:0);
         int firstRow = Math.Max(0, (int)Math.Floor(start / (double)Math.Max(1, stride)));
         int lastRow = Math.Max(firstRow, end / Math.Max(1, stride));
-        int columns = ShelfMode ? 1 : Columns;
+        int columns = ShelfMode ? 1 : cardColumns;
         int first = Math.Min(tiles.Length, firstRow * columns);
         int last = Math.Min(tiles.Length - 1, (lastRow + 1) * columns - 1);
-        for (int i = first; i <= last; i++) if (BoundsFor(i).IntersectsWith(viewport)) yield return i;
+        for (int i = first; i <= last; i++) if (CardBounds(i,cardColumns,cell).IntersectsWith(viewport)) yield return i;
     }
 
     private sealed partial class WpfLibraryCanvas : W.FrameworkElement, IFluencyCardView
@@ -135,7 +140,8 @@ internal sealed partial class NativeGameLibraryGrid
             Loaded += (_, _) => WpfFluencyRecorder.CardsChanged(); Unloaded += (_, _) => WpfFluencyRecorder.CardsChanged();
             wheelMotion = new(() => grid.ScrollValue, () => grid.ScrollMaximum,
                 offset => grid.SetScrollValue((int)Math.Round(offset), animated: true));
-            AddVisualChild(cardsVisual);
+            cardsViewport.Children.Add(cardsVisual);
+            AddVisualChild(cardsViewport);
             localRaised.Children.Add(raisedVisual);
             localRaised.Children.Add(selectionVisual);
             AddVisualChild(localRaised);
@@ -273,30 +279,55 @@ internal sealed partial class NativeGameLibraryGrid
                 var empty=grid.pageScrollEnabled?new W.Rect(0,(grid.pageLeadingHeight-grid.scrollOffset.Y)/Scale,grid.ContentViewport.Width/Scale,grid.PageContentHeight/Scale):new W.Rect(0,0,ActualWidth,ActualHeight);
                 Text(dc, UiLanguage.Text(grid.EmptyText), empty, p.SecondaryText, center: true, multiline: true);
             }
+            RenderCards(reuse:false);
+        }
+
+        internal bool TryRefreshCards()
+        {
+            // A model change calls InvalidateVisual, which also invalidates arrange.
+            // Never let a scroll or image completion overtake that paint, a resize,
+            // or a new set of tiles. Individual image changes replace tile records.
+            if(!IsArrangeValid || !IsMeasureValid || grid.tiles.Length==0 ||
+                paintedTiles!=grid.tiles || paintedViewport!=grid.ViewportSize)return false;
+            RenderCards(reuse:true);
+            return true;
+        }
+
+        private void RenderCards(bool reuse)
+        {
             var visible = grid.VisibleTileIndices(grid.ContentViewport).ToArray();
-            SyncCardLayers(visible);
+            SyncCardLayers(visible,reuse);
             visibleCoverRasters.Clear();
             foreach(int index in visible)visibleCoverRasters.Add(drawings.GetValue(grid.tiles[index], _ => new TileDrawing()));
-            foreach(int index in visible)PaintCard(index);
-            using var overlay=adornmentsVisual.RenderOpen();
+            foreach(int index in visible)
+            {
+                if(!cardLayers[index].NeedsPaint)continue;
+                PaintCard(index);
+                DrawRim(index);
+            }
+            UpdateRunningAnimation();
             UpdateSelectionDrawing();
-
+            DrawScrollBar();
+            // Decoding happens on the worker and is bounded to the viewport.
+            grid.QueueTileImages();
+            QueueCoverPrewarm();
+        }
+        internal void DrawScrollBar()
+        {
+            using var overlay=adornmentsVisual.RenderOpen();
             if (grid.HasScrollBar)
             {
+                var p=grid.Palette;
                 var thumb = Rect(grid.ScrollThumb); double thickness = grid.scrollDragging || grid.scrollHover ? 6 : 4;
                 var ink = grid.ShelfMode ? new W.Rect(thumb.X, thumb.Y + (thumb.Height - thickness) / 2, thumb.Width, thickness)
                     : new W.Rect(thumb.X + (thumb.Width - thickness) / 2, thumb.Y, thickness, thumb.Height);
                 overlay.DrawRoundedRectangle(Brush(Color.FromArgb(grid.scrollDragging ? 230 : grid.scrollHover ? 185 : 115, p.SecondaryText)), null, ink, thickness / 2, thickness / 2);
             }
-            // Decoding happens on the worker and is bounded to the viewport.
-            grid.QueueTileImages();
-            QueueCoverPrewarm();
-            RebuildRunningOverlay();
         }
         private void DrawTileAt(WM.DrawingContext dc,int i,int presentation,LibraryBorderProfile profile)
         {
             var p=grid.Palette;
-            var tile = grid.tiles[i]; var r = Rect(grid.BoundsFor(i));
+            var tile = grid.tiles[i]; var r = cardLayers[i].LocalBounds;
             var holder = drawings.GetValue(tile, _ => new TileDrawing());
             bool selected = grid.selection.Contains(tile.Game.Id), running = grid.runningPaths.Contains(tile.Game.ExePath);
             bool decorated=profile.HasColoredRim;
@@ -336,13 +367,13 @@ internal sealed partial class NativeGameLibraryGrid
             dc.PushClip(new WM.RectangleGeometry(contentBounds,contentRadius,contentRadius));
             if (holder.UsesCoverRaster)
             {
-                dc.PushTransform(new WM.TranslateTransform(r.X, r.Y)); dc.DrawDrawing(holder.CardDrawing); dc.Pop();
+                dc.DrawDrawing(holder.CardDrawing);
                 DrawPlacedCover(dc, holder, r);
             }
-            dc.PushTransform(new WM.TranslateTransform(r.X, r.Y)); dc.DrawDrawing(holder.Drawing);
+            dc.DrawDrawing(holder.Drawing);
 
             DrawBatchSelection(dc,selected);
-            dc.Pop();dc.Pop();
+            dc.Pop();
             if(running||grid.screenPaths.Contains(tile.Game.ExePath))DrawStatus(dc,r,grid.screenPaths.Contains(tile.Game.ExePath));
         }
         private void DrawBatchSelection(WM.DrawingContext dc,bool selected)

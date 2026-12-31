@@ -26,13 +26,13 @@ internal static class UnityCatalogPlaceholder
     {"UnityEngine.UI|UnityEngine.UI|Text","Unity.TextMeshPro|TMPro|TextMeshProUGUI","Unity.TextMeshPro|TMPro|TextMeshPro",
      "Elringus.Naninovel.Runtime|Naninovel.UI|RevealableUIText","Elringus.Naninovel.Runtime|Naninovel.UI|RevealableTMProText",
      "Elringus.Naninovel.Runtime|Naninovel.UI|NaninovelTMProText"};
-    internal static string Component(AssetsManager manager,AssetsFileInstance file,AssetTypeValueField basic)
+    internal static string Component(UnityScriptResolver scripts,AssetTypeValueField basic)
     {
         if(basic.IsDummy||!basic.Children.Any(c=>c.FieldName=="m_Script"))return "";
         try
         {
-            var script=manager.GetExtAsset(file,basic["m_Script"]).baseField;
-            if(script.IsDummy)return "";
+            var script=scripts.Resolve(basic);
+            if(script is null||script.IsDummy)return "";
             return script["m_AssemblyName"].AsString.Replace(".dll","",StringComparison.Ordinal)+"|"+script["m_Namespace"].AsString+"|"+script["m_ClassName"].AsString;
         }
         catch(Exception ex)when(ex is not OperationCanceledException and not OutOfMemoryException){return "";}

@@ -172,6 +172,27 @@ internal static class UnrealPreparationCatalog
         if(data.TryGetProperty("errors",out var errors)&&errors.ValueKind==JsonValueKind.Array&&errors.GetArrayLength()>0)
             issues.Add(new(CatalogIssueKind.Failed,"Unreal "+version,"提取器报告了资源读取错误，原始目录保留。"));
         int deferred=data.TryGetProperty("displaySources",out var displayRows)&&displayRows.ValueKind==JsonValueKind.Array?displayRows.GetArrayLength():0;
+        if(deferred is >0 and <=100000 && data.TryGetProperty("dialogueSources",out var dialogueRows) &&
+            dialogueRows.ValueKind==JsonValueKind.Array && dialogueRows.GetArrayLength()<=20000)
+        {
+            var visible=displayRows.EnumerateArray().Where(t=>t.ValueKind==JsonValueKind.String)
+                .Select(t=>t.GetString()!).ToHashSet(StringComparer.Ordinal);
+            foreach(var item in dialogueRows.EnumerateArray())
+            {
+                token.ThrowIfCancellationRequested();
+                if(item.ValueKind!=JsonValueKind.Object||origins.Count>=100000)continue;
+                string text=String(item,"text"),file=String(item,"file"),hash=String(item,"hash");
+                if(text.Length is <12 or >1200||!text.Any(char.IsLetter)||text.Any(c=>char.IsControl(c)&&c is not ('\n' or '\r' or '\t'))||
+                   text.IndexOfAny(['_','=','{','}','%','@','$','|','[',']','<','>','/','\\'])>=0||
+                   file.Length is 0 or >1024||file.Any(char.IsControl)||file.Contains("..")||
+                   !(file.EndsWith(".uasset",StringComparison.OrdinalIgnoreCase)||file.EndsWith(".uexp",StringComparison.OrdinalIgnoreCase))||
+                   hash.Length!=64||!hash.All(Uri.IsHexDigit)||!item.TryGetProperty("index",out var pos)||
+                   pos.ValueKind!=JsonValueKind.Number||!pos.TryGetInt32(out int index)||index<1||
+                   texts.Contains(text)||!visible.Remove(text))continue;
+                origins.Add(new(text,file,"FString #"+index,hash,"unreal-dialogue-candidate",Container:"Unreal "+version));
+                texts.Add(text);preparable.Add(text);deferred--;
+            }
+        }
         if(deferred>0)issues.Add(new(CatalogIssueKind.Incomplete,"Unreal "+version,"另有显示候选文本需在游戏中确认身份，本次不整批预译。"));
         if(texts.Count==0)issues.Add(new(CatalogIssueKind.Incomplete,"Unreal "+version,"尚未读到带定位身份的原文，不代表游戏没有可翻译文字。"));
         // Keep diagnostic candidates searchable without submitting executable strings or unknown origins to the provider.
@@ -249,12 +270,18 @@ internal static class UnrealPreparationCatalog
     }
     private static Pack? Match(Dictionary<string,Pack> group,string locale)
     {
+        string requested=locale;
         while(locale.Length>0)
         {
             if(group.TryGetValue(locale,out var pack))return pack;
             int cut=locale.LastIndexOf('-');if(cut<0)break;locale=locale[..cut];
         }
-        return null;
+        // Never silently switch territories or Chinese scripts. Only
+        // broaden a parent language that did not name a specific region.
+        if(requested.Length is not (2 or 3)||requested.Equals("zh",StringComparison.OrdinalIgnoreCase))return null;
+        var children=group.Values.Where(p=>p.Locale.StartsWith(requested+"-",StringComparison.OrdinalIgnoreCase))
+            .Take(2).ToArray();
+        return children.Length==1?children[0]:null;
     }
     internal static string PreferredLocale(string exe,ApiSettings settings)
     {

@@ -4,6 +4,21 @@
 function createFusionNovelTranslation(g, engine) {
     'use strict';
     let enabled=false, epoch=0, cache=new Map(), outputs=new Set(), pending=new Set(), queue=[], retry=new Map();
+    let menuLabels=Object.create(null),menuHits=[],seenLabels=new Set();
+    function receiveLabels(rows){
+        menuLabels=Object.create(null);menuHits=[];seenLabels.clear();
+        if(rows&&typeof rows==='object')for(const k of Object.keys(rows).slice(0,512)){
+            if(k.length<=128&&typeof rows[k]==='string'&&rows[k]&&rows[k].length<=256)menuLabels[k]=rows[k];
+        }
+    }
+    function menuLabel(source,record){
+        if(!enabled||!source||source.length>128)return;
+        const label=source.trim(),index=label.replace(/[！-～]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xfee0)).toLowerCase();
+        const translated=menuLabels[index];
+        if(!translated)return;
+        if(record&&!seenLabels.has(source)&&seenLabels.size<96){seenLabels.add(source);menuHits.push(source);}
+        return source.slice(0,source.indexOf(label))+translated+source.slice(source.indexOf(label)+label.length);
+    }
     const hooks=[], nodes=new Map(), attributes=new Map(), dirty=new Set(), settling=new Set();
     let observer=null, observedBody=null, installed=false, applied=0, walk=null, scanAgain=false;
     let watchedFonts=null;
@@ -54,6 +69,94 @@ function createFusionNovelTranslation(g, engine) {
     }
     function characterText(surface,source,identity){return characters?characters.render(surface,source,identity,()=>ordinary(source),()=>text(source)):text(source);}
     let currentLayer=null;
+    // A paused script can advance or change scene. Retain only weakly
+    // referenced page owners. Never apply old offsets to replacement nodes.
+    let dormantPages=new WeakMap(),nextLines=[];
+    // Tyrano's classic renderer replaces the nested glyph spans with each
+    // append. A [resetfont] then moves current_span to a new sibling while
+    // previous sentences remain visible. Own only layers seen by showMessage.
+    const spokenLayers=new WeakSet();
+    function messageOwner(layer){
+        const p=layer&&layer.parentElement;
+        if(!p||p.tagName!=='P'||!p.closest)return null;
+        return p.closest('.message_inner');
+    }
+    function readableChild(child,plain){
+        return child&&child.nodeType===1&&child.tagName==='SPAN'&&
+            child.textContent===plain&&child.querySelector&&!child.querySelector('a,button,input,img,svg,canvas,ruby');
+    }
+    // Track a slot only while this same message element is being extended.
+    // Never search for text elsewhere (history, hidden pages, later scenes).
+    function bindSpan(el,row){
+        const layer=row.layer;
+        if(!messageOwner(layer)||!layer.childNodes||layer.childNodes.length>256||el===layer)return;
+        const i=Array.prototype.indexOf.call(layer.childNodes,el);
+        if(i>=0){row.slot=i;row.siblings=layer.childNodes.length;}
+    }
+    function rebindSpans(){
+        for(const [el,row] of characterNodes){
+            const layer=row.layer;
+            if(row.slot===undefined||!layer||layer.isConnected===false||inside(layer,el)||
+                layer.childNodes.length<=row.siblings||layer.childNodes.length>256)continue;
+            const copy=layer.childNodes[row.slot];
+            if(characterNodes.has(copy)||!readableChild(copy,row.shown))continue;
+            characterNodes.delete(el);
+            row.edits=null;row.finished=null;
+            characterNodes.set(copy,row);
+            bindSpan(copy,row);
+            if(currentLayer===el)currentLayer=copy;
+        }
+    }
+    function resumeLivePage(){
+        const owner=g.TYRANO&&g.TYRANO.kag;
+        if(!owner||!enabled)return;
+        let layer;
+        try{layer=nativeLayer(owner);}catch(_){return;}
+        const ownerLayer=messageOwner(layer)||layer;
+        const rows=ownerLayer&&dormantPages.get(ownerLayer);
+        if(!rows)return;
+        dormantPages.delete(ownerLayer);
+        for(const entry of rows){
+            const el=entry.element,row=entry.row;
+            if(!pageVisible(el,row)||el.textContent!==entry.original||!entry.original||
+                entry.original!==row.source.replace(/\n/g,'')||!inside(el,entry.first)||!inside(el,entry.last))continue;
+            row.shown=row.source;row.finished=null;row.surface='tyrano-'+(++characterSerial);
+            characterNodes.set(el,row);currentLayer=el;
+            if(row.identity)characterText(row.surface,row.source,row.identity);else text(row.source);
+        }
+    }
+    function rememberLivePage(){
+        if(characterNodes.size)dormantPages=new WeakMap();
+        for(const [element,row] of characterNodes){
+            restoreCharacterNode(element,row);
+            if(!pageVisible(element,row)||(row.kag.stat||{}).is_adding_text)continue;
+            const parts=pageNodes(element).filter(p=>p.node);if(!parts.length)continue;
+            const owner=messageOwner(row.layer)||row.layer;
+            const list=dormantPages.get(owner)||[];
+            list.push({element,row,first:parts[0].node,last:parts[parts.length-1].node,original:element.textContent});
+            dormantPages.set(owner,list);
+        }
+        nextLines=[];
+    }
+    // Use already parsed, passive tokens only. A control transfer, conditional,
+    // macro, choice or script ends the prediction window. Never evaluate pm.
+    function tyranoAhead(owner,source){
+        const f=owner.ftag,tags=f&&f.array_tag,index=f&&f.current_order_index;
+        nextLines=[];
+        if(!Array.isArray(tags)||!Number.isInteger(index)||index<0||index>=tags.length)return;
+        const here=tags[index];
+        if(!here||here.name!=='text'||!here.pm||here.pm.val!==source)return;
+        let length=0;
+        for(let i=index+1;i<tags.length&&i<=index+64&&nextLines.length<10;i++){
+            const tag=tags[i],pm=tag&&tag.pm;
+            if(!tag||pm&&pm.cond)break;
+            if(['r','l','p','cm','ct','er','chara_ptext','font','resetfont','delay','resetdelay','wait'].includes(tag.name))continue;
+            if(tag.name!=='text'||!pm||typeof pm.val!=='string')break;
+            const value=pm.val;
+            if(!valid(value)||value.length>800||/^[&%]|[<>]/.test(value)||(length+=value.length)>3200)break;
+            if(value!==source&&!cache.has(key(value))&&!pending.has(key(value))&&!nextLines.includes(value))nextLines.push(value);
+        }
+    }
     function nativeLayer(owner){
         const layer=owner.getMessageInnerLayer&&owner.getMessageInnerLayer();
         const spans=layer&&layer.find&&layer.find('.current_span');
@@ -66,7 +169,13 @@ function createFusionNovelTranslation(g, engine) {
     }
     function pageVisible(element,row){
         const stat=row.kag.stat||{};
-        if(stat.is_hide_message||element.isConnected===false||nativeLayer(row.kag)!==element)return false;
+        const active=nativeLayer(row.kag);
+        if(stat.is_hide_message||element.isConnected===false||!active||!inside(row.layer,element))return false;
+        if(active!==row.layer){
+            const owner=messageOwner(active);
+            if(!owner||messageOwner(row.layer)!==owner||active.parentElement!==row.layer.parentElement||
+                !spokenLayers.has(row.layer))return false;
+        }
         for(let p=element;p;p=p.parentElement)if(p.hidden||p.style&&(p.style.display==='none'||p.style.visibility==='hidden'))return false;
         return true;
     }
@@ -89,18 +198,40 @@ function createFusionNovelTranslation(g, engine) {
         row.edits=null;
     }
     function refreshCharacters(){
+        rebindSpans();
         for(const [element,row] of characterNodes){
             if(!pageVisible(element,row)||element.textContent===""&&!(row.kag.stat||{}).is_adding_text){
                 if(characters)characters.release(row.surface);
                 restoreCharacterNode(element,row);characterNodes.delete(element);if(currentLayer===element)currentLayer=null;continue;
             }
             if(row.kag.stat&&row.kag.stat.is_adding_text)continue;
+            if(element===row.layer&&messageOwner(element)&&readableChild(element.lastChild,row.shown)){
+                // A build can create the entire glyph span after showMessage
+                // returns. Transfer ownership only after exact text is present.
+                const child=element.lastChild;
+                characterNodes.delete(element);characterNodes.set(child,row);bindSpan(child,row);
+                if(currentLayer===element)currentLayer=child;
+                continue;
+            }
             if(row.edits&&row.edits.some(edit=>!inside(element,edit.node)||edit.node.nodeValue!==edit.value)){
                 restoreCharacterNode(element,row);characterNodes.delete(element);if(currentLayer===element)currentLayer=null;continue;
             }
             const first=row.finished==null;if(first)row.finished=Date.now();
             const wanted=row.identity?characterText(row.surface,row.source,row.identity):ordinary(row.source);
             if(first&&pages.length<512)pages.push({result:'observedFinish',text:row.source,ready:wanted!==undefined&&wanted!==row.source});
+            if(first&&row.shown!==row.source&&!row.edits){
+                // Cached translations were painted by the engine itself.
+                // Remember a reversible representation without recreating
+                // sprites, interrupting typewriter timing or losing ruby tags.
+                const originalLines=row.source.split('\n'),renderedLines=row.shown.split('\n');
+                const groups=[[]];
+                for(const part of pageNodes(element)){if(part.br)groups.push([]);else groups[groups.length-1].push(part);}
+                if(groups.length===renderedLines.length&&originalLines.length===groups.length&&groups.every((line,i)=>
+                    line.every(part=>!part.ruby)&&line.map(p=>p.original).join('')===renderedLines[i]&&(!originalLines[i]||line.length))){
+                    row.edits=[];
+                    groups.forEach((line,i)=>line.forEach((p,n)=>row.edits.push({node:p.node,original:n?'':originalLines[i],value:p.original})));
+                }
+            }
             if(wanted===undefined||row.shown===wanted)continue;
             if(wanted===row.source){restoreCharacterNode(element,row);row.shown=row.source;continue;}
             if(row.edits)restoreCharacterNode(element,row);
@@ -277,12 +408,18 @@ function createFusionNovelTranslation(g, engine) {
             // Never put translated data into the engine's shared script/save object.
             if(changed!==value[field])args[index]=Object.assign(Object.create(Object.getPrototypeOf(value)),value,{[field]:changed});
         }else if(!field){
-            const replacement=text(value);
-            if(index===4&&drawingLabel&&drawingLabel.renderer===this&&valid(value)){
-                drawingLabel.source=key(value);
-                drawingLabel.translated=replacement!==value;
+            // Static VN Maker controls can use the same localized records as
+            // message boxes. Preserve keys and metadata on a temporary draw.
+            const record=engine==='vnmaker'&&value&&typeof value==='object'&&!Array.isArray(value)&&
+                Object.prototype.hasOwnProperty.call(value,'defaultText')&&typeof value.defaultText==='string'&&
+                (Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null);
+            const source=record?value.defaultText:value;
+            const replacement=text(source);
+            if(index===4&&drawingLabel&&drawingLabel.renderer===this&&valid(source)){
+                drawingLabel.source=key(source);
+                drawingLabel.translated=replacement!==source;
             }
-            args[index]=replacement;
+            args[index]=record?(replacement===source?value:Object.assign(Object.create(Object.getPrototypeOf(value)),value,{defaultText:replacement})):replacement;
             if(index===4&&engine==='vnmaker'&&replacement!==value&&typeof value==='string'&&value.includes('\n'))
                 args[index]=wrappedBody(this,replacement,0);
         }
@@ -371,7 +508,21 @@ function createFusionNovelTranslation(g, engine) {
                 // Only the authored presentation tags have an unambiguous visible source.
                 const plain=typeof native==='string'?native.replace(/<r[tp]>[\s\S]*?<\/r[tp]>/gi,'').replace(/<br\s*\/?\s*>/gi,'\n').replace(/<\/?(?:ruby|rb)>/gi,''):native;
                 const source=typeof plain==='string'&&plain.indexOf('<')<0?plain:native;
-                if(currentLayer){const old=characterNodes.get(currentLayer);if(old){restoreCharacterNode(currentLayer,old);if(characters)characters.release(old.surface);}characterNodes.delete(currentLayer);currentLayer=null;}
+                // Newer Tyrano builds append a complete message in a child
+                // span, then add a BR and another span for the next [r] line.
+                // Keep earlier lines alive while the next one is revealing.
+                if(enabled)tyranoAhead(owner,source);
+                const previous=nativeLayer(owner),tail=previous&&previous.lastChild;
+                const prior=messageOwner(previous)&&previous.childNodes?previous.childNodes.length:0;
+                if(currentLayer){
+                    const old=characterNodes.get(currentLayer);
+                    if(old&&old.layer===currentLayer){
+                        restoreCharacterNode(currentLayer,old);
+                        if(characters)characters.release(old.surface);
+                        characterNodes.delete(currentLayer);
+                    }
+                    currentLayer=null;
+                }
                 let identity=characters&&characters.active()&&valid(source)&&source.indexOf('<')<0?speakers.get(owner):null;
                 if(identity){
                     const facts=characterFacts.get(identity.id)||[];identity=Object.assign({},identity,{evidence:facts.slice(-3)});
@@ -385,9 +536,22 @@ function createFusionNovelTranslation(g, engine) {
                 if(skip)noteOpening(cached?'skipTranslated':'skipOriginal',null,false,source);
                 args[0]=cached?(source===native?shown:shown.replace(/\r?\n/g,'<br>')):native;
                 const result=original.apply(this,args);
-                const element=nativeLayer(owner);
-                if(element&&valid(source)&&source.indexOf('<')<0){
-                    characterNodes.set(element,{surface,source,identity,kag:owner,edits:null,shown:cached?shown:source,finished:null});currentLayer=element;
+                const layer=nativeLayer(owner),last=layer&&layer.lastChild;
+                const classic=messageOwner(layer);
+                if(classic){
+                    spokenLayers.add(layer);
+                    if(layer===previous&&prior)rebindSpans();
+                }
+                let priorSibling=last&&last.previousSibling;
+                for(let n=0;priorSibling&&priorSibling!==tail&&priorSibling.tagName==='BR'&&n<32;n++)priorSibling=priorSibling.previousSibling;
+                const child=last&&last!==tail&&last.nodeType===1&&last.tagName==='SPAN'&&last.parentElement===layer&&
+                    ((priorSibling||null)===(layer===previous&&tail||null)||
+                     (classic&&layer===previous&&prior&&layer.childNodes.length>prior))&&
+                    (last.textContent===(cached?shown:source).replace(/\n/g,'')||!last.textContent&&stat.is_adding_text);
+                const element=child?last:layer;
+                if(element&&valid(source)&&source.indexOf('<')<0&&characterNodes.size<128){
+                    characterNodes.set(element,{layer,surface,source,identity,kag:owner,edits:null,shown:cached?shown:source,finished:null});currentLayer=element;
+                    bindSpan(element,characterNodes.get(element));
                     refreshCharacters();
                     if(!cached && owner.stat && owner.stat.is_adding_text && g.requestAnimationFrame){
                         const row=characterNodes.get(element);
@@ -403,12 +567,20 @@ function createFusionNovelTranslation(g, engine) {
                 };
                 return play();
             });
-            for(const name of ['mtext','ptext','glink']){
+            for(const name of ['mtext','ptext','glink','p_notify']){
                 const tag=tags&&tags[name]||kag.tag&&kag.tag[name];
                 wrap(tag,'start',original=>function(pm){
                     if(!pm||typeof pm!=='object')return original.apply(this,arguments);
                     const args=Array.prototype.slice.call(arguments),copy=Object.assign({},pm);
-                    for(const field of ['text'])if(typeof copy[field]==='string')copy[field]=text(copy[field]);
+                    // Keep glink's source in the actual control. The managed
+                    // DOM text node can then be restored on disable or when
+                    // the user removes a pack. Never change a choice target.
+                    if(name==='glink'&&g.document&&g.MutationObserver){
+                        if(typeof copy.text==='string'&&!menuLabel(copy.text,false))text(copy.text);
+                    }else if(typeof copy.text==='string'){
+                        const replacement=text(copy.text);
+                        if(name!=='p_notify'||!/[<>]/.test(replacement))copy.text=replacement;
+                    }
                     args[0]=copy;return original.apply(this,args);
                 });
             }
@@ -858,8 +1030,12 @@ function createFusionNovelTranslation(g, engine) {
         const s=(node.nodeValue||'').trim(),parent=node.parentElement;
         // Tyrano may render each glyph in its own animated span. showMessage
         // already supplies the complete sentence; these spans are not labels.
-        if(engine==='tyrano'&&s.length===1&&parent&&parent.closest&&parent.closest('.current_span')
-            &&hooks.some(h=>h.active&&h.name==='showMessage'))return true;
+        if(engine==='tyrano'&&s.length===1&&parent&&hooks.some(h=>h.active&&h.name==='showMessage')){
+            if(parent.closest&&parent.closest('.current_span'))return true;
+            // An inactive font span is no longer .current_span. Its letters
+            // have already been submitted with the full sentence.
+            for(let p=parent;p&&p.tagName==='SPAN';p=p.parentElement)if(spokenLayers.has(p))return true;
+        }
         if(!/^[A-Za-z0-9]$/.test(s))return false;
         for(let p=node.parentElement;p;p=p.parentElement){
             if(!p.getAttribute)continue;
@@ -910,9 +1086,10 @@ function createFusionNovelTranslation(g, engine) {
         if(engineRevealing(node)){r.until=now+240;settling.add(node);return;}
         if(r.until>now){settling.add(node);return;}settling.delete(node);
         const parent=node.parentElement;
-        const menu=parent && parent.closest && parent.closest('button,[role="button"],[role="menuitem"],[role="tab"]');
+        const menu=parent && parent.closest && parent.closest('button,[role="button"],[role="menuitem"],[role="tab"]'+(engine==='tyrano'?',.glink_button':''));
         let wanted;
-        if(menu && !cache.has(key(r.source)) && !outputs.has(key(r.source)) && typeof fusionMenuParts==="function"){
+        if(menu&&!cache.has(key(r.source)))wanted=menuLabel(r.source,true);
+        if(wanted===undefined && menu && !cache.has(key(r.source)) && !outputs.has(key(r.source)) && typeof fusionMenuParts==="function"){
             const parts=fusionMenuParts(r.source,part=>cache.get(key(part)));
             if(parts){wanted=parts.value;if(!parts.complete)text(r.source);}
         }
@@ -983,11 +1160,11 @@ function createFusionNovelTranslation(g, engine) {
         const page=(engine==='choicescript'||engine==='tyrano')&&dom();installed=!!(hooked||page);pump();return installed;
     }
     function restore(){
-        enabled=false;repaintStaticLabels(null);staticDraws.clear();nativePages.clear();nativeOwners=new WeakMap();nativeMessages=new WeakMap();
+        enabled=false;receiveLabels(null);repaintStaticLabels(null);staticDraws.clear();nativePages.clear();nativeOwners=new WeakMap();nativeMessages=new WeakMap();
         watchDialogueInput(false);
         if(opening)opening.release(true);
         if(engine==='vnmaker')refreshVnmakerFonts();
-        for(const [element,row] of characterNodes)restoreCharacterNode(element,row);characterNodes.clear();currentLayer=null;characterFacts.clear();speakers=new WeakMap();nativeSpeakers=new WeakMap();if(characters)characters.reset(false);
+        rememberLivePage();characterNodes.clear();currentLayer=null;characterFacts.clear();speakers=new WeakMap();nativeSpeakers=new WeakMap();if(characters)characters.reset(false);
         if(watchedFonts)watchedFonts.removeEventListener('loadingdone',refresh);watchedFonts=null;settling.clear();
         if(observer)observer.disconnect();observer=null;observedBody=null;walk=null;scanAgain=false;dirty.clear();installed=false;
         for(const [node,r] of nodes)if(node.nodeValue===r.shown&&r.source!==r.shown){node.nodeValue=r.source;r.shown=r.source;}
@@ -1004,6 +1181,7 @@ function createFusionNovelTranslation(g, engine) {
     function command(q){
         if(fields)fields.configure(q,epoch);
         if(q.op==='translationEnable'||q.op==='translationPoll'){
+            if(q.op==='translationPoll'&&q.menuLabels!==undefined){receiveLabels(q.menuLabels);refresh();}
             openingKeep=q.openingKeep||'';if(typeof q.openingHealthy==='boolean'){openingHealth=q.liveFill===false?null:q.openingHealthy;healthUntil=Date.now()+1200;}
         }
         if(q.op==='fontPreferences'){
@@ -1012,9 +1190,9 @@ function createFusionNovelTranslation(g, engine) {
             return customFont.configure(q).then(receipt=>Object.assign(receipt,{enabled,writebackPending:enabled||fontIndependent(),restorePending:(enabled||fontIndependent())&&q.mode==='default'}));
         }
         if(q.op==='translationPrepare'){openingHealth=null;restore();epoch++;cache=new Map();outputs.clear();pending.clear();queue=[];retry.clear();refresh();return Object.assign(status(),{characterRuntimeContract:characters?characters.prepare(q):null});}
-        if(q.op==='translationEnable'){if(!q.prepared){restore();epoch++;cache.clear();outputs.clear();pending.clear();queue=[];retry.clear();}enabled=true;install();refresh();pump();return status();}
+        if(q.op==='translationEnable'){if(!q.prepared){restore();epoch++;cache.clear();outputs.clear();pending.clear();queue=[];retry.clear();}if(q.menuLabels!==undefined)receiveLabels(q.menuLabels);enabled=true;if(engine==='tyrano')resumeLivePage();install();refresh();pump();return status();}
         if(q.op==='translationDisable'){restore();epoch++;pending.clear();queue=[];return Object.assign(status(),{revealReport:{pages:pages.splice(0)}});}
-        if(q.op==='translationPoll'){install();const role=characters?characters.poll(q,compatible):{};return Object.assign(status(),{revealReport:{pages:pages.splice(0)},currentMessage:opening?opening.source:currentLayer&&(characterNodes.get(currentLayer)||{}).source||'',texts:enabled?queue.splice(0,32):[]},role);}
+        if(q.op==='translationPoll'){install();const role=characters?characters.poll(q,compatible):{};return Object.assign(status(),{revealReport:{pages:pages.splice(0)},currentMessage:opening?opening.source:currentLayer&&(characterNodes.get(currentLayer)||{}).source||'',texts:enabled?queue.splice(0,32):[],ahead:enabled?nextLines.splice(0):[],menuHits:menuHits.splice(0)},role);}
         if(q.op==='translationRetry'){if(q.epoch===epoch&&typeof q.source==='string'){pending.delete(key(q.source));retry.set(key(q.source),Date.now()+30000);if(retry.size>4096)retry.delete(retry.keys().next().value);}return {accepted:0};}
         if(q.op==='translationApply'){
             let accepted=0;const sources=[],changed=new Set();
@@ -1033,6 +1211,11 @@ function createFusionNovelTranslation(g, engine) {
         }
         if(q.op==='translationStatus')return status();throw Error('Unsupported narrative translation request');
     }
-    return {acceptFields:q=>{if(fields)fields.configure(q,epoch);},command,ensureInstalled:install,capture:text};
+    return {acceptFields:q=>{
+        if(fields)fields.configure(q,epoch);
+        // A desktop connection may adopt a running startup session. The
+        // wrapper then skips translationEnable to avoid clearing its cache.
+        if(q.menuLabels!==undefined&&(q.epoch==null||q.epoch===epoch)){receiveLabels(q.menuLabels);refresh();pump();}
+    },command,ensureInstalled:install,capture:text};
 }
 if(typeof module==='object'&&module.exports)module.exports=createFusionNovelTranslation;

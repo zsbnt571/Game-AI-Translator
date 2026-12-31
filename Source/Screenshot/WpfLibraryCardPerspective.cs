@@ -45,7 +45,7 @@ internal sealed partial class NativeGameLibraryGrid
 
             internal void Show(CardVisual layer, double yaw, double pitch)
             {
-                if (card != layer.Bounds) SetBounds(layer.Bounds);
+                if (card != layer.LocalBounds) SetBounds(layer.LocalBounds);
                 // The one content drawing and every rim share the same projected plane.
                 bool animated = owner.rims.TryGetValue(layer.Index, out var rims) &&
                     (rims.Normal?.Animated == true || rims.Hover?.Animated == true);
@@ -146,7 +146,10 @@ internal sealed partial class NativeGameLibraryGrid
             }
         }
 
-        private static W.Point ProjectCardPoint(CardVisual layer,W.Point point) =>
-            layer.Motion.Transform(layer.Perspective is { Active:true } plane ? plane.Project(point) : point);
+        private static W.Point ProjectCardPoint(CardVisual layer,W.Point point)
+        {
+            point-=layer.ViewOffset;
+            return layer.Motion.Transform(layer.Perspective is { Active:true } plane ? plane.Project(point) : point)+layer.ViewOffset;
+        }
     }
 }

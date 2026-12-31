@@ -10,23 +10,26 @@ internal static partial class ArtemisScenario
     {
         var signature=Bytes(s,3);
         bool legacy=signature.AsSpan().SequenceEqual("pf6"u8);
-        if(!legacy && !signature.AsSpan().SequenceEqual("pf8"u8))throw new InvalidDataException();
+        bool pf2=signature.AsSpan().SequenceEqual("pf2"u8);
+        if(!legacy && !pf2 && !signature.AsSpan().SequenceEqual("pf8"u8))throw new InvalidDataException();
         using var reader=new BinaryReader(s,Encoding.UTF8,true);
         long end=7L+reader.ReadUInt32();
+        if(pf2&&reader.ReadUInt32()!=0)throw new InvalidDataException();
         int count=reader.ReadInt32();
         if(count is <1 or >100000 || end>Math.Min(s.Length,32*1024*1024) || end<11+17*count)throw new InvalidDataException();
         var utf8=new UTF8Encoding(false,true);
         for(int i=0;i<count;i++)
         {
             string name=utf8.GetString(Bytes(s,reader.ReadUInt32(),1024)).Replace('\\','/');
+            if(pf2&&(reader.ReadUInt32()!=16||reader.ReadUInt32()!=0))throw new InvalidDataException();
             uint flags=reader.ReadUInt32(), offset=reader.ReadUInt32(), length=reader.ReadUInt32();
-            if(name.Length==0 || name.Any(char.IsControl) || s.Position>end || offset<end || length>s.Length-offset)throw new InvalidDataException();
+            if(name.Length==0 || name.Any(char.IsControl) || name.Contains(':') || name.Split('/').Any(x=>x is "" or "." or ".."||x.EndsWith('.')||x.EndsWith(' ')) || length>int.MaxValue || s.Position>end || offset<end || length>s.Length-offset)throw new InvalidDataException();
             if(flags!=0 && (strictLive || name.EndsWith(".ast",StringComparison.OrdinalIgnoreCase) ||
-                legacy && IsScenario(name)))throw new InvalidDataException();
+                IsScenario(name,pf2||legacy)))throw new InvalidDataException();
             yield return (name,offset,(int)length);
         }
     }
-    static bool IsScenario(string name)=>name.StartsWith("scenario/",StringComparison.OrdinalIgnoreCase)
+    static bool IsScenario(string name,bool roots=false)=>(name.StartsWith("scenario/",StringComparison.OrdinalIgnoreCase)||roots&&!name.Contains('/'))
         && name.EndsWith(".iet",StringComparison.OrdinalIgnoreCase) && !name.Contains("/../",StringComparison.Ordinal);
 
     // A literal ASB stream is a counted list of labels and commands. Validate
@@ -76,10 +79,12 @@ internal static partial class ArtemisScenario
                 int offset=(int)input.Position+4;
                 string value=Field(systemField!=null&&command=="lua"&&key=="script");
                 if(systemField!=null){systemField(command,key,value,offset);continue;}
-                bool choice=command=="selectbtn"&&key=="text";
-                if((command=="print"&&key=="data"||choice) && value.Length is >0 and <=6000 && !value.Any(char.IsControl)
+                bool choice=command is ("selectbtn" or "choice" or "selectbutton")&&key is ("text" or "caption");
+                bool label=command is ("button" or "textbutton")&&key is ("caption" or "text");
+                if((choice||label) && (value.TrimStart().StartsWith('%')||GameResourcePath.IsFile(value)||GameResourcePath.IsProgram(value)))continue;
+                if((command=="print"&&key=="data"||choice||label) && value.Length is >0 and <=6000 && !value.Any(char.IsControl)
                     && !value.TrimStart().StartsWith('&') && !value.Contains("://",StringComparison.Ordinal))
-                    rows.Add(new(offset,value,choice?"artemis-choice":"artemis-print"));
+                    rows.Add(new(offset,value,choice?"artemis-choice":label?"artemis-caption":"artemis-print"));
             }
             if(barriers&&command=="print")
             {
@@ -100,17 +105,29 @@ internal static partial class ArtemisScenario
     {
         foreach(string f in Packages(root).Take(16))
         {
-            if(Magic(f,"pf6"u8))
+            if(Magic(f,"pf6"u8)||Magic(f,"pf2"u8))
             {
                 using var old=File.OpenRead(f);
-                if(Index(old).Any(x=>IsScenario(x.Name)))return true;
+                var members=Index(old).ToArray();
+                var entries=members.Select(x=>x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if(entries.Any(x=>IsScenario(x)))return true;
+                if(entries.Contains("system.ini")&&entries.Count(x=>IsScenario(x,true))>=2)
+                {
+                    if(entries.Contains("main.iet"))return true;
+                    var ini=members.First(x=>x.Name.Equals("system.ini",StringComparison.OrdinalIgnoreCase));
+                    if(ini.Size<=1048576)
+                    {
+                        old.Position=ini.Offset;
+                        if(entries.Contains(WindowsBoot(Bytes(old,ini.Size))))return true;
+                    }
+                }
                 continue;
             }
             if(!Magic(f,"pf8"u8))continue;
             using var s=File.OpenRead(f);
             if(Index(s).Take(40).Any())return true;
         }
-        return Find(root,"*.ast").Take(4).Any(f=>Magic(f,"ast = {"u8)||Magic(f,"ast={"u8));
+        return Find(root,"*.ast").Take(4).Any(f=>Magic(f,"ast = {"u8)||Magic(f,"ast={"u8)||Magic(f,"\uFEFFast = {"u8)||Magic(f,"\uFEFFast={"u8));
     }
     // Parse a literal subset of Lua tables. Never invoke an interpreter or
     // search arbitrary quoted values (paths, labels, voice ids, expressions).
@@ -120,7 +137,7 @@ internal static partial class ArtemisScenario
     {
         Stack<string> stack=new();
         string field="",key="";
-        bool root=false;int index=0;
+        bool root=false;int index=text.StartsWith('\uFEFF')?1:0;
         while(index<text.Length)
         {
             var token=Tokens.Match(text,index);
@@ -141,13 +158,43 @@ internal static partial class ArtemisScenario
                 if(stack.Count==0)throw new InvalidDataException();
                 stack.Pop();field=key="";continue;
             }
-            if(word is "[" or "]")continue;
+            // Lua's ["text"] notation names a field. A quoted key
+            // inside text/choice is never itself a displayed sentence.
+            if(word=="[")
+            {
+                if(stack.Count==0)throw new InvalidDataException();
+                string Next()
+                {
+                    while(index<text.Length)
+                    {
+                        var part=Tokens.Match(text,index);
+                        if(!part.Success)throw new InvalidDataException();
+                        index+=part.Length;
+                        if(!char.IsWhiteSpace(part.Value[0])&&!part.Value.StartsWith("--"))return part.Value;
+                    }
+                    throw new InvalidDataException();
+                }
+                var subscript=Next();
+                if(Next()!="]"||Next()!="=")throw new InvalidDataException();
+                if(subscript[0] is '"' or '\'')field=subscript.Length>2?subscript[1..^1]:"_";
+                else if(subscript.All(char.IsAsciiDigit))field=stack.Peek();
+                else throw new InvalidDataException();
+                key="";
+                continue;
+            }
+            if(word=="]")throw new InvalidDataException();
             if(word[0] is '"' or '\'')
             {
                 string kind=field.Length>0?field:stack.Count>0?stack.Peek():"";
                 string value=word[1..^1];
+                if(value.Contains('\\'))
+                {
+                    // Only the literal quote of the current string can be
+                    // unescaped without interpreting script/control syntax.
+                    value=value.Replace("\\"+word[0],word[0].ToString(),StringComparison.Ordinal);
+                }
                 if(root && stack.Count!=0 && stack.Last()=="ast" && kind is "name" or "text" or "message" or "select" or "choice" or "caption"
-                    && !value.Contains('\\') && !value.Contains('/') && !value.StartsWith('@'))
+                    && !value.Contains('\\') && !value.Contains('/') && !value.StartsWith('@') && !value.Any(char.IsControl))
                     yield return new(token.Index+1,value,"ast-"+kind);
                 key=value;field="";
             }
@@ -168,12 +215,12 @@ internal static partial class ArtemisScenario
             scan.Try(f,()=>{using var s=File.OpenRead(f);Parse(f,"",s,checked((int)s.Length));});
         foreach(string f in Packages(root))
             scan.Try(f,()=>{
-                bool legacy=Magic(f,"pf6"u8);
                 using var s=File.OpenRead(f);
-                foreach(var item in Index(s))
+                bool literal=Magic(f,"pf6"u8)||Magic(f,"pf2"u8);
+                foreach(var item in Index(s).ToArray())
                 {
                     scan.Token.ThrowIfCancellationRequested();
-                    bool binary=legacy && IsScenario(item.Name);
+                    bool binary=IsScenario(item.Name,literal);
                     if(!binary && !item.Name.EndsWith(".ast",StringComparison.OrdinalIgnoreCase))continue;
                     long next=s.Position;
                     scan.Try(f+"::"+item.Name,()=>{
@@ -181,7 +228,12 @@ internal static partial class ArtemisScenario
                         if(!binary){Parse(f,item.Name,s,item.Size);return;}
                         scan.Reserve(item.Size);
                         var data=Bytes(s,item.Size);
-                        scan.Add(f,item.Name,data,"utf-8",Asb(data));
+                        if(literal&&!data.AsSpan().StartsWith("ASB\0\0"u8))
+                        {
+                            var body=Decode(data,out var format,true);
+                            scan.Add(f,item.Name,data,format,LiteralLines(body));
+                        }
+                        else scan.Add(f,item.Name,data,"utf-8",Asb(data));
                     });
                     s.Position=next;
                 }

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -102,7 +103,12 @@ internal static class UnrealTextReader
    for(int k=0;k<keys;k++) {
     if(version>=2)Advance(ref at,4,bound);
     string key=Text(ref at,bound,256);
-    if(key.Length==0||key.Any(char.IsControl))throw new InvalidDataException("Invalid locres key");
+    // FText keys can be literal, multiline messages. Keep CR/LF/tab
+    // verbatim, including the difference between LF and CRLF. Decoding
+    // already rejects interior NULs, which delimit the identity tuple.
+    if(key.Length==0||!key.Any(c=>!char.IsWhiteSpace(c))||
+       key.Any(c=>char.IsControl(c)&&c is not '\r' and not '\n' and not '\t'))
+     throw new InvalidDataException("Invalid locres key");
     int pos=at;Advance(ref at,4,bound);uint hash=BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos));
     string value;
     if(version>=1) {

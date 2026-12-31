@@ -312,6 +312,12 @@ internal sealed partial class RpgTranslationSession : IDisposable
         }
         string key=options.DisplayBoundaryWhitespace?DisplayBoundaryAliases.Key(source):source;
         text=cache.GetValueOrDefault(source,"");
+        // Patch only the rendered form of known automatic quick captions.
+        // Manual rows returned above; storage and glossary remain untouched.
+        if(text.Length>0&&GameReplyLanguage.PossibleLabel(source)&&!document.Manual.ContainsKey(source)&&!document.Requests.ContainsKey(source))
+            text=GameReplyLanguage.PlaybackCaption(source,text,cacheSettings,document.Terms,options.Syntax);
+        if(text.Length>0&&GameReplyLanguage.ConfirmedForeign(source,text,cacheSettings,document.Terms,options.Syntax))
+        {text="";return false;}
         if(text.Length==0&&!document.Requests.ContainsKey(source)&&EffectiveContext(source)==null&&
             !decorations.IsAuthored(source)&&localeTranslations.IsDefault(SourceLocale)&&
             System.Threading.Volatile.Read(ref formatAliases).Owner(source,k=>cache.ContainsKey(k)||document.Manual.ContainsKey(k)) is {} alias&&
@@ -361,6 +367,16 @@ internal sealed partial class RpgTranslationSession : IDisposable
                 &&TranslationWorkspaceStore.Valid(source,expanded,options.Syntax))
             {text=expanded;derivedDisplaySources[source]=0;}
         }
+        if(!ownOnly&&text.Length==0&&source.StartsWith('【')&&TryGalCaption(source,document,out var caption))
+        {
+            // On PF8 a slot drawn before the first dialogue can supply
+            // the actual body on load, with a separate nameplate. Only
+            // shorten that synthetic reply. Validate the full caption
+            // above and leave existing translations and overrides alone.
+            bool separate=options.Adapter==GalRuntime.Artemis&&caption.LocalizedSpeaker&&
+                connection is IGalCaptionHistory history&&history.SummaryBeforeDialogue(source,caption.SourceLine);
+            text=separate?caption.Dialogue:caption.Full;
+        }
         if(!ownOnly&&text.Length==0)text=FindWolfText(source,document);
         if(text.Length==0&&(characterCache.TryRetained(source,characters,cacheSettings,document.Terms,out var retained,options.Syntax)
             ||preparedCharacterCache.TryRetained(source,characters,cacheSettings,document.Terms,out retained,options.Syntax)))text=retained;
@@ -379,8 +395,49 @@ internal sealed partial class RpgTranslationSession : IDisposable
             string joined=string.Concat(parts);
             if(changed && TranslationWorkspaceStore.Valid(source,joined,options.Syntax,options.CatalogBoundOnly))text=joined;
         }
+        if(text.Length==0&&nativeLabels?.Lookup(source,SourceLocale) is {} label&&EffectiveContext(source)==null&&
+            !document.Manual.ContainsKey(source)&&!document.Requests.ContainsKey(source)&&!skippedMessageLines.Contains(source)&&
+            TranslationLanguagePolicy.ShouldTranslate(source,cacheSettings)&&
+            AutomaticTranslationQuality.Valid(source,label,cacheSettings,document.Terms,options.Syntax,skippedMessageLines))text=label;
         return text.Length>0;
     }
+    // Glossary receipts and workspace changes must validate the complete
+    // caption even when a separate nameplate owns the visible speaker.
+    private bool TryGalCaption(string source,TranslationWorkspaceStore.Document document,out GalDisplayLines.Caption target)
+    {
+        if(GalRuntime.Handles(options.Adapter)&&source.StartsWith('【')&&
+            !cache.ContainsKey(source)&&!document.Requests.ContainsKey(source)&&!document.Manual.ContainsKey(source)&&
+            !skippedMessageLines.Contains(source)&&EffectiveContext(source)==null&&localeTranslations.IsDefault(SourceLocale))
+        {
+            // Only combine complete, exact fields that are already available
+            // in this game's current edition. Do not persist the derived row.
+            string? CaptionField(string field)
+            {
+                if(document.Requests.ContainsKey(field)||skippedMessageLines.Contains(field)||
+                    EffectiveContext(field)!=null||provisional.Contains(field))return null;
+                if(TryManual(field,document,out var manual))return manual;
+                if(document.Manual.ContainsKey(field)||!cache.TryGetValue(field,out var value)||
+                    !nativeGlossary.Matches(field,value,document.Terms))return null;
+                if(value==field&&field.All(c=>char.IsAsciiLetterOrDigit(c)||" '-".Contains(c)))return value;
+                return AutomaticTranslationQuality.Valid(field,value,cacheSettings,document.Terms,options.Syntax,skippedMessageLines)?value:null;
+            }
+            bool HasField(string field)=>cache.ContainsKey(field)||document.Manual.ContainsKey(field)||
+                document.Requests.ContainsKey(field)||skippedMessageLines.Contains(field)||
+                provisional.Contains(field)||EffectiveContext(field)!=null;
+            if(GalDisplayLines.TryCaption(source,CaptionField,out var caption,HasField)&&
+                TranslationWorkspaceStore.Valid(source,caption.Full,options.Syntax)&&
+                (nativeGlossary.Matches(source,caption.Full,document.Terms)||
+                 nativeGlossary.IsUntracked(source)&&GalDisplayLines.UsesOnlySpeakerTerm(source,caption.Full,document.Terms)))
+            {
+                target=caption;
+                return true;
+            }
+        }
+        target=default;
+        return false;
+    }
+
+    private UnityLocaleLabels? nativeLabels;
     private readonly EmbeddedTranslationOptions options;
     private readonly EmbeddedSourceLanguagePolicy languagePolicy;
     private readonly SourceLocaleTranslations localeTranslations;
@@ -396,14 +453,14 @@ internal sealed partial class RpgTranslationSession : IDisposable
     private bool HasRoleContext(string source)=>EffectiveContext(source)?.HasAgreement==true;
     private string LookupDisplay(string source)=>localeTranslations.Resolve(SourceLocale,source,out var text,display:true)?text:displayCache.GetValueOrDefault(source)??"";
     internal string Lookup(string source)=>!languagePolicy.AllowsVisibleText(source)||!selectedCatalogueSources.ContainsKey(source)&&!languagePolicy.AllowsRuntime(source)?"":TryNative(source,out var text,EffectiveWorkspace())?text:LookupDisplay(source);
-    private readonly Dictionary<string,(int Attempts,DateTime Due,string Code)> failures=new(StringComparer.Ordinal);
+    private readonly TranslationRetrySchedule failures=new();
     private bool dirty,roleDirty,savingNativeCache,savingRoleCache;
     private string cacheSaveError="";
     private int cacheSaveFailures;
     private DateTime nextCacheSaveAttempt=DateTime.MinValue;
     private volatile bool retryRequested;
     private readonly TranslationProviderPause providerPause=new();
-    private string? providerProbeSource;
+    private RpgTranslationBatchProgress? providerProbe;
     private volatile bool readOnlyWindowVisible;
     private string[] readOnlyTexts=[];
     internal string[] ReadOnlyTexts=>System.Threading.Volatile.Read(ref readOnlyTexts);
@@ -411,6 +468,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
     private int failedCount;
     private Task? worker;
     private readonly DialoguePresentation presentation=new();
+    private readonly TranslationLineHistory lineHistory;
     private readonly TranslationNameSightings sightings=new();
     private readonly TranslationRequestBudget requestBudget=new();
     private readonly int[] providerRequests=new int[3];
@@ -438,13 +496,16 @@ internal sealed partial class RpgTranslationSession : IDisposable
         try
         {
             bridgeOperation=op;
+            if(op is "translationEnable" or "translationPoll")AttachMenu(request,op=="translationEnable");
             if(bridgeFieldFormats && op is "translationEnable" or "translationPoll")AttachFormats(request);
             if(op is "translationPoll" or "translationApply")
                 return await latency.MeasureAsync(op=="translationPoll"?TranslationLatency.Stage.BridgePoll:TranslationLatency.Stage.BridgeApply,()=>connection.RequestAsync(request,lifetime.Token)).ConfigureAwait(false);
             return await connection.RequestAsync(request,lifetime.Token).ConfigureAwait(false);
         }
         catch(Exception e)when(!lifetime.IsCancellationRequested&&e is IOException or TimeoutException or OperationCanceledException)
-        {if(request.ContainsKey("fieldFormats"))sentFormats=null;Volatile.Write(ref lastTransportError,e);throw;}
+        {if(request.ContainsKey("fieldFormats"))sentFormats=null;
+            if(request.ContainsKey("menuLabels")||request.ContainsKey("pictureLabels"))sentMenu=null;
+            Volatile.Write(ref lastTransportError,e);throw;}
     }
     private Dictionary<string,string> StartupExact(TranslationWorkspaceStore.Document document,bool completeSnapshot,RpgStartupChecks? checks=null)
     {
@@ -452,6 +513,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
             ||staleGlossary.Contains(p.Key)&&!AwaitDisplayProof(p.Key)&&AutomaticTranslationQuality.Displayable(p.Key,p.Value,cacheSettings,null,options.Syntax)).Take(completeSnapshot?int.MaxValue:100000)
             .ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
         if(checks is not null)StartupStep("select-receipts");
+        GameReplyLanguage.ProjectCaptions(exact,cacheSettings,document,options.Syntax);
         foreach(string key in exact.Keys.Where(k=>k.Contains('\n')&&!document.Manual.ContainsKey(k)).ToArray())
             if(FormatSource(key,document,true,out var panel))exact[key]=panel;
         foreach(var pair in document.Manual)
@@ -869,7 +931,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
     private string nativeCaptureSemantics="unknown",fontStatus="unknown";
     private GameFontRuntimeStatus fontRuntimeStatus=new();
     internal Func<int> ReconnectInterval {get;set;}=()=>10;
-    internal bool Reconnecting=>providerPause.Reconnecting;
+    internal bool Reconnecting=>providerPause.Reconnecting&&Snapshot.RetryScheduledTexts>0;
     internal bool ReconnectStopped=>providerPause.Stopped;
     internal string ReconnectStatus=>FreeServiceTraffic.Shared.Status(cacheSettings.TranslationProviderKind) is {Length:>0} freeStatus ? freeStatus : providerPause.Status(DateTime.UtcNow);
     internal void StopReconnect()=>providerPause.Stop();
@@ -890,7 +952,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
     }
     // Observation is incremental, so older screen text must remain queued.
     // Move this poll's text ahead of it without another entry or provider call.
-    private sealed class ForegroundQueue
+    internal sealed class ForegroundQueue
     {
         private readonly LinkedList<string> order=new();
         private readonly Dictionary<string,LinkedListNode<string>> nodes=new(StringComparer.Ordinal);
@@ -903,12 +965,56 @@ internal sealed partial class RpgTranslationSession : IDisposable
             for(int i=current.Count-1;i>=0;i--)
                 if(nodes.TryGetValue(current[i],out var node)){order.Remove(node);order.AddFirst(node);}
         }
+        // The KAG table is bounded at the producer. Keep its membership until
+        // an epoch/locale reset, including while a name waits for terminology.
+        // Membership alone never enqueues a second job after dispatch.
+        private HashSet<string>? boundCaptions;
+        internal void EnqueueBoundCaption(string source)
+        {
+            (boundCaptions??=new(StringComparer.Ordinal)).Add(source);
+            Enqueue(source);
+        }
+        internal void ClearPredictions()
+        {
+            if(boundCaptions is null){Clear();return;}
+            TrimPredictions(0);
+        }
+        private void TrimPredictions(int limit)
+        {
+            if(boundCaptions is null)
+            {
+                while(nodes.Count>limit)Remove(order.Last!.Value);
+                return;
+            }
+            int predictions=0;
+            for(var node=order.First;node!=null;)
+            {
+                var next=node.Next;
+                if(!boundCaptions.Contains(node.Value)&&++predictions>limit)Remove(node.Value);
+                node=next;
+            }
+        }
+        // Only speculative sources have a limit. Observation, display receipts
+        // and the retry ledger remain independent, so skipping pages cannot
+        // drop a line seen on screen or let a prediction bypass retry backoff.
+        internal const int PreviewLimit=48;
+        internal void PreferPreview(IReadOnlyList<string> latest)
+        {
+            int count=Math.Min(latest.Count,PreviewLimit);
+            for(int i=count-1;i>=0;i--)
+            {
+                string source=latest[i];
+                if(nodes.TryGetValue(source,out var node)){order.Remove(node);order.AddFirst(node);}
+                else nodes[source]=order.AddFirst(source);
+            }
+            if(nodes.Count>PreviewLimit)TrimPredictions(PreviewLimit);
+        }
         internal string Peek()=>order.First!.Value;
         internal string Dequeue()
         {var node=order.First!;order.RemoveFirst();nodes.Remove(node.Value);return node.Value;}
         internal void Remove(string source)
         {if(nodes.Remove(source,out var node))order.Remove(node);}
-        internal void Clear(){nodes.Clear();order.Clear();}
+        internal void Clear(){nodes.Clear();order.Clear();boundCaptions=null;}
     }
     private sealed class PendingWritebacks
     {
@@ -991,6 +1097,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
     internal RpgTranslationSession(IGameDataConnection connection,string exe,ApiSettings settings,Func<string,ApiSettings,CancellationToken,Task<string>> translate,EmbeddedTranslationOptions? options=null)
     {
         this.connection=connection;this.exe=exe;
+        lineHistory=new(requestBudget);
         if(connection is WolfTranslationConnection wolfDisplay)wolfDisplay.ConfigureDisplay(settings);
         characters=GameCharacterProfiles.For(exe);
         latencyGameId=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(exe).ToUpperInvariant())));
@@ -1104,6 +1211,10 @@ internal sealed partial class RpgTranslationSession : IDisposable
         lifetime.Token.ThrowIfCancellationRequested();
         if(RestorePending)throw new UnityRestoreUnconfirmedException();
         languagePolicy.NativeTargetVisible=GameNativeLocalization.TargetOnScreen(exe,cacheSettings,"");
+        nativeLabels=options.Adapter is "unity-mono" or "unity-il2cpp"&&options.EditionPlayback==null&&
+            options.CacheScope==TranslationCacheScope.Native&&languagePolicy.NativeTargetVisible&&
+            !GameNativeLocalization.FullTranslation(exe)&&Path.GetDirectoryName(exe) is {Length:>0} gameFolder
+            ?UnityLocaleLabels.Read(gameFolder,GameNativeLocalization.Locale(cacheSettings.TargetLanguage),lifetime.Token):null;
         characters.BeginSession();
         Status="正在准备已有译文…";
         StartupStep("cache-read-begin");
@@ -1125,6 +1236,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
         StartupStep("cache-read");
         var invalidCache=new List<TranslationWorkspaceStore.Issue>();
         var previousIssues=workspace.Issues().GroupBy(p=>p.Source,StringComparer.Ordinal).ToDictionary(g=>g.Key,g=>g.Last(),StringComparer.Ordinal);
+        requestBudget.Attach(workspace,cacheSettings,options.Syntax,SourceLocale,previousIssues.Values,workspaceDocument.Terms);
         roleBlockedSources=new(previousIssues.Keys,StringComparer.Ordinal);
         var revalidatedIssues=new Dictionary<string,TranslationWorkspaceStore.Issue>(StringComparer.Ordinal);
         void RevalidatePreviousIssue(string source,string value,string reason,TranslationGlossaryCache receipts)
@@ -1139,7 +1251,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
             provisional.Add(source);
             var old=previousIssues.GetValueOrDefault(source);
             bool same=old is not null&&old.Soft&&old.TextHash==TranslationAttemptStatus.TextHash(value)&&old.TermStamp==TranslationGlossary.Stamp(workspaceDocument.Terms,source);
-            int attempts=same?Math.Clamp(old!.Attempts,0,4):0;
+            int attempts=same&&(old!.RetryScope.Length==0||requestBudget.Restored(source))?Math.Clamp(old.Attempts,0,4):0;
             if(attempts>0)failures[source]=(attempts,attempts>=4?DateTime.MaxValue:DateTime.UtcNow,reason);
             invalidCache.Add(same?old!:TranslationAttemptStatus.Evidence(source,reason,attempts,value,workspaceDocument.Terms,true));
         }
@@ -1148,6 +1260,15 @@ internal sealed partial class RpgTranslationSession : IDisposable
             if(AwaitDisplayProof(pair.Key)){uncheckedDisplayNative[pair.Key]=pair.Value;continue;}
             string reason=checks is not null&&(skippedMessageLines.Count==0||!pair.Key.Contains('\n'))?checks.Reason(pair.Key,pair.Value):
                 AutomaticTranslationQuality.Reason(pair.Key,pair.Value,cacheSettings,workspaceDocument.Terms,options.Syntax,skippedMessageLines);
+            // Offline filters and mixed-language spans stay untouched. A
+            // verified display label must pass the same checks it passed
+            // when the running game requested it in the first place.
+            if(reason=="language-boundary"&&options.Adapter==KiriLivePatch.Id&&connection is KiriLiveConnection kiri
+                &&options.CacheScope==TranslationCacheScope.Native&&localeTranslations.IsDefault(SourceLocale)
+                &&!workspaceDocument.Manual.ContainsKey(pair.Key)&&!workspaceDocument.Requests.ContainsKey(pair.Key)
+                &&!skippedMessageLines.Contains(pair.Key)&&languagePolicy.AllowsVisibleText(pair.Key)
+                &&kiri.CanReuseCaption(pair.Key,pair.Value,cacheSettings,singleSettings,nativeGlossary,workspaceDocument.Terms,options.Syntax))
+                reason="";
             var manual=TranslationWorkspaceStore.Manual(workspaceDocument,pair.Key,options.Syntax,options.CatalogBoundOnly);
             if(TranslationWorkspaceStore.Valid(pair.Key,pair.Value,options.Syntax,options.CatalogBoundOnly)&&
                 (manual is not null||AutomaticTranslationQuality.Displayable(pair.Key,pair.Value,reason)
@@ -1185,7 +1306,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
         if(options.CacheScope==TranslationCacheScope.Native)
             foreach(var issue in previousIssues.Values)
             {
-                if(!GameTranslationLiterals.RecoveredRatio(issue,workspaceDocument,cacheSettings,options.Syntax)
+                if(!GameTranslationLiterals.CanRecoverNumber(issue,workspaceDocument,cacheSettings,options.Syntax)
                     ||AwaitDisplayProof(issue.Source)||EffectiveContext(issue.Source)!=null||
                     options.CatalogBoundOnly&&!UnrealTranslationConnection.ValidPair(issue.Source,issue.Reply))continue;
                 if(cache.TryGetValue(issue.Source,out var existing))
@@ -1221,9 +1342,21 @@ internal sealed partial class RpgTranslationSession : IDisposable
             if(nativeGlossary.AdvanceRemoved(p.Key,p.Value,removed,workspaceDocument)||!workspaceDocument.Requests.ContainsKey(p.Key)&&nativeGlossary.TryAdvance(p.Key,p.Value,workspaceDocument.Terms,cacheSettings,options.Syntax))dirty=true;
         foreach(var p in displayCache)
             if(displayGlossary.AdvanceRemoved(p.Key,p.Value,removed,workspaceDocument)||!workspaceDocument.Requests.ContainsKey(p.Key)&&displayGlossary.TryAdvance(p.Key,p.Value,workspaceDocument.Terms,cacheSettings,options.Syntax))dirty=true;
+        // Revisit only stale native Gal entries. Unchanged games and other
+        // adapters neither read the review log nor rescan their dictionaries.
+        var additions=options.CacheScope==TranslationCacheScope.Native&&GalRuntime.Handles(options.Adapter)
+            ?new Lazy<IReadOnlyDictionary<string,string>>(()=>TranslationGlossaryCache.AutomaticAdditions(workspace)):null;
+        foreach(var p in cache)
+        {
+            if(nativeGlossary.Matches(p.Key,p.Value,workspaceDocument.Terms))continue;
+            if(additions!=null&&!provisional.Contains(p.Key)&&!failures.ContainsKey(p.Key)&&!skippedMessageLines.Contains(p.Key)
+                &&!dialogueContexts.TryGet(p.Key,out _)&&!HasRoleContext(p.Key)
+                &&nativeGlossary.TryAdoptAutomaticName(p.Key,p.Value,workspaceDocument,cacheSettings,options.Syntax,additions))
+                dirty=true;
+            else staleGlossary.Add(p.Key);
+        }
         TranslationMemory.Publish(exe,cacheSettings,options.CacheScope,false,cache,nativeGlossary.ForSources(cache));
         TranslationMemory.Publish(exe,cacheSettings,options.CacheScope,true,displayCache,displayGlossary.ForSources(displayCache));
-        foreach(var p in cache)if(!nativeGlossary.Matches(p.Key,p.Value,workspaceDocument.Terms))staleGlossary.Add(p.Key);
         foreach(var p in displayCache)if(!displayGlossary.Matches(p.Key,p.Value,workspaceDocument.Terms)&&
             !(cache.TryGetValue(p.Key,out var nativeValue)&&nativeGlossary.Matches(p.Key,nativeValue,workspaceDocument.Terms)&&
               AutomaticTranslationQuality.Valid(p.Key,nativeValue,cacheSettings,workspaceDocument.Terms,options.Syntax,skippedMessageLines)))staleGlossary.Add(p.Key);
@@ -1255,6 +1388,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
         foreach(var row in entries)
         {
             if(row?["source"]?.GetValue<string>() is not {} source||row["text"]?.GetValue<string>() is not {} target)continue;
+            lineHistory.Delivery(source,target,LineState.Accepted);
             var key=DisplayBoundaryAliases.Key(target);
             if(key.Length>0&&key!=DisplayBoundaryAliases.Key(source)&&deliveredText.Count<100000)deliveredText.TryAdd(key,0);
         }
@@ -1445,6 +1579,20 @@ internal sealed partial class RpgTranslationSession : IDisposable
     private Task RunAsync() => new SessionLoop(this).RunAsync();
     internal bool StopRequested => lifetime.IsCancellationRequested;
     internal void TraceOrigin(string origin)=>StartupStep("origin-"+origin);
+    // A connection can go away without a UI StopAsync. The worker still owns
+    // the last snapshot until FinishAsync completes, including the file export.
+    // Never block Dispose or let an older completion remove a newer writer.
+    private void TrackCacheDrain(Task? work)
+    {
+        if(work is null||work.IsCompleted)return;
+        if(drainingSessions.TryGetValue(exe,out var registered)&&ReferenceEquals(registered,work))return;
+        var pending=drainingSessions.AddOrUpdate(exe,work,(_,current)=>
+            current.IsCompleted||ReferenceEquals(current,work)?work:Task.WhenAll(current,work));
+        _=pending.ContinueWith(done=>{
+            ((ICollection<KeyValuePair<string,Task>>)drainingSessions).Remove(new(exe,done));
+            if(done.Exception is {} error)AppLog.Write("translation","Background session shutdown",error.GetBaseException());
+        },CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
+    }
     internal async Task StopForReplacementAsync(string reason)
     {
         TraceOrigin(reason);
@@ -1453,10 +1601,12 @@ internal sealed partial class RpgTranslationSession : IDisposable
         if(worker is not null)await worker;else await FlushCacheAsync();
         Enabled=false;
     }
+    private bool ScriptPeerExited=>connection is IScriptTranslationActivity {PeerExited:true};
     internal async Task StopAsync()
     {
         closing=true;TransportLost=false;TraceOrigin("disable");
         stopOwnsFinalReport=true;
+        TrackCacheDrain(worker);
         lifetime.Cancel();
         string? restoreFailure=null;
         RestorePending=options.StartupCache;
@@ -1464,7 +1614,7 @@ internal sealed partial class RpgTranslationSession : IDisposable
         try
         {
             if(connection.Connected)TranslationFrameCommands.AcceptDisable(connection,receipt=>presentation.Read(receipt));
-            else if(options.StartupCache)throw new UnityRestoreUnconfirmedException();
+            else if(options.StartupCache&&!ScriptPeerExited)throw new UnityRestoreUnconfirmedException();
             RestorePending=false;
         }
         catch(Exception restoreError)
@@ -1480,18 +1630,18 @@ internal sealed partial class RpgTranslationSession : IDisposable
             Task drain=worker??Task.Run(FlushCacheAsync);
             if(await Task.WhenAny(drain,Task.Delay(1500)).ConfigureAwait(false)==drain)
                 await drain.ConfigureAwait(false);
-            else
-            {
-                drainingSessions[exe]=drain;
-                _=drain.ContinueWith(done=>{
-                    ((ICollection<KeyValuePair<string,Task>>)drainingSessions).Remove(new(exe,done));
-                    if(done.Exception is {} error)AppLog.Write("translation","Background session shutdown",error.GetBaseException());
-                },CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
-            }
+            else TrackCacheDrain(drain);
             presentation.Report(latencySession,latencyGameId,true);
             Enabled=false;runningWhenEnhancementRevoked=false;Status=WithCacheWarning(restoreFailure is null?"已关闭翻译":"翻译任务已停止，原文恢复未确认："+restoreFailure);closing=false;
         }
     }
-    public void Dispose(){TransportLost=false;enhancementRevocation.Dispose();lifetime.Cancel();Enabled=false;runningWhenEnhancementRevoked=false;characterEnhancementTransitionPending=false;}
+    public void Dispose()
+    {
+        TransportLost=false;
+        TrackCacheDrain(worker);
+        enhancementRevocation.Dispose();
+        lifetime.Cancel();
+        Enabled=false;runningWhenEnhancementRevoked=false;characterEnhancementTransitionPending=false;
+    }
 }
 

@@ -5,7 +5,7 @@ namespace ScreenshotTranslationUiTester;
 
 internal static class GodotDisplayData
 {
-    private static readonly Regex DisplayField=new(@"(?:^|_)(?:title|description|desc|caption|dialogue|message|summary|label|tooltip|text)$|^(?:name|(?:full|display|character|speaker|player|npc|item|object|location|stage|level|quest|enemy|skill|contact)_name)$",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
+    private static readonly Regex DisplayField=new(@"(?:^|_)(?:title|description|desc|caption|dialogue|message|summary|label|tooltip|text|dialog|prompt|question|choice|hint|objective|instruction|response|reply|subtitle)$|^(?:name|(?:full|display|character|speaker|player|npc|item|object|location|stage|level|quest|enemy|skill|contact)_name)$",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
     internal static bool Field(string key)
     {
         string normalized=Regex.Replace(key,@"(?<=[a-z])(?=[A-Z])","_").ToLowerInvariant();
@@ -59,7 +59,7 @@ internal static class GodotDisplayData
     }
     internal static void ReadJson(byte[] bytes,string file,string digest,ScriptOfflineCatalog catalog,CancellationToken token,Branch? branch=null)
     {
-        using var doc=JsonDocument.Parse(bytes.AsMemory(bytes.AsSpan().StartsWith(new byte[]{239,187,191})?3:0));
+        using var doc=GodotDialogueJson.Parse(bytes,token);
         if(doc.RootElement.ValueKind==JsonValueKind.Object&&doc.RootElement.EnumerateObject().Any(p=>p.Name is "$schema" or "configurePresets" or "file_format_version" or "skeleton" or "bones" or "animations"))return;
         var segments=file.Replace('\\','/').Split('/');
         bool saveFolder=segments.SkipLast(1).Any(part=>Regex.IsMatch(part,@"^(?:(?:bundled|default|sample|auto|quick)[_ -]?)?save(?:s|games?)?$",RegexOptions.IgnoreCase));
@@ -69,6 +69,46 @@ internal static class GodotDisplayData
         for(int i=0;i+1<segments.Length;i++)
             if(segments[i] is "locales" or "translations" or "tl" or "i18n" or "locale")
                 locale=ScriptOfflineCatalog.Locale(segments[i+1].Split('.')[0]);
+        // Some exporters place parallel locale dictionaries in a single file.
+        // A shared string key across real locale codes is required. Do not
+        // fall through to the unlocalized pass for other language siblings.
+        if(branch==null && locale.Length==0 && doc.RootElement.ValueKind==JsonValueKind.Object)
+        {
+            var tables=doc.RootElement.EnumerateObject().Take(65).ToArray();
+            if(tables.Length is >=2 and <=64 && tables.All(p=>p.Value.ValueKind==JsonValueKind.Object))
+            {
+                var languages=tables.Select(t=>(Table:t,Lang:Code(t.Name))).Where(t=>t.Lang.Length>0)
+                    .GroupBy(t=>t.Lang,StringComparer.OrdinalIgnoreCase)
+                    .SelectMany(group=>group.Count()==1?group:group.Where(t=>t.Table.Name.Equals(t.Lang,StringComparison.OrdinalIgnoreCase))).ToArray();
+                if(languages.Length>=2 && languages.Select(t=>t.Lang).Distinct(StringComparer.OrdinalIgnoreCase).Count()==languages.Length)
+                {
+                    var keys=new Dictionary<string,string?>(StringComparer.Ordinal);
+                    int visited=0;
+                    foreach(var (table,lang) in languages)
+                    foreach(var pair in table.Value.EnumerateObject())
+                    {
+                        if((++visited&255)==0)token.ThrowIfCancellationRequested();
+                        if(visited>100000){catalog.Issue(file,"超过本次资源读取上限。");return;}
+                        if(pair.Value.ValueKind!=JsonValueKind.String||pair.Name.Length>256)continue;
+                        if(!keys.TryAdd(pair.Name,lang)&&keys[pair.Name]!=lang)keys[pair.Name]=null;
+                    }
+                    if(keys.Values.Contains(null))
+                    {
+                        foreach(var (table,lang) in languages)
+                        foreach(var pair in table.Value.EnumerateObject())
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if(pair.Value.ValueKind!=JsonValueKind.String||pair.Name.Length>256||
+                               pair.Value.GetString() is not {} text||!Value(text))continue;
+                            string id=pair.Name.Replace("~","~0").Replace("/","~1");
+                            catalog.Add(text,file,"/"+table.Name+"/"+id,digest,"godot-json",lang);
+                            catalog.Localized(lang,file+"#/"+id,text);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         int remaining=100000;
         void Walk(JsonElement element,string location,bool field)
         {
@@ -92,12 +132,14 @@ internal static class GodotDisplayData
             var properties=element.EnumerateObject();
             bool dictionary=properties.Take(2).Count()==2&&properties.All(p=>p.Value.ValueKind==JsonValueKind.String&&
                 p.Value.GetString() is {} s&&Value(s)&&s.Length>=8&&Regex.IsMatch(s,@"[\p{L}][.!?。！？]\s*$"));
+            bool spoken=element.TryGetProperty("speech",out var speech)&&speech.ValueKind is JsonValueKind.Array or JsonValueKind.String &&
+                (element.TryGetProperty("charswitch",out _)||element.TryGetProperty("speaker",out _)||element.TryGetProperty("optionsjump",out _));
             foreach(var p in element.EnumerateObject())
             {
                 if(remaining<=0)break;
                 bool named=p.Name.Equals("name",StringComparison.OrdinalIgnoreCase);
                 bool hasContent=!named||properties.Any(sibling=>sibling.Name!=p.Name&&Field(sibling.Name));
-                Walk(p.Value,location+"/"+p.Name.Replace("~","~0").Replace("/","~1"),(Field(p.Name)&&hasContent)||dictionary);
+                Walk(p.Value,location+"/"+p.Name.Replace("~","~0").Replace("/","~1"),(Field(p.Name)&&hasContent)||dictionary||spoken&&p.Name is ("speech" or "options" or "nameoverride"));
             }
         }
         Walk(doc.RootElement,"$",false);

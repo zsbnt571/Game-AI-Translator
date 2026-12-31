@@ -34,6 +34,9 @@ internal sealed class TranslationContentEditorState : INotifyPropertyChanged
     public bool PreserveVariables { get => preserveVariables; set => SetDraft(ref preserveVariables, value); }
     public bool CharacterGenderEnhancementEnabled { get => characterGenderEnhancementEnabled; set => SetDraft(ref characterGenderEnhancementEnabled, value); }
     private bool choiceContext, translateBundled;
+    private int offlineBatchSize,backgroundBatchSize;
+    public int OfflineBatchSize { get=>offlineBatchSize; set=>SetDraft(ref offlineBatchSize,GameBatchPolicy.Normalize(value)); }
+    public int BackgroundBatchSize { get=>backgroundBatchSize; set=>SetDraft(ref backgroundBatchSize,GameBatchPolicy.Normalize(value)); }
     public bool ChoiceContextEnabled { get => choiceContext; set => SetDraft(ref choiceContext,value); }
     public bool TranslateBundledByDefault { get => translateBundled; set => SetDraft(ref translateBundled,value); }
     public string Status { get => status; set => Set(ref status, value); }
@@ -54,6 +57,7 @@ internal sealed class TranslationContentEditorState : INotifyPropertyChanged
             SetSourceLanguages(content.SourceLanguages); Style = content.TranslationStyle; Prompt = content.CustomTranslationPrompt;
             PreserveIdentifiers = content.PreserveIdentifiers; PreserveNumbers = content.PreserveNumbers; PreserveVariables = content.PreserveVariables;
             ChoiceContextEnabled=content.ChoiceContextEnabled;TranslateBundledByDefault=content.TranslateBundledByDefault;
+            OfflineBatchSize=content.OfflineBatchSize;BackgroundBatchSize=content.BackgroundBatchSize;
             CharacterGenderEnhancementEnabled = content.CharacterGenderEnhancementEnabled;
         }
         finally { loading = false; }
@@ -66,6 +70,7 @@ internal sealed class TranslationContentEditorState : INotifyPropertyChanged
         TranslationStyle = Style, CustomTranslationPrompt = Prompt,
         PreserveIdentifiers = PreserveIdentifiers, PreserveNumbers = PreserveNumbers, PreserveVariables = PreserveVariables,
         ChoiceContextEnabled=ChoiceContextEnabled,TranslateBundledByDefault=TranslateBundledByDefault,
+        OfflineBatchSize=OfflineBatchSize,BackgroundBatchSize=BackgroundBatchSize,
         CharacterGenderEnhancementEnabled = CharacterGenderEnhancementEnabled
     };
     private bool Set<T>(ref T field, T value, [CallerMemberName] string? property = null)

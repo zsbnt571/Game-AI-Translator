@@ -43,12 +43,18 @@ internal static class EmbeddedLaunchWait
                 if(handoffAt is {} since&&clock.Elapsed-since>TimeSpan.FromSeconds(12)
                     &&connection is RpgGameDataConnection pending&&!pending.HasLiveLaunchPeer(process.Id)&&!connection.Connected)
                     throw new EmbeddedLaunchExitedException(process.ExitCode);
-                if(completed==accept||completed==exited)break;
-                if(!connection.Connected&&connection is RpgGameDataConnection unity&&unity.StartupFailure() is {} failure)
+                // A preloader failure often terminates the process before the next
+                // timer tick. Preserve the launch-specific evidence on that path.
+                if(!connection.Connected&&connection is RpgGameDataConnection {WatchesUnityLoader:true} unity&&
+                    await Task.Run(unity.StartupFailure,cancellation) is {} failure&&!connection.Connected)
                 {
+                    cancellation.ThrowIfCancellationRequested();
+                    if(accept.IsCompletedSuccessfully)return;
                     stop.Cancel();try{await accept;}catch(OperationCanceledException){}catch(IOException){}
-                    throw new IOException(failure);
+                    if(accept.IsCompletedSuccessfully)return;
+                    throw failure;
                 }
+                if(completed==accept||completed==exited)break;
             }
             cancellation.ThrowIfCancellationRequested();
             if(completed==exited&&!connection.Connected)

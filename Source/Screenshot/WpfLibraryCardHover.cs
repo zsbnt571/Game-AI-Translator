@@ -8,7 +8,7 @@ internal sealed partial class NativeGameLibraryGrid
 {
     private sealed partial class WpfLibraryCanvas
     {
-        private readonly M.ContainerVisual cardsVisual=new(), raisedVisual=new();
+        private readonly M.ContainerVisual cardsViewport=new(), cardsVisual=new(), raisedVisual=new();
         private readonly M.DrawingVisual adornmentsVisual=new();
         private readonly Dictionary<int,CardVisual> cardLayers=[];
         private readonly HashSet<int> movingCards=[];
@@ -31,9 +31,20 @@ internal sealed partial class NativeGameLibraryGrid
             internal readonly M.MatrixTransform Motion=new();
             internal CardPerspective? Perspective;
             internal W.Rect Bounds;
-            internal double Progress, From, Target, X, Y, FromX, FromY, TargetX, TargetY;
+            // All drawing, projection and rim geometry is local to this card.
+            // Raised cards follow the viewport, other cards move as one surface.
+            internal W.Rect LocalBounds => new(Bounds.Size);
+            internal W.Vector ViewOffset=>new(Bounds.X,Bounds.Y);
+            internal W.Vector ContentOffset;
+            internal void Place()
+            {
+                var offset=Raised?ViewOffset:ContentOffset;
+                if(Offset!=offset)Offset=offset;
+            }
+            internal bool NeedsPaint, Selected;
+            internal double Progress, From, Target, X, Y, FromX, FromY, TargetX, TargetY, EntryPhase;
             internal long Started;
-            internal bool Raised;
+            internal bool Raised, EntryPending;
             internal CardVisual(int index,LibraryTile tile)
             {
                 Index=index;Tile=tile;
@@ -43,20 +54,28 @@ internal sealed partial class NativeGameLibraryGrid
         }
         protected override int VisualChildrenCount=>3;
         protected override M.Visual GetVisualChild(int index)=>index switch
-        {0=>cardsVisual,1=>localRaised,2=>adornmentsVisual,_=>throw new ArgumentOutOfRangeException(nameof(index))};
+        {0=>cardsViewport,1=>localRaised,2=>adornmentsVisual,_=>throw new ArgumentOutOfRangeException(nameof(index))};
         private CardVisual CardLayers(int index)=>cardLayers[index];
         private bool HasCardLayers(int index)=>cardLayers.ContainsKey(index);
-        private void SyncCardLayers(int[] visible)
+        private readonly HashSet<int> visibleCards=new();
+        private readonly List<int> staleCards=new();
+        private void SyncCardLayers(int[] visible,bool reuse)
         {
             paintedScroll=grid.scrollOffset;paintedViewport=grid.ViewportSize;paintedTiles=grid.tiles;
-            SetViewportClip(cardsVisual,Rect(grid.ContentViewport));
+            SetViewportClip(cardsViewport,Rect(grid.ContentViewport));
+            cardsVisual.Offset=new(-paintedScroll.X/Scale,-paintedScroll.Y/Scale);
             if (overlay == null) SetViewportClip(raisedVisual,Rect(grid.ContentViewport));
             else SyncOverlay();
-            var keep=visible.ToHashSet();
-            foreach(var (index,layer) in cardLayers.ToArray())
+            visibleCards.Clear();
+            foreach(int index in visible)visibleCards.Add(index);
+            staleCards.Clear();
+            foreach(var (index,layer) in cardLayers)
+                if(!visibleCards.Contains(index) || !ReferenceEquals(layer.Tile,grid.tiles[index]))staleCards.Add(index);
+            foreach(int index in staleCards)
             {
-                if(keep.Contains(index) && ReferenceEquals(layer.Tile,grid.tiles[index]))continue;
+                var layer=cardLayers[index];
                 (layer.Raised?raisedVisual:cardsVisual).Children.Remove(layer);
+                RemoveSurface(index);
                 movingCards.Remove(index);cardLayers.Remove(index);
             }
             foreach(int index in visible)
@@ -65,10 +84,19 @@ internal sealed partial class NativeGameLibraryGrid
                 {
                     cardLayers[index]=layer=new(index,grid.tiles[index]);cardsVisual.Children.Add(layer);
                 }
-                var bounds=Rect(grid.BoundsFor(index));
+                var physical=grid.BoundsFor(index);
+                var bounds=Rect(physical);
+                bool selected=grid.selection.Contains(layer.Tile.Game.Id);
+                layer.NeedsPaint=!reuse || layer.Bounds.Size!=bounds.Size || selected!=layer.Selected;
+                layer.Selected=selected;
                 layer.Bounds=bounds;
-                SetMotionTarget(index);
-                PoseCard(layer);
+                layer.ContentOffset=new((physical.X+paintedScroll.X)/Scale,(physical.Y+paintedScroll.Y)/Scale);
+                layer.Place();
+                if(layer.NeedsPaint || layer.Target!=0 || layer.Progress!=0 || grid.IsBorderHovered(index))
+                {
+                    SetMotionTarget(index);
+                    PoseCard(layer);
+                }
             }
             RefreshFocus();
             StopHoverIfIdle();
@@ -84,6 +112,7 @@ internal sealed partial class NativeGameLibraryGrid
             (layer.Raised?raisedVisual:cardsVisual).Children.Remove(layer);
             (raised?raisedVisual:cardsVisual).Children.Add(layer);
             layer.Raised=raised;
+            layer.Place();
             if (raised) SyncOverlay();
         }
         private Point paintedScroll;
@@ -117,9 +146,10 @@ internal sealed partial class NativeGameLibraryGrid
         }
         private static W.Point Untransform(CardVisual layer,W.Point point)
         {
+            point-=layer.ViewOffset;
             var matrix=layer.Motion.Matrix;
             if(!matrix.IsIdentity){matrix.Invert();point=matrix.Transform(point);}
-            return layer.Perspective is {Active:true} plane ? plane.Unproject(point) : point;
+            return (layer.Perspective is {Active:true} plane ? plane.Unproject(point) : point)+layer.ViewOffset;
         }
         internal long CardPaintCount {get;private set;}
         private void PaintCard(int index)
@@ -137,9 +167,8 @@ internal sealed partial class NativeGameLibraryGrid
             {
                 if(layer.ContentMotion is {} content)
                 {
-                    var position=new M.TranslateTransform(layer.Bounds.X,layer.Bounds.Y);position.Freeze();
-                    body.PushTransform(position);body.DrawDrawing(content.Body);body.Pop();
-                    frame.PushTransform(position);frame.DrawDrawing(content.Frame);frame.Pop();
+                    body.DrawDrawing(content.Body);
+                    frame.DrawDrawing(content.Frame);
                 }
                 else DrawTileAt(body,index,presentation,normal);
             }
@@ -151,11 +180,9 @@ internal sealed partial class NativeGameLibraryGrid
                 {
                     if(layer.ContentMotion?.Outside is {} edge)
                     {
-                        dc.PushTransform(new M.TranslateTransform(layer.Bounds.X,layer.Bounds.Y));
                         dc.DrawGeometry(null,Pen(grid.Palette.SecondaryText),edge);
-                        dc.Pop();
                     }
-                    else dc.DrawRoundedRectangle(null,Pen(grid.Palette.SecondaryText),layer.Bounds,12,12);
+                    else dc.DrawRoundedRectangle(null,Pen(grid.Palette.SecondaryText),layer.LocalBounds,12,12);
                 }
             SwitchFace(layer);
         }
@@ -186,7 +213,7 @@ internal sealed partial class NativeGameLibraryGrid
             {
                 if(!SamePath(layer.Tile.Game.ExePath,grid.selected))continue;
                 focusedIndex=index;
-                var bounds=layer.Bounds;bounds.Inflate(-4,-4);
+                var bounds=layer.LocalBounds;bounds.Inflate(-4,-4);
                 var focus=new M.Pen(Brush(grid.Palette.Accent),2){DashStyle=M.DashStyles.Dash};focus.Freeze();
                 using var dc=layer.Focus.RenderOpen();
                 dc.DrawRoundedRectangle(null,focus,bounds,9,9);
@@ -199,7 +226,7 @@ internal sealed partial class NativeGameLibraryGrid
             if(previous!=index)
             {
                 if(previous>=0)SetMotionTarget(previous);
-                if(index>=0)SetMotionTarget(index);
+                if(index>=0)SetMotionTarget(index,pointerEntry:true);
             }
             else if(index>=0 && grid.HoverEffect.FollowsPointer)SetMotionTarget(index);
         }
@@ -207,16 +234,24 @@ internal sealed partial class NativeGameLibraryGrid
         {
             SetMotionTarget(index);
         }
-        private void SetMotionTarget(int index)
+        private void SetMotionTarget(int index,bool pointerEntry=false)
         {
             var point=lastHoverPoint;
             if(grid.simulatedHover&&index==0&&grid.hover!=0 && cardLayers.TryGetValue(index,out var sample))
                 point=new((int)((sample.Bounds.X+sample.Bounds.Width*.75)*Scale),(int)((sample.Bounds.Y+sample.Bounds.Height*.30)*Scale));
-            TargetHover(index,grid.IsBorderHovered(index),point);
+            TargetHover(index,grid.IsBorderHovered(index),point,pointerEntry);
         }
-        private void TargetHover(int index,bool active,Point point)
+        private void TargetHover(int index,bool active,Point point,bool pointerEntry)
         {
             if(!cardLayers.TryGetValue(index,out var layer))return;
+            // A pointer can cross several tiles before the next frame. No frame
+            // has sampled this tile yet, so it needs no trailing fade or layer.
+            if(!active && layer.EntryPending)
+            {
+                FinishHover(layer);
+                StopHoverIfIdle();
+                return;
+            }
             var effect=grid.HoverEffect;
             bool motion=effect.Id!=LibraryCardHover.None;
             if(!motion && !layer.HasHoverRim && layer.ContentMotion==null && !layer.HasHoverOutline)
@@ -242,6 +277,10 @@ internal sealed partial class NativeGameLibraryGrid
                 layer.FromX=layer.X-x*layer.Progress;
                 layer.FromY=layer.Y-y*layer.Progress;
                 layer.Target=target;layer.Started=Stopwatch.GetTimestamp();
+                // Give a new pointer entry a small visible pose (~4% of travel)
+                // in this input pass. Keep the full duration for the remaining
+                // curve. A reversal must start exactly at its current pose.
+                layer.EntryPhase=pointerEntry && active && layer.From==0 ? .125 : 0;
                 SyncRimClocks(layer);
                 if(active && motion)
                 {
@@ -249,6 +288,7 @@ internal sealed partial class NativeGameLibraryGrid
                     if(raisedVisual.Children[raisedVisual.Children.Count-1]!=layer)
                     {raisedVisual.Children.Remove(layer);raisedVisual.Children.Add(layer);}
                 }
+                if(layer.EntryPhase>0)SampleHover(layer,layer.EntryPhase,entering:true);
             }
             movingCards.Add(index);
             if(!hoverRendering && IsLoaded && IsVisible)
@@ -264,28 +304,7 @@ internal sealed partial class NativeGameLibraryGrid
             {
                 var layer=cardLayers[index];
                 double t=Math.Clamp(Stopwatch.GetElapsedTime(layer.Started,now).TotalMilliseconds/LibraryCardHover.DurationMs,0,1);
-                // A moving glyph or rim edge changes pixel coverage even very close
-                // to its endpoint. Ease its acceleration to zero on arrival as well.
-                double smooth=t*t*(3-2*t);
-                if(layer.ContentMotion!=null)
-                {
-                    // Keep the ordinary first-frame response, then give the moving
-                    // geometry progressively gentler deceleration at the far end.
-                    double gentle=t*t*t*(10+t*(6*t-15));
-                    smooth+=(gentle-smooth)*t;
-                    // At sub-pixel coverage precision use the exact end geometry;
-                    // WPF may otherwise choose different antialias samples for it.
-                    const double coverageStep=1d/4096;
-                    if(1-smooth<coverageStep)smooth=1;
-                }
-                double previous=layer.Progress;
-                layer.Progress=layer.From+(layer.Target-layer.From)*smooth;
-                if(layer.Progress!=previous)SwitchFace(layer);
-                // On a reversal, continue from the currently presented angle. A
-                // moving pointer still supplies a fresh direction on every frame.
-                layer.X=layer.TargetX*layer.Progress+layer.FromX*(1-smooth);
-                layer.Y=layer.TargetY*layer.Progress+layer.FromY*(1-smooth);
-                PoseCard(layer);
+                SampleHover(layer,layer.EntryPhase+(1-layer.EntryPhase)*t);
                 if(t>=1)
                 {
                     movingCards.Remove(index);
@@ -294,6 +313,34 @@ internal sealed partial class NativeGameLibraryGrid
                 }
             }
             StopHoverIfIdle();
+        }
+        private void SampleHover(CardVisual layer,double t,bool entering=false)
+        {
+            layer.EntryPending=entering;
+            // A moving glyph or rim edge changes pixel coverage even very close
+            // to its endpoint. Ease its acceleration to zero on arrival as well.
+            double smooth=t*t*(3-2*t);
+            if(layer.ContentMotion!=null)
+            {
+                // Keep the ordinary first-frame response, then give the moving
+                // geometry progressively gentler deceleration at the far end.
+                double gentle=t*t*t*(10+t*(6*t-15));
+                smooth+=(gentle-smooth)*t;
+                // At sub-pixel coverage precision use the exact end geometry;
+                // WPF may otherwise choose different antialias samples for it.
+                const double coverageStep=1d/4096;
+                if(1-smooth<coverageStep)smooth=1;
+            }
+            double previous=layer.Progress;
+            layer.Progress=layer.From+(layer.Target-layer.From)*smooth;
+            if(layer.Progress!=previous)SwitchFace(layer);
+            // The input pass only starts the 2D lift, shadow and rim. Build a
+            // perspective surface on the composition frame using the most recent
+            // direction. A tile crossed between frames never needs a 3D surface.
+            // On reversal, continue from the angle that was actually presented.
+            layer.X=entering?0:layer.TargetX*layer.Progress+layer.FromX*(1-smooth);
+            layer.Y=entering?0:layer.TargetY*layer.Progress+layer.FromY*(1-smooth);
+            PoseCard(layer);
         }
         private void PoseCard(CardVisual layer)
         {
@@ -305,7 +352,7 @@ internal sealed partial class NativeGameLibraryGrid
                 if(layer.Backing.Opacity!=0)layer.Backing.Opacity=0;
                 return;
             }
-            var bounds=layer.Bounds;
+            var bounds=layer.LocalBounds;
             var pose=grid.HoverEffect.PoseAt(layer.Progress,layer.X,layer.Y);
             var center=new W.Point(bounds.X+bounds.Width/2,bounds.Y+bounds.Height/2);
             var matrix=M.Matrix.Identity;
@@ -341,7 +388,8 @@ internal sealed partial class NativeGameLibraryGrid
         private void FinishHover(CardVisual layer)
         {
             movingCards.Remove(layer.Index);
-            layer.From=layer.Target=layer.Progress=layer.X=layer.Y=layer.FromX=layer.FromY=layer.TargetX=layer.TargetY=0;
+            layer.EntryPending=false;
+            layer.EntryPhase=layer.From=layer.Target=layer.Progress=layer.X=layer.Y=layer.FromX=layer.FromY=layer.TargetX=layer.TargetY=0;
             SwitchFace(layer);
             PoseCard(layer);
             SetRaised(layer,false);

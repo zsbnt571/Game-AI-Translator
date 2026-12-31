@@ -46,7 +46,8 @@ internal sealed partial class NativeGameLibraryGrid
         value=Math.Clamp(value,0,scrollMaximum);var next=ShelfMode?new Point(value,0):new Point(0,value);
         if(next==scrollOffset)return;
         scrollOffset=next;
-        if(selecting)UpdateBoxSelection(boxPointer);else Invalidate();
+        if(selecting)UpdateBoxSelection(boxPointer);
+        else RefreshVisibleCards();
         NotifyPageScroll();RefreshPointerPosition();
     }
     private void CaptureResizeAnchor()
@@ -87,7 +88,7 @@ internal sealed partial class NativeGameLibraryGrid
             scrollGrab=(ShelfMode?thumb.Width:thumb.Height)/2;
             SetScrollFromPointer(position);thumb=ScrollThumb;scrollGrab=position-(ShelfMode?thumb.X:thumb.Y);
         }
-        scrollDragging=true;Capture=true;Cursor=Cursors.Default;Invalidate();return true;
+        scrollDragging=true;Capture=true;Cursor=Cursors.Default;wpfCanvas?.DrawScrollBar();return true;
     }
     private void SetScrollFromPointer(int position)
     {
@@ -97,13 +98,13 @@ internal sealed partial class NativeGameLibraryGrid
     }
     private bool MoveScroll(Point point)
     {
-        bool hot=ScrollTrack.Contains(point);if(scrollHover!=hot){scrollHover=hot;Invalidate();}
+        bool hot=ScrollTrack.Contains(point);if(scrollHover!=hot){scrollHover=hot;wpfCanvas?.DrawScrollBar();}
         if(scrollDragging){WpfFluencyRecorder.Mark(FluencyAction.Scrollbar);SetScrollFromPointer(ShelfMode?point.X:point.Y);return true;}
         if(hot){PointerHover(-1,point);Cursor=Cursors.Default;return true;}return false;
     }
     private bool EndScroll()
     {
-        if(!scrollDragging)return false;scrollDragging=false;Capture=false;Invalidate();RefreshPointerPosition();return true;
+        if(!scrollDragging)return false;scrollDragging=false;Capture=false;wpfCanvas?.DrawScrollBar();RefreshPointerPosition();return true;
     }
     private void EnsureTileVisible(int index)
     {

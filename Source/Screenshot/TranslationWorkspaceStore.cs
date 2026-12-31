@@ -19,6 +19,10 @@ internal sealed partial class TranslationWorkspaceStore
         public string Detail {get;init;}="";
         public int Attempts {get;init;}
         public bool Soft {get;init;}
+        public string RetryScope {get;init;}="";
+        public string LastBad {get;init;}="";
+        public int AutoCalls {get;init;}
+        public int Repeated {get;init;}
         public string TextHash {get;init;}="";
         public string TermStamp {get;init;}="";
     }

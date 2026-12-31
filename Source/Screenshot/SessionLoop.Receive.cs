@@ -49,7 +49,11 @@ internal sealed partial class RpgTranslationSession
                 else reason="alreadyTranslated";
             }else if(active.Contains(text))reason="requestInFlight";
             else if(session.failures.ContainsKey(text))reason="previousFailure";
-            else if(!visible.Enqueue(text))reason="alreadyQueued";else {session.presentation.Step("queued",text);return;}
+            else if(!visible.Enqueue(text))reason="alreadyQueued";else {session.presentation.Step("queued",text);
+                session.lineHistory.Note(text,session.providerPause.Blocked(DateTime.UtcNow)?LineState.Waiting:LineState.Queued);return;}
+            if(reason=="userSkipped"||reason=="catalogueMenuOption")session.lineHistory.Note(text,LineState.Skipped);
+            else if(reason=="providerDisabled")session.lineHistory.Note(text,LineState.Disabled);
+            else if(reason=="fragment")session.lineHistory.Note(text,LineState.Filtered);
             session.presentation.NotSent(reason,text);
         }
         private System.Text.Json.Nodes.JsonObject? desktopLookupReply;
@@ -78,7 +82,7 @@ internal sealed partial class RpgTranslationSession
             // one bridge operation is in flight; all queue mutations remain
             // on this worker and all replies are consumed before another send.
             if(!CatalogTurnDue&&pollWork is null&&applyWork is null&&catalogWork is null&&DateTime.UtcNow>=nextBridgeAttempt
-                &&(DateTime.UtcNow>=nextPollAt||session.connection is ArtemisLiveConnection script&&script.Activity.IsCompleted)
+                &&(DateTime.UtcNow>=nextPollAt||session.connection is IScriptTranslationActivity script&&script.Activity.IsCompleted)
                 &&(!hasPoll||!jobs.Any(j=>j.HasResults)&&(!pendingWritebacks.Ready||DateTime.UtcNow>=nextPollAt.AddMilliseconds(150))))
             {pollWork=session.PollBridgeAsync(session.paintCatalog.NextBatch(RpgPredictionAllowed),desktopLookupReply);nextPollAt=DateTime.UtcNow.AddMilliseconds(!hasPoll||DateTime.UtcNow<fastPollUntil||jobs.Any(j=>j.Foreground)?50:100);}
             JsonElement poll=default;
@@ -96,12 +100,15 @@ internal sealed partial class RpgTranslationSession
         {
             if(poll.ValueKind==JsonValueKind.Object)
             {
+            catalogNeedsPoll=false;
             ResumeFields(updates);
             int polledEpoch=poll.GetProperty("epoch").GetInt32();
+            if(session.UsesWolf)ReadWolfMenu(poll);
             if(poll.TryGetProperty("fieldHits",out var hits)&&hits.TryGetInt64(out var total)&&total>=0)
                 componentFieldHits=Math.Max(componentFieldHits,total);
             if(epoch!=polledEpoch)
             {
+                ResetConfirmingAnswers();
                 foreach(var pair in session.refusedPairs)
                     if(pair.Value.Epoch!=polledEpoch)session.refusedPairs.TryRemove(pair);
                 if(polledEpoch!=session.bridgePrepareEpoch)session.deliveredText.Clear();
@@ -110,7 +117,8 @@ internal sealed partial class RpgTranslationSession
                 session.characters.BeginSession();
                 session.dialogueContexts.Clear();
                 if(extractionLoaded)session.dialogueContexts.ReadCatalog(extraction,session.cacheSettings,session.roleBlockedSources);
-                pendingWritebacks.Clear();
+                pendingWritebacks.Clear();session.lineHistory.Reset();
+                System.Threading.Volatile.Write(ref session.runtimeLines,[]);
                 if(remote&&epoch>=0)
                 {
                     _=session.CheckEntryCatalog();
@@ -132,11 +140,13 @@ internal sealed partial class RpgTranslationSession
                 // smaller catalogue must start at zero; cached translations
                 // stay reusable and AddCatalog deduplicates earlier pages.
                 catalogCursor=0;session.remoteOriginsIndexed=false;catalogDone=!remote;remoteScan=new(!remote,0);catalogFailures=0;remoteFailed=false;nextCatalogPoll=DateTime.MinValue;
+                catalogScanning=false;catalogTotal=0;catalogSkipped=0;remoteCatalogScanWork=0;nextCatalogProgressLog=0;
                 // A new bridge epoch invalidates its cache acceptance. An
                 // incremental poll may not repeat old source events.
                 foreach(string source in catalog.Concat(observed).Concat(aheadObserved))
                     if(session.TryNative(source,out var cached)&&MayTranslate(source))cachedCatalogUpdates[source]=cached;
             }
+            if(epoch!=polledEpoch){pace.Reset();upcoming.Clear();}
             epoch=polledEpoch;
             bulkCatalogPages=session.UsesRenpy && poll.TryGetProperty("bulkCatalogPages",out var bulk) && bulk.ValueKind==JsonValueKind.True;
             AnswerDesktopLookups(poll,updates);
@@ -199,6 +209,7 @@ internal sealed partial class RpgTranslationSession
             if(currentMessage.Length>0&&currentMessage!=authoredPage)session.presentation.Step("message",currentMessage);
             if(currentMessage.Length is >0 and <=360&&LanguageOptionNames.AmbiguousChoice(TranslationLanguagePolicy.Plain(currentMessage)))
                 spokenMenuHomonyms.Add(currentMessage);
+            bool changedPage=currentMessage.Length>0&&currentMessage!=authoredPage;
             authoredPage=currentMessage;
             if(Environment.TickCount64>=nextSightingsFlush){session.sightings.Flush(session.workspace);nextSightingsFlush=Environment.TickCount64+5000;}
             reportsCurrentDialogue=messageValue.ValueKind==JsonValueKind.String;
@@ -274,21 +285,86 @@ internal sealed partial class RpgTranslationSession
             language.ObserveRuntime(currentTexts.Where(text=>RpgTranslationText.HasTranslatableText(text,session.options.Syntax)));
             RefreshActiveCatalog();
             ObserveLocale();
+            long PendingScriptPage(string source)=>
+                source==currentMessage&&session.connection is IScriptTranslationActivity&&
+                poll.TryGetProperty("galPage",out var ticket)&&ticket.ValueKind==JsonValueKind.Number&&
+                ticket.TryGetInt64(out long number)&&number>0?number:0L;
             if(session.SourceLocale!=localeBeforePoll)
             {
+                session.lineHistory.Reset();
+                System.Threading.Volatile.Write(ref session.runtimeLines,[]);
                 // Clear the bridge's previously primed pairs before this screen is refreshed.
                 if(session.bridgeExactPrime)await session.PrepareBridgeAsync();
                 foreach(var source in currentTexts)
                     if(session.TryNative(source,out var localized))updates[source]=localized;
-                    else updates[source]=source;
+                    // Persistent labels need their old translation cleared. A
+                    // synchronous page is already waiting on its own reply.
+                    // Sending an identity here would release it before the
+                    // translation of the very line that confirmed the locale.
+                    else if(PendingScriptPage(source)==0)updates[source]=source;
             }
+            // Do not capture prefetch or the full directory. Keep the message
+            // even when the bridge only supplied the source once.
+            if(session.connection is IScriptTranslationActivity&&session.SourceLocale==localeBeforePoll&&
+                poll.TryGetProperty("scriptReplies",out var replies)&&replies.ValueKind==JsonValueKind.Array)
+            {
+                string? returned=null;
+                foreach(var item in replies.EnumerateArray().Take(TranslationLineHistory.Capacity))
+                    if(item.ValueKind==JsonValueKind.Object&&item.TryGetProperty("Source",out var src)&&
+                        src.ValueKind==JsonValueKind.String&&src.GetString() is {Length:>0 and <=6000} line&&
+                        item.TryGetProperty("Translated",out var flag)&&flag.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        session.lineHistory.ScriptReply(line,flag.GetBoolean());
+                        returned=flag.GetBoolean()?line:null;
+                    }
+                // A script page disappears from the poll immediately after the reply.
+                // Refresh the review from that receipt, including cache hits, without
+                // queuing it again or displacing a newer displayed source.
+                if(returned!=null&&reportsCurrentDialogue&&currentPriority.Count==0&&
+                   session.Lookup(returned) is {Length:>0} textReturned&&textReturned!=returned)
+                    System.Threading.Volatile.Write(ref session.runtimeLines,
+                        [new RuntimeTranslationLine(returned,textReturned,UiLanguage.Text("本次向脚本返回译文"))]);
+            }
+            if(reportsCurrentDialogue)session.lineHistory.Page(currentMessage);
+            foreach(string text in currentTexts.Take(48))session.lineHistory.Observe(text);
+            if(session.SourceLocale==localeBeforePoll)session.ReadMenuHits(poll);
             var reportedAhead=poll.TryGetProperty("ahead",out var ahead)&&ahead.ValueKind==JsonValueKind.Array?
-                ahead.EnumerateArray().Where(item=>item.ValueKind==JsonValueKind.String).Select(item=>item.GetString()!):Enumerable.Empty<string>();
-            var pageHints=extractionLoaded && pageOrder!=null
-                ?currentTexts.Take(16).Prepend(currentMessage).SelectMany(pageOrder.Next).Where(catalog.Contains).Take(8)
-                :Enumerable.Empty<string>();
+                ahead.EnumerateArray().Where(item=>item.ValueKind==JsonValueKind.String).Select(item=>item.GetString()!)
+                    .Where(s=>s.Length is >0 and <=6000).Take(128).ToArray():Array.Empty<string>();
+            // Only this in-process adapter supplies a bounded table of proven
+            // KAG bindings. Do not promote an arbitrary bridge's preview fields.
+            HashSet<string>? captions=session.options.Adapter==KiriLivePatch.Id&&
+                poll.TryGetProperty("captionHints",out var hints)&&hints.ValueKind==JsonValueKind.Array&&
+                hints.GetArrayLength() is >0 and <=256?
+                hints.EnumerateArray().Where(item=>item.ValueKind==JsonValueKind.String)
+                    .Select(item=>item.GetString()!).ToHashSet(StringComparer.Ordinal):null;
+            if(extractionLoaded&&pendingOrder is {IsCompletedSuccessfully:true} ready)
+            {pageOrder=ready.Result;pendingOrder=null;}
+            bool choicesVisible=poll.TryGetProperty("choices",out var choices)&&choices.ValueKind==JsonValueKind.Array&&choices.GetArrayLength()>0;
+            bool liveBranch=reportedAhead.Length>0||nativeMissing!=null||choicesVisible;
+            // Only discard speculative work. The visible queue and issued jobs
+            // have independent acknowledgements, which must still be delivered.
+            if(choicesVisible||localeBeforePoll!=session.SourceLocale)pace.Reset();
+            if(localeBeforePoll!=session.SourceLocale)upcoming.Clear();
+            else if(choicesVisible||changedPage&&reportsCurrentDialogue)upcoming.ClearPredictions();
+            var pageStart=pageSignal.Anchor(extractionLoaded?pageOrder:null,!extractionLoaded||pendingOrder is {IsFaulted:false,IsCanceled:false},
+                currentMessage,currentTexts,reportsCurrentDialogue,liveBranch,epoch,session.SourceLocale,pollTime);
+            IEnumerable<string> PageHints()
+            {
+                // Live predictions include the chosen branch. Never append a
+                // conflicting static guess. Only one current speaker can lead.
+                if(pageStart==null||pageOrder==null)yield break;
+                foreach(string following in pageOrder.Next(pageStart).Take(pace.Window(pageStart,pollTime,pageOrder)))
+                {
+                    if(!catalog.Contains(following)&&remainingDesktop!=null)AdmitDesktop(following);
+                    if(!catalog.Contains(following)||!RpgPredictionAllowed(following))yield break;
+                    yield return following;
+                }
+            }
+            List<string>? latestPreview=null;
             if(nativeMissing is null)
-                foreach(var text in paintAhead.Concat(reportedAhead).Concat(pageHints).Distinct(StringComparer.Ordinal))
+                foreach(var text in (captions is null?reportedAhead:captions.Concat(reportedAhead))
+                    .Concat(PageHints()).Concat(paintAhead).Distinct(StringComparer.Ordinal))
                 {
                     if(string.IsNullOrWhiteSpace(text)||text.Length>6000||text.Contains('\0')||ReadBack(text)||!RuntimeAllowed(text)||!RpgPredictionAllowed(text))continue;
                     // Ahead events identify real writable sources, even before
@@ -299,8 +375,14 @@ internal sealed partial class RpgTranslationSession
                     if(aheadObserved.Add(text))ObserveNames([text]);writableSources.Add(text);deferredCatalog.Remove(text);
                     ReuseDisplayTranslation(text);
                     if(session.TryNative(text,out var cachedAhead))updates[text]=cachedAhead;
-                    if(NeedsTranslation(text)&&!active.Contains(text)&&!session.failures.ContainsKey(text)&&aheadQueued.Add(text))upcoming.Enqueue(text);
+                    if(!NeedsTranslation(text)||active.Contains(text)||session.failures.ContainsKey(text))continue;
+                    if(captions?.Contains(text)==true)upcoming.EnqueueBoundCaption(text);
+                    else if((latestPreview?.Count??0)<ForegroundQueue.PreviewLimit)(latestPreview??=new()).Add(text);
                 }
+            // An empty poll is a delta, not a cancellation. A positive hint
+            // moves the current branch in front of old, as yet unsent pages.
+            if(latestPreview!=null)upcoming.PreferPreview(latestPreview);
+            foreach(string source in currentPriority)upcoming.Remove(source);
             if(extractionLoaded&&catalogDone&&waitingCatalog.Count>0)
             {
                 language.SelectCatalog(waitingCatalog);
@@ -310,6 +392,13 @@ internal sealed partial class RpgTranslationSession
             }
             foreach(var pair in cachedCatalogUpdates)updates[pair.Key]=pair.Value;
             cachedCatalogUpdates.Clear();
+            void ReleaseFiltered(string source)
+            {
+                long number=PendingScriptPage(source);
+                if(number>0&&session.connection is IScriptTranslationActivity activity&&
+                   !active.Contains(source)&&!updates.ContainsKey(source))
+                    activity.SkipUnsent(polledEpoch,number,source);
+            }
             bool languageMenu=currentTexts.Any(TranslationLanguagePolicy.IsLanguageChoice);
             // The bridge has already observed these strings. Use a known decoration
             // below when available, but never wait for an index to translate the screen.
@@ -319,13 +408,27 @@ internal sealed partial class RpgTranslationSession
                 // Only sibling labels may borrow menu status from each other.
                 if(text!=currentMessage&&languageMenu&&!spokenMenuHomonyms.Contains(text)&&LanguageOptionNames.AmbiguousChoice(TranslationLanguagePolicy.Plain(text))&&!session.TryManual(text,session.workspaceDocument,out _))
                 {
-                    session.presentation.NotSent("languageMenu",text);updates[text]=text;
+                    session.lineHistory.Note(text,LineState.Skipped);session.presentation.NotSent("languageMenu",text);updates[text]=text;
                     continue;
                 }
                 sourcePaths.TryAdd(text,"bridge.texts");
                 rawObserved.Add(text);
-                if(!RpgTranslationText.HasTranslatableText(text,session.options.Syntax)){runtimeNonText.Add(text);session.presentation.NotSent("noTranslatableText",text);continue;}
-                if(!language.AllowsVisibleText(text)||!catalog.Contains(text)&&!RuntimeAllowed(text)){runtimeExcluded.Add(text);session.presentation.NotSent("runtimeExcluded",text);continue;}
+                if(!RpgTranslationText.HasTranslatableText(text,session.options.Syntax)){runtimeNonText.Add(text);session.lineHistory.Note(text,LineState.Filtered);session.presentation.NotSent("noTranslatableText",text);ReleaseFiltered(text);continue;}
+                if(!language.AllowsVisibleText(text)||!catalog.Contains(text)&&!RuntimeAllowed(text)){runtimeExcluded.Add(text);session.lineHistory.Note(text,LineState.Filtered);session.presentation.NotSent("runtimeExcluded",text);ReleaseFiltered(text);continue;}
+                // A live Gal renderer can deliver these unlabeled
+                // Chinese pages while the game is expected to be Japanese.
+                // Preserve existing translations, edits and explicit work.
+                if(GalRuntime.Handles(session.options.Adapter)&&
+                   GalDisplayLines.IsSimplifiedProse(text,session.cacheSettings.TargetLanguage)&&
+                   !session.workspaceDocument.Requests.ContainsKey(text)&&
+                   !session.TryNative(text,out _)&&
+                   TranslationGlossary.Applicable(session.workspaceDocument.Terms,[text]).Count==0)
+                {
+                    session.lineHistory.Note(text,LineState.Skipped);
+                    session.presentation.NotSent("alreadyTargetLanguage",text);
+                    ReleaseFiltered(text);
+                    continue;
+                }
                 writableSources.Add(text);
                 deferredCatalog.Remove(text);
                 if(session.decorations.Find(text) is {} alias && catalog.Contains(alias.Source) && !session.TryManual(text,session.workspaceDocument,out _))
@@ -349,6 +452,7 @@ internal sealed partial class RpgTranslationSession
                 }
                 if(observed.Add(text))
                 {
+                    outcomes.FirstDisplay(text,HasTranslation(text));
                     session.recentRuntimeSources.Enqueue(text);
                     if(session.recentRuntimeSources.Count>256)session.recentRuntimeSources.TryDequeue(out _);
                     ObserveNames([text]);
@@ -356,8 +460,19 @@ internal sealed partial class RpgTranslationSession
                     if(!catalog.Contains(text))additional.Add(text);
                     SetCompletion(text,Complete(text));
                 }
-                session.latency.ObserveVisible(text,HasTranslation(text)||active.Contains(text));
-                if(session.TryNative(text,out var cached)){session.presentation.Step("cache",text);updates[text]=cached;}
+                session.latency.ObserveVisible(text,HasTranslation(text),active.Contains(text));
+                if(session.TryNative(text,out var cached))
+                {
+                    session.presentation.Step("cache",text);updates[text]=cached;
+                    if(session.lineHistory.NeedsOrigin(text,cached))
+                    {
+                        var document=session.workspaceDocument;
+                        var via=TranslationWorkspaceStore.Manual(document,text,session.options.Syntax,session.options.CatalogBoundOnly)!=null
+                            ?LineOrigin.Manual:TranslationGlossary.Exact(text,document.Terms)==cached?LineOrigin.Glossary:LineOrigin.Cache;
+                        session.lineHistory.Ready(text,cached,via);
+                        if(pendingWritebacks.HasReceipt(text,cached))session.lineHistory.Delivery(text,cached,LineState.Accepted);
+                    }
+                }
                 if(text.Any(char.IsDigit)&&!session.TryManual(text,session.workspaceDocument,out _)){
                     bool panel=text.Contains('\n');
                     if((panel||!session.cache.ContainsKey(text))&&session.FormatSource(text,session.workspaceDocument,panel,out _))hostFieldHits++;
@@ -377,6 +492,13 @@ internal sealed partial class RpgTranslationSession
                     .Select(v=>v.GetString()!).Where(s=>!string.IsNullOrWhiteSpace(s)&&s.Length<=6000&&!s.Contains('\0'))
                     .Distinct(StringComparer.Ordinal).Take(128).ToArray();
                 current=readOnlyStability.Read(current,currentMessage,CompleteSource,pollTime,discoveredCatalog.Contains);
+                foreach(string text in current.Take(12))
+                {
+                    bool readOnlyOnly=!writableSources.Contains(text);
+                    session.lineHistory.Observe(text,readOnlyOnly);
+                    if(readOnlyOnly&&session.Lookup(text) is {Length:>0} known)
+                        session.lineHistory.Ready(text,known,LineOrigin.Cache);
+                }
                 foreach(string visibleSource in current)session.preloadObservations.Observe(visibleSource);
                 System.Threading.Volatile.Write(ref session.readOnlyTexts,current);
                 foreach(var source in current){sourcePaths.TryAdd(source,"bridge.readOnly");}
@@ -387,7 +509,7 @@ internal sealed partial class RpgTranslationSession
                 foreach(var text in current)
                 {
                     if(readOnlySources.Add(text)&&RuntimeAllowed(text))ObserveNames([text]);
-                    if(RuntimeAllowed(text))session.latency.ObserveVisible(text,HasTranslation(text)||active.Contains(text));
+                    if(RuntimeAllowed(text))session.latency.ObserveVisible(text,HasTranslation(text),active.Contains(text));
                     if(RuntimeAllowed(text))QueueVisible(text);else session.presentation.NotSent("runtimeExcluded",text);
                 }
             }

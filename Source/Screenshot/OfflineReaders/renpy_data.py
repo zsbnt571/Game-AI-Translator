@@ -223,6 +223,26 @@ class RenpyDataCandidates(object):
                 name = getattr(func, 'id', None) or getattr(func, 'attr', '')
                 if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in ('build','re','os','sys','logging'):
                     return
+                # These argument positions are text shown to the player. A prompt
+                # default, input history, routing key, or return value isn't a label.
+                direct = isinstance(func, ast.Name)
+                engine = isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == 'renpy'
+                if (direct and name in ('Notify','Confirm','Text','Tooltip')) or (
+                        engine and name in ('notify','input','confirm','say','display_menu')):
+                    display = ('display', id(node))
+                    prose_columns.add(display)
+                    if name == 'display_menu':
+                        pairs = node.args[0] if node.args else next((x.value for x in node.keywords if x.arg == 'items'), None)
+                        if isinstance(pairs, (ast.List, ast.Tuple)):
+                            for pair in pairs.elts:
+                                if isinstance(pair, (ast.List, ast.Tuple)) and len(pair.elts) == 2:
+                                    value(pair.elts[0], display, True)
+                        return
+                    index = 1 if name == 'say' else 0
+                    key = {'input':'prompt', 'say':'what', 'Text':'text', 'Tooltip':'default'}.get(name, 'message')
+                    msg = node.args[index] if len(node.args)>index else next((x.value for x in node.keywords if x.arg==key), None)
+                    value(msg, display, True)
+                    return
                 if name == 'format' and isinstance(func, ast.Attribute):
                     value(func.value, column, True)
                     return

@@ -88,6 +88,7 @@ internal sealed partial class FusionConfiguration
             State.Profiles[name] = new ApiSettings { ApiUrl="",ApiKey="",Model="" };
             State.CommonProfile=name;
         }
+        FusionGameFolders.RestoreReferences(State);
         MigrateProfiles();
         if(State.TranslationContent is null)
         {

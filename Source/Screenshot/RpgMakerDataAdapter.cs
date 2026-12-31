@@ -13,13 +13,58 @@ internal sealed record RpgMakerInstallation(string Root,string Manifest,string D
 internal static class RpgMakerDataAdapter
 {
     internal const string ScriptName=".fusion-rpg-data.js";
+    // Some NW.js exports load their database through a game-provided
+    // loader. Only use the ordinary engine API after the game has loaded it.
+    // Multiple core files and the actual HTML entry are required to avoid
+    // treating a loose plugin or an unrelated NW.js tool as a game.
+    private static bool HasRuntime(string root,string folder,string engine)
+    {
+        string index=Path.Combine(folder,"index.html");
+        if(!File.Exists(Path.Combine(root,"nw.dll"))||!File.Exists(index)||new FileInfo(index).Length>1024*1024)return false;
+        string prefix=engine=="MZ"?"rmmz_":"rpg_";
+        foreach(var module in new[]{"managers","objects","scenes","sprites","windows"})
+            if(!File.Exists(Path.Combine(folder,"js",prefix+module+".js")))return false;
+        if(!File.Exists(Path.Combine(folder,"js","main.js"))||!File.Exists(Path.Combine(folder,"js","plugins.js")))return false;
+        return File.ReadAllText(index).Contains("js/main.js",StringComparison.OrdinalIgnoreCase);
+    }
+    // A partially exported or localized folder may still contain whole
+    // databases. Never hand this fallback to the launcher or component writer.
+    internal static RpgMakerInstallation? ReadOnlyDatabase(string exe)
+    {
+        try
+        {
+            string root=Path.GetDirectoryName(Path.GetFullPath(exe))!;
+            if(!File.Exists(Path.Combine(root,"nw.dll")))return null;
+            foreach(string dir in new[]{root,Path.Combine(root,"www")})
+            {
+                bool Normal(string relative)
+                {
+                    string f=Path.Combine(dir,relative);
+                    return File.Exists(f)&&(File.GetAttributes(f)&FileAttributes.ReparsePoint)==0;
+                }
+                if(!Normal("package.json")||!Normal("js/main.js")||!Normal("js/plugins.js")||
+                   !Normal("data/Actors.json")||!Normal("data/MapInfos.json")||!Normal("data/Items.json")||
+                   !Normal("data/CommonEvents.json"))continue;
+                string[] engines=["rpg","rmmz"];
+                var matches=engines.Where(name=>new[]{"core","managers","scenes","sprites","objects","windows"}
+                    .All(kind=>Normal($"js/{name}_{kind}.js"))).ToArray();
+                if(matches.Length!=1)continue;
+                string manifest=Path.Combine(dir,"package.json");
+                if(new FileInfo(manifest).Length>131072||JsonNode.Parse(File.ReadAllText(manifest))?["main"] is not JsonValue main||
+                    !main.TryGetValue<string>(out var path)||path is not ("index.html" or "./index.html"))continue;
+                return new(root,manifest,dir,matches[0]=="rpg"?"MV":"MZ");
+            }
+        }
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException){}
+        return null;
+    }
     internal static RpgMakerInstallation? Detect(string exe)
     {
         var root=Path.GetDirectoryName(Path.GetFullPath(exe))!;
         foreach(var folder in new[]{root,Path.Combine(root,"www")})
         {
             string? engine=File.Exists(Path.Combine(folder,"js","rmmz_core.js"))?"MZ":File.Exists(Path.Combine(folder,"js","rpg_core.js"))?"MV":null;
-            if(engine is null||!File.Exists(Path.Combine(folder,"data","System.json")))continue;
+            if(engine is null||(!File.Exists(Path.Combine(folder,"data","System.json"))&&!HasRuntime(root,folder,engine)))continue;
             foreach(var manifest in new[]{Path.Combine(root,"package.json"),Path.Combine(folder,"package.json")}.Distinct())
             {
                 if(!File.Exists(manifest)||new FileInfo(manifest).Length>131072)continue;
@@ -45,7 +90,9 @@ internal static class RpgMakerDataAdapter
         {
             byte[] header=Convert.FromHexString("5250474D560000000003010000000000");
             if(bytes.Length<32||!bytes.AsSpan(0,16).SequenceEqual(header))return null;
-            using var system=JsonDocument.Parse(File.ReadAllText(Path.Combine(install.DataRoot,"data","System.json")));
+            string systemFile=Path.Combine(install.DataRoot,"data","System.json");
+            if(!File.Exists(systemFile))return null;
+            using var system=JsonDocument.Parse(File.ReadAllText(systemFile));
             if(!system.RootElement.TryGetProperty("encryptionKey",out var value)||value.GetString() is not {Length:32} key)return null;
             byte[] encryption=Convert.FromHexString(key);bytes=bytes[16..];for(int i=0;i<16;i++)bytes[i]^=encryption[i];
         }
@@ -297,7 +344,7 @@ internal sealed class RpgGameDataConnection : IResumableTranslationMailbox,IRpgS
     private readonly string exe,secret=Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
     private readonly SemaphoreSlim requests=new(1,1);
     private readonly CancellationTokenSource lifetime=new();
-    private StreamReader? reader;private StreamWriter? writer;private int id;private bool disposed;
+    private GamePipeReplyReader? reader;private StreamWriter? writer;private int id;private bool disposed;
     private volatile bool authenticated;
     private volatile EmbeddedConnectionStage connectionStage;
     public EmbeddedConnectionStage ConnectionStage=>connectionStage;
@@ -335,7 +382,8 @@ internal sealed class RpgGameDataConnection : IResumableTranslationMailbox,IRpgS
     internal bool AllowsLaunchHandoff=>launchBroker is not null;
     internal bool HasLiveLaunchPeer(int originalPid)=>launchBroker is not null&&UnitySteamLaunch175.HasRuntime(exe,launchBroker.CreatedUtc,originalPid);
     private UnityLoaderStartupFailure? loaderFailure;
-    internal string? StartupFailure()=>loaderFailure?.Read();
+    internal bool WatchesUnityLoader=>loaderFailure!=null;
+    internal UnityLoaderStartupException? StartupFailure()=>loaderFailure?.ReadIssue();
     public void Launched(int pid)
     {
         if(environmentPrefix!="UNITY")return;
@@ -439,6 +487,11 @@ internal sealed class RpgGameDataConnection : IResumableTranslationMailbox,IRpgS
         if(environmentPrefix=="UNITY")
         {
             if(launchPrepared)throw new InvalidOperationException("此连接已经准备过启动。");
+            // Recheck after a game update when a previous Fusion-owned
+            // installation can be reused without running InstallPayload.
+            if(UnityEmbeddedAdapter.Detect(exe) is {Backend:"Mono"} mono &&
+                UnityEmbeddedAdapter.ReadLedger(mono)?.Files.Any(f=>f.Owned&&f.Path.Equals("doorstop_config.ini",StringComparison.OrdinalIgnoreCase))==true)
+                UnityEmbeddedAdapter.CheckBundledMonoProfile(mono);
             launchPrepared=true;
             info.Environment["FUSION_UNITY_PIPE"]=PipeName;info.Environment["FUSION_UNITY_SECRET"]=secret;
             info.Environment["FUSION_UNITY_RESUME"]="261";
@@ -493,10 +546,16 @@ internal sealed class RpgGameDataConnection : IResumableTranslationMailbox,IRpgS
             if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out var pid))throw new IOException("无法核对游戏连接。");
             using var process=Process.GetProcessById(checked((int)pid));
             if(reconnectPid is {} expected&&pid!=expected)throw new IOException("重新连接的游戏进程已改变。");
-            if(!string.Equals(GameLaunchPathIdentity.Canonical(process.MainModule?.FileName??""),exe,StringComparison.OrdinalIgnoreCase)&&RenpyGameAdapter.Detect(exe)?.RuntimeExecutables.Contains(process.MainModule?.FileName??"",StringComparer.OrdinalIgnoreCase)!=true)throw new IOException("连接来自另一程序，已拒绝。");
+            string peerFile=process.MainModule?.FileName??"";
+            if(!string.Equals(GameLaunchPathIdentity.Canonical(peerFile),exe,StringComparison.OrdinalIgnoreCase)&&RenpyGameAdapter.Detect(exe)?.RuntimeExecutables.Contains(peerFile,StringComparer.OrdinalIgnoreCase)!=true)
+            {
+                if(environmentPrefix is null&&peerFile.EndsWith(".tmp",StringComparison.OrdinalIgnoreCase)&&RpgMakerDataAdapter.Detect(exe)!=null)
+                    throw new EmbeddedCompatibilityException("游戏通过临时程序运行，无法核对内嵌连接。请使用屏幕翻译。");
+                throw new IOException("连接来自另一程序，已拒绝。");
+            }
             if(launchBroker is not null&&process.StartTime.ToUniversalTime()<launchBroker.CreatedUtc)throw new IOException("连接来自另一程序，已拒绝。");
             peerVerified=true;
-            reader=new StreamReader(pipe,new UTF8Encoding(false,true),false,4096,true);writer=new StreamWriter(pipe,new UTF8Encoding(false),4096,true){AutoFlush=true};
+            reader=new GamePipeReplyReader(pipe);writer=new StreamWriter(pipe,new UTF8Encoding(false),4096,true){AutoFlush=true};
             connectionStage=EmbeddedConnectionStage.WaitingForHello;
             if(Mailbox.Armed&&environmentPrefix=="UNITY")
             {
@@ -523,9 +582,8 @@ internal sealed class RpgGameDataConnection : IResumableTranslationMailbox,IRpgS
             {
                 // A verified launch stub can close before hello when Steam
                 // replaces it. Keep the same scoped server for the new player.
-                try{reader?.Dispose();}catch(IOException){}
                 try{writer?.Dispose();}catch(IOException){}
-                reader=null;writer=null;_readPosition=_readCount=0;
+                reader=null;writer=null;
                 if(pipe.IsConnected)pipe.Disconnect();
                 connectionStage=EmbeddedConnectionStage.WaitingForBridge;
             }
@@ -533,20 +591,7 @@ internal sealed class RpgGameDataConnection : IResumableTranslationMailbox,IRpgS
         }
         catch{Dispose();throw;}
     }
-    private readonly char[] _readBuffer=new char[8192];
-    private int _readPosition,_readCount;
-    private async Task<string> ReadLineAsync(CancellationToken cancellation)
-    {
-        var line=new StringBuilder();
-        while(line.Length<=8*1024*1024)
-        {
-            if(_readPosition>=_readCount){_readCount=await reader!.ReadAsync(_readBuffer.AsMemory(),cancellation).ConfigureAwait(false);_readPosition=0;if(_readCount==0)throw new IOException("游戏连接已关闭。");}
-            int end=Array.IndexOf(_readBuffer,'\n',_readPosition,_readCount-_readPosition);
-            int count=(end<0?_readCount:end)-_readPosition;line.Append(_readBuffer,_readPosition,count);_readPosition+=count;
-            if(end>=0){_readPosition++;if(line.Length>8*1024*1024)break;return line.ToString();}
-        }
-        throw new IOException("游戏返回的数据超过限制。");
-    }
+    private Task<string> ReadLineAsync(CancellationToken cancellation)=>reader!.ReadLineAsync(cancellation);
     public async Task<JsonElement> RequestAsync(JsonObject request,CancellationToken cancellation=default)
     {
         using var retry=CancellationTokenSource.CreateLinkedTokenSource(cancellation,lifetime.Token);
@@ -596,15 +641,8 @@ internal sealed class RpgGameDataConnection : IResumableTranslationMailbox,IRpgS
     public void Dispose()
     {
         if(disposed)return;disposed=true;lifetime.Cancel();pipe.Dispose();Mailbox.Dispose();launchBroker?.Dispose();
-        try
-        {
-            try{reader?.Dispose();}catch(Exception ex)when(ex is IOException or ObjectDisposedException||AsyncStreamDisposalBusy(ex)){}
-        }
-        finally
-        {
-            try{writer?.Dispose();}catch(Exception ex)when(ex is IOException or ObjectDisposedException||AsyncStreamDisposalBusy(ex)){}
-            finally{CleanupStartup();monoLaunchPath?.Dispose();}
-        }
+        try{writer?.Dispose();}catch(Exception ex)when(ex is IOException or ObjectDisposedException||AsyncStreamDisposalBusy(ex)){}
+        finally{CleanupStartup();monoLaunchPath?.Dispose();}
     }
     private static bool AsyncStreamDisposalBusy(Exception error)
         =>error is InvalidOperationException&&error.TargetSite?.Name=="ThrowAsyncIOInProgress"

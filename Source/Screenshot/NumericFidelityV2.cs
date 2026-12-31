@@ -14,8 +14,22 @@ internal static class NumericFidelityV2
     // Read the same literal grammar without a clock or backtracking. A failed
     // delimiter does not consume whitespace belonging to the next token.
     private readonly record struct Number(string Value,int Index,int Length);
+    // On a complete caption like "No.004" the dot ends the abbreviation.
+    // Keep this anchored so .004 in a quantity, sentence or version stays intact.
+    private static readonly Regex DottedIndex = new(
+        @"\A[ \t]*(?<label>No|Lv|Lvl)\.[ \t]*(?<digits>[0-9]{1,9})[ \t]*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    internal static Match? IndexCaption(string text) =>
+        text.Length is >= 4 and <= 32 && text.Contains('.') && DottedIndex.Match(text) is { Success:true } match ? match : null;
+
     private static IEnumerable<Number> Numbers(string text)
     {
+        if (IndexCaption(text) is {} caption)
+        {
+            var digits = caption.Groups["digits"];
+            yield return new(digits.Value,digits.Index,digits.Length);
+            yield break;
+        }
         int n=text.Length;
         int Spaces(int i){while(i<n&&char.IsWhiteSpace(text[i]))i++;return i;}
         bool Digit(int i)=>i<n&&char.IsAsciiDigit(text[i]);

@@ -5,14 +5,20 @@ namespace ScreenshotTranslationUiTester;
 internal static class GameCapabilities
 {
     internal static bool EmbeddedTranslation(GameInfo? game) => game is not null &&
+        !(game.Engine=="Unity Mono" && ScenarioFilePatch.Handles(game)) &&
         (!OfflineTranslationCapabilities.TracksMainResource(game.Engine)||OfflineTranslationCapabilities.Inspect(game).SupportsEmbeddedAsset) &&
         (game.AdapterId is "rpg-maker-mv" or "rpg-maker-mz" or "renpy" ||
          game.Support == SupportLevel.Candidate && EmbeddedGameAdapters.Handles(game));
 
     internal static string TranslationSummary(GameInfo game, bool embedded, OfflineTranslationCapability resource,string target)
     {
+        if(!embedded&&game.NeedsGalComponent)
+            return UiLanguage.Text(GalRuntime.ComponentNotice)+"\n"+UiLanguage.Text(resource.Reason);
+        if(embedded&&GalRuntime.Handles(game.AdapterId))
+            return UiLanguage.Text(GalRuntime.Notice)+"\n"+UiLanguage.Text(resource.Reason);
         string play=UiLanguage.Text(ScenarioFilePatch.Hint(game)??(embedded && game.AdapterId=="visionaire" && resource.Format=="VIS3" ? resource.OfflineUse : embedded ? "游戏内可以显示已有译文，也可以边玩边翻。" : "没有可用的内嵌组件，游玩时可用屏幕翻译。"));
-        string offline=resource.CanRead ? UiLanguage.Text("可以离线读取原文并提前翻译。") : UiLanguage.Text(resource.Reason);
+        string offline=game.Details is KiriScenario.SignatureNotice or ArtemisScenario.AstNotice or ArtemisScenario.LayoutNotice
+            ? UiLanguage.Text(resource.Reason) : resource.CanRead ? UiLanguage.Text("可以离线读取原文并提前翻译。") : UiLanguage.Text(resource.Reason);
         var fontSupport=GameFontCapabilities.ForGame(game);
         string font=UiLanguage.Text(!string.IsNullOrWhiteSpace(fontSupport.Limitation)?fontSupport.Limitation:
             fontSupport.Custom?"可以更换游戏内字体。":"当前接入方式不能更换游戏内字体。");
@@ -21,7 +27,7 @@ internal static class GameCapabilities
         var language=new GameSourceLanguageTracker(game.ExePath);
         string last=language.LastDeclared && language.Locale.Length>0
             ?UiLanguage.FormatTemplate("上次由游戏确认的文字语言为 {0}。",language.Locale):"";
-        string native=GameNativeLocalization.Find(game.ExePath,target);
+        string native=GameNativeLocalization.FindForPage(game.ExePath,target);
         return string.Join("\n",new[]{play,offline,detail,font,last,native.Length==0?"":(GameNativeLocalization.FullTranslation(game.ExePath)||language.LastDeclared&&GameNativeLocalization.Locale(language.Locale)!=GameNativeLocalization.Locale(target))?UiLanguage.FormatTemplate("游戏自带 {0}，当前按正常范围翻译。语言文件为 {1}。",target,native):GameNativeLocalization.Notice(target)}.Where(t=>t.Length>0));
     }
 

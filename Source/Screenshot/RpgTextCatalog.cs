@@ -53,6 +53,27 @@ internal static class RpgTextCatalog
     internal sealed record Limits(int Texts=100000,int Files=10000,int JsonBytes=32*1024*1024,int PluginBytes=8*1024*1024,int Milliseconds=30000,int Nodes=4000000);
     private sealed class ScanLimit : Exception {}
     private static readonly HashSet<string> Fields=new(StringComparer.OrdinalIgnoreCase){"name","nickname","profile","description","displayName","message1","message2","message3","message4","gameTitle","currencyUnit","terms","messages","basic","params","commands","elements","skillTypes","weaponTypes","armorTypes","equipTypes","caption","label","subtitle","dialogue","dialog","prompt","choices","helpText","bodyText"};
+    internal static string? PluginDisplayArgument(string command)
+    {
+        if(command.Length is <6 or >6400)return null;
+        if(command.StartsWith("D_TEXT ",StringComparison.OrdinalIgnoreCase))
+        {
+            int size=command.LastIndexOf(' ');
+            if(size<=7||!int.TryParse(command.AsSpan(size+1),out int points)||points is <0 or >512)return null;
+            return command[7..size];
+        }
+        // TMNamePop's second argument is followed by optional offset/color
+        // values. Do not interpret those as visible strings.
+        var words=command.Split(' ',5,StringSplitOptions.RemoveEmptyEntries);
+        if(words.Length>=3 && words[0]=="namePop" && int.TryParse(words[1],out _))
+            return words[2];
+        if(words.Length==4&&words[0]=="スクロールバーテキスト"&&int.TryParse(words[1],out _)&&
+           words[2] is "lt" or "lb" or "rt" or "rb" or "r" or "l" or "c")return words[3];
+        if(command.StartsWith("ShowInfo ",StringComparison.OrdinalIgnoreCase)&&command.Contains('\\'))return command[9..];
+        if(command.StartsWith("addLog ",StringComparison.OrdinalIgnoreCase)&&command.Contains('\\'))return command[7..];
+        return null;
+    }
+
     internal static bool IsText(string value)=>value.Length is >=2 and <=6000&&Regex.IsMatch(value,@"\p{L}")&&!Regex.IsMatch(value,@"^(?:[a-z]+://|[\w.-]+\.(?:png|jpg|ogg|m4a|js|json)$)",RegexOptions.IgnoreCase);
     private static string Locale(string key)
     {
@@ -118,28 +139,33 @@ internal static class RpgTextCatalog
         }
         var scriptText=new RpgScriptCatalog(()=>Check(false),()=>{Issue(CatalogIssueKind.Limited,"脚本文字关系达到本次读取上限，动态文字由实时接入继续补充");throw new ScanLimit();});
         RpgLocalizedText localization=new();
-        RpgTextCatalogResult Finish()=>localization.Apply(new(texts.ToArray(),files,issues.Select(i=>i.Source+"："+i.Reason).ToArray()){
+        var verifiedMaps=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool HasErrors()=>issues.Any(i=>i.Kind!=CatalogIssueKind.Skipped);
+        RpgTextCatalogResult Finish()=>localization.Apply(new(texts.ToArray(),files,issues.Where(i=>i.Kind!=CatalogIssueKind.Skipped).Select(i=>i.Source+"："+i.Reason).ToArray()){
             AvailableLanguages=[..availableLanguages.Order(StringComparer.OrdinalIgnoreCase)],
             SelectedLanguage=preferredLanguage.Length>0?preferredLanguage:selectedLanguages.Count==1?selectedLanguages.Single():"",
             TrustedSourceTexts=trusted,UnlocalizedSourceTexts=unlocalized,PrioritySourceTexts=pluginUi,SkippedByLanguage=excluded.Except(texts).Count(),
-            Origins=origins.Items.Where(o=>texts.Contains(o.Text)).ToArray(),OriginsTruncated=origins.Truncated,Report=new(issues.Count==0,issues.ToArray()),
-            DialogueContexts=dialogue.Finish(origins.Items,origins.Truncated||issues.Count>0,texts),
-            CharacterBindings=dialogue.FinishCharacters(origins.Items,origins.Truncated||issues.Count>0,texts),CharacterRoster=characterRoster,
-            FixedActorNames=issues.Count>0||mutableActors.Contains("*")?null:characterRoster
+            Origins=origins.Items.Where(o=>texts.Contains(o.Text)).ToArray(),OriginsTruncated=origins.Truncated,Report=new(!HasErrors(),issues.ToArray()),
+            DialogueContexts=dialogue.Finish(origins.Items,origins.Truncated||HasErrors(),texts),
+            CharacterBindings=dialogue.FinishCharacters(origins.Items,origins.Truncated||HasErrors(),texts),CharacterRoster=characterRoster,
+            FixedActorNames=HasErrors()||mutableActors.Contains("*")?null:characterRoster
                 .Select(p=>(Id:p.Key.Split(':')[^1],p.Value)).Where(p=>!mutableActors.Contains(p.Id)).ToDictionary(p=>p.Id,p=>p.Value)},limits.Texts);
         RpgMakerInstallation? install;
-        try{install=archive is null?RpgMakerDataAdapter.Detect(exe):new("","",prefix,"packaged");}
+        try{install=archive is null?RpgMakerDataAdapter.Detect(exe)??RpgMakerDataAdapter.ReadOnlyDatabase(exe):new("","",prefix,"packaged");}
         catch(Exception ex)when(ex is IOException or JsonException or UnauthorizedAccessException){Issue(CatalogIssueKind.Failed,"游戏入口资料未能读取");return Finish();}
         if(install is null){Issue(CatalogIssueKind.Unsupported,"未识别到可读取的 RPG Maker MV/MZ 数据结构");return Finish();}
         mz=archive is null?install.Engine=="MZ":archive.Contains(prefix+"js/rmmz_core.js");
         if(archive is null)
         {
-            string dependencies=CatalogPersistence182.Stamp(new[]{"Actors.json","System.json","I18NTexts.json"}.Select(f=>Path.Combine(install.DataRoot,"data",f)).Where(File.Exists).Select(f=>{var info=new FileInfo(f);return new CatalogPersistence182.Input(f,info.Length,info.LastWriteTimeUtc.Ticks);}));
-            checkpoint=new("rpg182.3|"+mode+"|"+preferredLanguage+"|"+mz+"|"+dependencies,()=>new(current,"","","",""),(at,e)=>
+            if(!File.Exists(Path.Combine(install.DataRoot,"data","System.json")))
+                Issue(CatalogIssueKind.Incomplete,"仅预读可用的文本和插件，其他内容将在游戏中识别。");
+            string dependencies=CatalogPersistence182.Stamp(new[]{"Actors.json","System.json","I18NTexts.json"}.Select(f=>Path.Combine(install.DataRoot,"data",f)).Where(File.Exists).Select(f=>{var info=new FileInfo(f);return new CatalogPersistence182.Input(f+"|"+CatalogPersistence182.TextDigest(f),info.Length,info.LastWriteTimeUtc.Ticks);}));
+            checkpoint=new("rpg192.2|"+mode+"|"+preferredLanguage+"|"+mz+"|"+dependencies,()=>new(current,"","","",""),(at,e)=>
             {
                 current=at.File;var a=e.Values;
                 switch(e.Kind)
                 {
+                    case "rpg-map":verifiedMaps.Add(a[0]);break;
                     case "rpg-ui":pluginUi.Add(a[0]);break;
                     case "rpg-add":bool t=trustedSource,u=unlocalizedSource;trustedSource=e.Flag;unlocalizedSource=a[1]=="1";try{Add(a[0]);}finally{trustedSource=t;unlocalizedSource=u;}break;
                     case "rpg-language":SelectLanguage(a[0]);break;
@@ -198,6 +224,19 @@ internal static class RpgTextCatalog
             else if(node.ValueKind==JsonValueKind.Array)foreach(var child in node.EnumerateArray())Strings(child,depth+1);
             else if(node.ValueKind==JsonValueKind.Object)foreach(var field in node.EnumerateObject())Strings(field.Value,depth+1);
         }
+        // D_TEXT renders a dynamic picture from its text argument. Keep formatting
+        // and variable escapes in the game, never expose the command or its font size.
+        void PictureCommand(string command)
+        {
+            if(PluginDisplayArgument(command) is not {} argument)return;
+            foreach(string part in Regex.Split(argument,@"\\(?:[A-Za-z]+(?:\[[^\]\r\n]{0,120}\])?|[{}.!|><^$\\])|[\r\n]+",RegexOptions.CultureInvariant))
+            {
+                string label=part.Trim();
+                if(label.Length is 0 or >6000||label.Contains('\\')||label.Contains('/')||label.Contains("://")||
+                    GameResourcePath.IsProgram(label)||GameResourcePath.IsColorLiteral(label))continue;
+                Add(label);
+            }
+        }
         void Walk(JsonElement node,int depth=0)
         {
             // Tile coordinates and other primitive metadata carry no candidate
@@ -220,6 +259,8 @@ internal static class RpgTextCatalog
                         // Scripts can change actors indirectly. A static database name then
                         // does not prove what a name control will display.
                         if(id is 355 or 655 or 356 or 357 or 45 || id==111&&args.GetArrayLength()>0&&args[0].ValueKind==JsonValueKind.Number&&args[0].TryGetInt32(out int condition)&&condition==12 || id==122&&args.GetArrayLength()>=4&&args[3].ValueKind==JsonValueKind.Number&&args[3].TryGetInt32(out int sourceType)&&sourceType==4)Mutable("*");
+                        if(id==356&&args.GetArrayLength()==1&&args[0].ValueKind==JsonValueKind.String)
+                            PictureCommand(args[0].GetString()!);
                         if(id!=655)FlushScript();
                         if(id is 355 or 655&&args.GetArrayLength()>0&&args[0].ValueKind==JsonValueKind.String)scriptLines.Add(args[0].GetString()!);
                         // Control Variables: Set, Script operand. Read its literal
@@ -239,7 +280,13 @@ internal static class RpgTextCatalog
             if(node.ValueKind!=JsonValueKind.Object)return;
             if(LanguageValues(node,value=>Walk(value,depth+1),value=>Strings(value,depth+1)))return;
             foreach(var field in node.EnumerateObject())
-            {if(Fields.Contains(field.Name))Strings(field.Value);else if(field.Name!="parameters"&&field.Name!="note")Walk(field.Value,depth+1);}
+            {
+                // A single cased letter used as the game's currency symbol
+                // stays literal. A full name such as "Gold" remains editable.
+                if(field.NameEquals("currencyUnit")&&field.Value.ValueKind==JsonValueKind.String&&
+                    field.Value.GetString() is {Length:1} unit&&char.ToUpperInvariant(unit[0])!=char.ToLowerInvariant(unit[0]))continue;
+                if(Fields.Contains(field.Name))Strings(field.Value);else if(field.Name!="parameters"&&field.Name!="note")Walk(field.Value,depth+1);
+            }
         }
         void ExternalStrings(JsonElement node,string field,int depth)
         {
@@ -265,7 +312,10 @@ internal static class RpgTextCatalog
             else if(node.ValueKind==JsonValueKind.Array)foreach(var child in node.EnumerateArray())Plugin(child,depth+1,textContext,key);
             else if(node.ValueKind==JsonValueKind.String)
             {
-                var value=node.GetString()!;var trimmed=value.TrimStart();if(trimmed.StartsWith('{')||trimmed.StartsWith('[')||trimmed.StartsWith('"')){try{using var json=JsonDocument.Parse(value);Plugin(json.RootElement,depth+1,textContext,key);}catch(JsonException){if(textContext){if(trimmed.StartsWith('"'))Add(value);else Issue(CatalogIssueKind.Unsupported,"部分插件文字参数不是可识别的 JSON 结构");}}}
+                var value=node.GetString()!;var trimmed=value.TrimStart();
+                if(textContext&&(localization.HasNamedReference(value)&&!trimmed.StartsWith("{\"")&&!trimmed.StartsWith("[\"")&&!trimmed.StartsWith("[{")||
+                    Regex.IsMatch(trimmed,@"^\[[\p{L}][\p{L}\p{N} -]{0,60}\]\s*[:：]\s*$")))AddUi(value);
+                else if(trimmed.StartsWith('{')||trimmed.StartsWith('[')||trimmed.StartsWith('"')){try{using var json=JsonDocument.Parse(value);Plugin(json.RootElement,depth+1,textContext,key);}catch(JsonException){if(textContext){if(trimmed.StartsWith('"'))Add(value);else Issue(CatalogIssueKind.Unsupported,"部分插件文字参数不是可识别的 JSON 结构");}}}
                 else if(textContext)AddUi(value);
                 else if(Regex.IsMatch(key,@"(?:^|[ _-])(?:command|button)(?:[ _-](?:name|label|text))?$",RegexOptions.IgnoreCase)
                     &&RpgPluginLiterals.DeclaredValue(value))AddUi(value);
@@ -278,7 +328,9 @@ internal static class RpgTextCatalog
             var paths=new List<string>();
             var enabledScripts=new List<string>();
             var pluginParameters=new Dictionary<string,JsonElement>(StringComparer.Ordinal);
-            foreach(var path in archive is null?Directory.EnumerateFiles(Path.Combine(install.DataRoot,"data"),"*.json",SearchOption.TopDirectoryOnly):archive.Names.Where(n=>n.StartsWith(prefix+"data/",archive.PathComparison)&&n.EndsWith(".json",StringComparison.OrdinalIgnoreCase)&&!n[(prefix.Length+5)..].Contains('/')))
+            string dataFolder=Path.Combine(install.DataRoot,"data");
+            var localFiles=archive is null&&Directory.Exists(dataFolder)?Directory.EnumerateFiles(dataFolder,"*.json",SearchOption.TopDirectoryOnly):Enumerable.Empty<string>();
+            foreach(var path in archive is null?localFiles:archive.Names.Where(n=>n.StartsWith(prefix+"data/",archive.PathComparison)&&n.EndsWith(".json",StringComparison.OrdinalIgnoreCase)&&!n[(prefix.Length+5)..].Contains('/')))
             {
                 Check();if(paths.Count>=limits.Files){Issue(CatalogIssueKind.Limited,"数据文件数量达到本次上限");break;}paths.Add(path);
             }
@@ -289,10 +341,16 @@ internal static class RpgTextCatalog
                 try
                 {
                     var tablePaths=paths.Where(p=>(archive?.Size(p)??new FileInfo(p).Length)<=limits.JsonBytes);
-                    localization=RpgLocalizedText.Open(registryText,tablePaths,p=>archive?.Text(p,limits.JsonBytes)??File.ReadAllText(p),archive is null?install.DataRoot:null,preferredLanguage,token);
+                    string preferred=preferredLanguage.Length>0?preferredLanguage:UnityTextResourceLanguageSelection.RequestedLanguage(mode)??"";
+                    localization=RpgLocalizedText.Open(registryText,tablePaths,p=>archive?.Text(p,limits.JsonBytes)??File.ReadAllText(p),archive is null?install.DataRoot:null,preferred,token);
+                    if(localization.IncompleteTable)Issue(CatalogIssueKind.Incomplete,"语言表未能完整读取");
                 }
-                catch(Exception ex)when(ex is IOException or JsonException or UnauthorizedAccessException){Issue(CatalogIssueKind.Failed,"语言表未能完整读取");}
+                catch(Exception ex)when(ex is IOException or JsonException or UnauthorizedAccessException or InvalidDataException){Issue(CatalogIssueKind.Failed,"语言表未能完整读取");}
             }
+            // Only an unregistered, unreadable *copy* with an independently
+            // parsed canonical map may be skipped. Still inspect valid copies,
+            // custom data, and maps referenced by an enabled plugin.
+            var drafts=new List<(string File,string Canonical)>();
             foreach(var file in paths.OrderBy(Path.GetFileName,StringComparer.OrdinalIgnoreCase))
             {
                 current=Path.GetFileName(file);Check();
@@ -305,7 +363,26 @@ internal static class RpgTextCatalog
                     if((archive?.Size(file)??new FileInfo(file).Length)>limits.JsonBytes){Issue(CatalogIssueKind.Limited,"文件超过本次大小上限");continue;}
                     byte[] image=archive?.Read(file,limits.JsonBytes)??File.ReadAllBytes(file);
                     using var reader=new StreamReader(new MemoryStream(image,false),System.Text.Encoding.UTF8,true);
-                    using var json=JsonDocument.Parse(reader.ReadToEnd());files++;
+                    string content=reader.ReadToEnd();
+                    if(!registered && current.Equals("Stamp.json",StringComparison.OrdinalIgnoreCase) &&
+                       RpgAuxiliaryFiles.IsFileIndex(content,install.DataRoot,archive,prefix,limits.PluginBytes))
+                    {
+                        Issue(CatalogIssueKind.Skipped,"已跳过插件的文件索引。");
+                        continue;
+                    }
+                    JsonDocument document;
+                    try{document=JsonDocument.Parse(content);}
+                    catch(JsonException) when(!registered && RpgAuxiliaryFiles.Draft(current) is not null)
+                    {
+                        drafts.Add((current,RpgAuxiliaryFiles.Draft(current)!));continue;
+                    }
+                    using var json=document;files++;
+                    if(json.RootElement.ValueKind==JsonValueKind.Object &&
+                       json.RootElement.TryGetProperty("events",out var mapEvents) && mapEvents.ValueKind==JsonValueKind.Array &&
+                       Regex.IsMatch(current,@"^Map[0-9]+\.json$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
+                    {
+                        verifiedMaps.Add(current);checkpoint?.Record(new("rpg-map",[current]));
+                    }
                     string? fileLocale=UnityTextResourceLanguageSelection.ResourceLocale(current);
                     if(fileLocale is not null)Available(fileLocale);
                     if(fileLocale is not null&&preferredLanguage.Length>0&&fileLocale!=preferredLanguage){Exclude(json.RootElement);continue;}
@@ -327,6 +404,12 @@ internal static class RpgTextCatalog
                     finally{trustedSource=false;unlocalizedSource=false;}
                 }
                 catch(Exception ex)when(ex is IOException or JsonException or UnauthorizedAccessException){Issue(CatalogIssueKind.Failed,ex is JsonException?"JSON 解析失败":"文件未能读取");}
+            }
+            foreach(var draft in drafts)
+            {
+                current=draft.File;
+                if(verifiedMaps.Contains(draft.Canonical))Issue(CatalogIssueKind.Skipped,"正式地图可读取，已跳过无法解析的地图副本。");
+                else Issue(CatalogIssueKind.Failed,"JSON 解析失败");
             }
             var plugins=archive is null?Path.Combine(install.DataRoot,"js","plugins.js"):prefix+"js/plugins.js";current="js/plugins.js";
             if(archive?.Contains(plugins)??File.Exists(plugins))try

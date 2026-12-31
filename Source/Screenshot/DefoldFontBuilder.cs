@@ -145,30 +145,82 @@ internal static class DefoldFontBuilder
         using var data=new MemoryStream();data.Write(glyphData.Data);
         int cellWidth=Num(18),cellHeight=Num(19),cellAscent=Num(25);float maxAscent=Real(8),maxDescent=Real(9);float em=Math.Clamp(MathF.Round(maxAscent*0.95f),8,96);
         int margin=format==1?(int)Math.Ceiling(spread):0;float baseline=em*family.GetCellAscent(FontStyle.Regular)/family.GetEmHeight(FontStyle.Regular);
-        var added=new List<Item>();
-        foreach(int ch in candidates)
+        // Render in bounded batches. Each lane has its own GDI+ family;
+        // the atlas, offsets, compression threshold and reports are committed
+        // in input order, including when reproducing an older installation.
+        RenderedGlyph? Render(int ch,FontFamily face,StringFormat style,bool compress)
         {
-            // A .notdef outline is not a usable glyph for a missing codepoint.
-            if(missing.Contains(ch))continue;
-            using var path=new GraphicsPath();path.AddString(char.ConvertFromUtf32(ch),family,(int)FontStyle.Regular,em,PointF.Empty,StringFormat.GenericTypographic);
-            if(path.PointCount==0){noOutline.Add(ch);continue;}RectangleF bounds=path.GetBounds();int left=(int)Math.Floor(bounds.Left)-margin,top=(int)Math.Floor(bounds.Top)-margin;
+            using var path=new GraphicsPath();path.AddString(char.ConvertFromUtf32(ch),face,(int)FontStyle.Regular,em,PointF.Empty,style);
+            if(path.PointCount==0)return null;
+            RectangleF bounds=path.GetBounds();int left=(int)Math.Floor(bounds.Left)-margin,top=(int)Math.Floor(bounds.Top)-margin;
             int width=(int)Math.Ceiling(bounds.Right)-left+margin,ascent=Math.Max(0,(int)Math.Ceiling(baseline)-top),descent=Math.Max(0,(int)Math.Ceiling(bounds.Bottom+margin-baseline));
             int height=ascent+descent;if(width>160||height>160||width<1||height<1)throw new InvalidDataException("中文字形尺寸超出限制。");
             int w=width+padding*2,h=height+padding*2;using var bitmap=new Bitmap(w,h,PixelFormat.Format32bppArgb);using(var g=Graphics.FromImage(bitmap)){g.Clear(Color.Transparent);g.SmoothingMode=SmoothingMode.AntiAlias;using var matrix=new Matrix();matrix.Translate(-left+padding,-top+padding);path.Transform(matrix);g.FillPath(Brushes.White,path);}
             var bits=bitmap.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);byte[] rgba=new byte[bits.Stride*h];try{Marshal.Copy(bits.Scan0,rgba,0,rgba.Length);}finally{bitmap.UnlockBits(bits);}
             byte[] mask=new byte[w*h];for(int y=0;y<h;y++)for(int x=0;x<w;x++)mask[y*w+x]=rgba[y*bits.Stride+x*4+3];
             if(format==1)mask=Distance(mask,w,h,spread);
-            int offset=checked((int)data.Position);
-            // Only use the legacy lossless format if the source font contains
-            // it. Keep the native raw header for small or incompressible glyphs.
-            if(!webp||data.Length<40*1024*1024||!TryWriteWebp(data,mask,w,h))
+            byte[]? encoded=null;
+            if(compress)
             {
-                data.WriteByte(0);
-                foreach(byte b in mask){data.WriteByte(b);if(channels>1){data.WriteByte(0);data.WriteByte(0);if(channels==4)data.WriteByte(b);}}
+                using var buffer=new MemoryStream();
+                if(TryWriteWebp(buffer,mask,w,h))encoded=buffer.ToArray();
             }
-            added.Add(Bytes(1,Write([UInt(1,ch),UInt(2,width),Float(3,MathF.Ceiling(em)),Float(4,left),UInt(5,ascent),UInt(6,descent),UInt(9,offset),UInt(10,checked((int)data.Position-offset))])));
-            cellWidth=Math.Max(cellWidth,w);cellHeight=Math.Max(cellHeight,h);cellAscent=Math.Max(cellAscent,ascent);maxAscent=Math.Max(maxAscent,ascent-margin);maxDescent=Math.Max(maxDescent,descent-margin);
-            if(data.Length>60*1024*1024)throw new InvalidDataException("扩展字库超过大小限制。");
+            return new(width,left,ascent,descent,w,h,mask,encoded);
+        }
+        const int batchSize=256,compressionStart=40*1024*1024;
+        var added=new List<Item>();
+        var available=candidates.Where(ch=>!missing.Contains(ch)).ToArray();
+        int workers=available.Length<batchSize?1:Math.Min(8,Environment.ProcessorCount);
+        var formats=new StringFormat[workers];
+        var faces=new FontFamily[workers];
+        var batch=new RenderedGlyph?[batchSize];
+        try
+        {
+            for(int lane=0;lane<workers;lane++)
+            {
+                faces[lane]=collection.Families[0];
+                formats[lane]=StringFormat.GenericTypographic;
+            }
+            for(int start=0;start<available.Length;start+=batchSize)
+            {
+                int count=Math.Min(batchSize,available.Length-start);
+                bool compress=webp&&data.Length>=compressionStart;
+                void RenderLane(int lane)
+                {
+                    for(int i=lane;i<count;i+=workers)
+                        batch[i]=Render(available[start+i],faces[lane],formats[lane],compress);
+                }
+                if(workers==1)RenderLane(0);
+                else Parallel.For(0,workers,RenderLane);
+                for(int i=0;i<count;i++)
+                {
+                    int ch=available[start+i];
+                    if(batch[i] is not {} glyph){noOutline.Add(ch);continue;}
+                    var (width,left,ascent,descent,w,h,mask,encoded)=glyph;
+                    int offset=checked((int)data.Position);
+                    // Only the batch straddling the threshold needs serial compression.
+                    if(encoded is not null)data.Write(encoded);
+                    else if(compress||!webp||data.Length<compressionStart||!TryWriteWebp(data,mask,w,h))
+                    {
+                        data.WriteByte(0);
+                        if(channels==1)data.Write(mask);
+                        else foreach(byte b in mask){data.WriteByte(b);data.WriteByte(0);data.WriteByte(0);if(channels==4)data.WriteByte(b);}
+                    }
+                    added.Add(Bytes(1,Write([UInt(1,ch),UInt(2,width),Float(3,MathF.Ceiling(em)),Float(4,left),UInt(5,ascent),UInt(6,descent),UInt(9,offset),UInt(10,checked((int)data.Position-offset))])));
+                    cellWidth=Math.Max(cellWidth,w);cellHeight=Math.Max(cellHeight,h);cellAscent=Math.Max(cellAscent,ascent);maxAscent=Math.Max(maxAscent,ascent-margin);maxDescent=Math.Max(maxDescent,descent-margin);
+                    if(data.Length>60*1024*1024)throw new InvalidDataException("扩展字库超过大小限制。");
+                }
+            }
+        }
+        catch(AggregateException errors)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors.Flatten().InnerExceptions[0]).Throw();
+            throw;
+        }
+        finally
+        {
+            foreach(var face in faces)face?.Dispose();
+            foreach(var style in formats)style?.Dispose();
         }
         // Both existing and added glyphs fit the same atlas cell; reserve enough
         // vertical space for the largest ascent and descent combination.
@@ -190,6 +242,7 @@ internal static class DefoldFontBuilder
         return new(output,new(coverage.FontHash,requested.Length,requested.Count(present.Contains),added.Count,
             coverage.Missing,unsupported,noOutline.ToArray(),CatalogOrigins.Hash(output)));
     }
+    private sealed record RenderedGlyph(int Width,int Left,int Ascent,int Descent,int W,int H,byte[] Mask,byte[]? Encoded);
     internal static bool TryWriteWebp(Stream output,byte[] mask,int width,int height)
     {
         if(width<1||height<1||width>192||height>192||mask.Length!=width*height)return false;

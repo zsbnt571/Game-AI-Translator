@@ -12,7 +12,7 @@ internal static partial class UnityEmbeddedAdapter
     {
         if(game.Backend!="IL2CPP")return;
         if(UnityNativeRuntime.Required(game)){UnityNativeApiMap.Create(game);return;}
-        if(game.Architecture!="x64")throw new EmbeddedCompatibilityException("此 IL2CPP 游戏的架构尚不支持内嵌翻译，可普通启动。");
+        if(!UnityEmbeddedPayload.Supports(game))throw new EmbeddedCompatibilityException("此 IL2CPP 游戏的架构尚不支持内嵌翻译，可普通启动。");
         string metadata=Path.Combine(game.DataRoot,"il2cpp_data","Metadata","global-metadata.dat");
         if(!File.Exists(metadata))throw new EmbeddedCompatibilityException("未找到标准 IL2CPP 文本组件元数据，本次不安装翻译组件。可普通启动。");
         using var input=File.OpenRead(metadata);using var reader=new BinaryReader(input);
@@ -118,6 +118,18 @@ internal static partial class UnityEmbeddedAdapter
         {AppLog.Write("component-recovery",e.GetType().Name);}
     }
 
+    private const string QuietIl2CppConfig="[Logging.Console]\r\nEnabled = false\r\n";
+    // Only seed a fresh private loader. BepInEx expands the file on first
+    // startup, so it is a generated output rather than an immutable DLL.
+    private static string? SeedConsolePreference(UnityEmbeddedGame game,InstallLedger next)
+    {
+        if(game.Backend!="IL2CPP"||game.Architecture!="x86"||!next.PrivateLoader||next.Files.Any(f=>!f.Owned))return null;
+        string target=SafePath(game.Root,"BepInEx/config/BepInEx.cfg");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        using var stream=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        stream.Write(Encoding.UTF8.GetBytes(QuietIl2CppConfig));
+        return target;
+    }
     private static void InstallPayload(UnityEmbeddedGame game)
     {
         if(UnityNativeRuntime.Required(game)){InstallNativeRuntime(game);return;}
@@ -137,15 +149,22 @@ internal static partial class UnityEmbeddedAdapter
             else if(Hash(path)!=file.Hash)throw new IOException("Unity 翻译组件文件已被改动，未覆盖："+file.Path);
         }
         var reuse=InspectReusableLoader(game,previous);
-        using var payload=UnityEmbeddedPayload.Open(reuse?.PayloadBackend??game.Backend,game.Architecture);using var zip=new ZipArchive(payload,ZipArchiveMode.Read);
+        if(reuse==null)CheckBundledMonoProfile(game);
+        using var payload=UnityEmbeddedPayload.Open(reuse?.PayloadBackend??game.Backend,game.Architecture);
+        var verifiedIndex=UnityPackageIndex.Find(payload);
+        using var zip=new ZipArchive(payload,ZipArchiveMode.Read);
         var plan=new List<(ZipArchiveEntry? Entry,InstalledFile File)>();var unique=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var entry in zip.Entries.Where(e=>!e.FullName.EndsWith('/')))
         {
             if(!unique.Add(entry.FullName)||entry.Length>96L*1024*1024)throw new IOException("Unity 组件清单无效。");
             string target=SafePath(game.Root,entry.FullName);
             if(reuse is not null&&!entry.FullName.StartsWith(FusionPluginPrefix,StringComparison.Ordinal))continue;
-            using var input=entry.Open();string hash=Convert.ToHexString(SHA256.HashData(input));
+            string hash=UnityPackageIndex.EntryHash(verifiedIndex,entry);
             bool own=old.TryGetValue(entry.FullName,out var prior)&&prior.Owned;
+            // A game or mod may ship its own release notes. They have no
+            // role in bootstrapping and Fusion must never claim or replace them.
+            if(!old.ContainsKey(entry.FullName)&&entry.FullName.Equals("changelog.txt",StringComparison.OrdinalIgnoreCase)
+                &&(File.Exists(target)||Directory.Exists(target)))continue;
             if(File.Exists(target)&&Hash(target)!=hash&&!own)throw new EmbeddedCompatibilityException("现有文件与翻译组件冲突："+entry.FullName+"。已保留现有安装；请使用独立干净副本接入翻译。");
             plan.Add((entry,new(entry.FullName,hash,own||!File.Exists(target))));
         }
@@ -171,6 +190,7 @@ internal static partial class UnityEmbeddedAdapter
         foreach(var item in staged)
         {string dest=SafePath(game.Root,backup+"/"+item.Path);Directory.CreateDirectory(Path.GetDirectoryName(dest)!);File.Copy(SafePath(game.Root,item.Path),dest);if(Hash(dest)!=item.Hash)throw new IOException("组件备份失败，未安装。");}
         WriteJsonAtomic(TransactionPath(game),new UpdateRecord(previous,next,backup,missing.ToArray()));
+        string? seed=null;
         try
         {
             foreach(var item in plan.Where(x=>x.File.Owned))
@@ -181,10 +201,16 @@ internal static partial class UnityEmbeddedAdapter
                 finally{if(File.Exists(temp))File.Delete(temp);}
             }
             foreach(var retired in old.Values.Where(x=>x.Owned&&!unique.Contains(x.Path)))File.Delete(SafePath(game.Root,retired.Path));
+            if(previous==null)seed=SeedConsolePreference(game,next);
             WriteJsonAtomic(Path.Combine(game.Root,LedgerName),next);
             File.Delete(TransactionPath(game));
         }
-        catch{RecoverUpdate(game);throw;}
+        catch
+        {
+            try{if(seed!=null&&File.Exists(seed)&&File.ReadAllText(seed)==QuietIl2CppConfig)File.Delete(seed);}
+            finally{RecoverUpdate(game);}
+            throw;
+        }
         RetireUpdate(game,backup,staged);
     }
 
@@ -199,6 +225,8 @@ internal static partial class UnityEmbeddedAdapter
         string configHash=Hash(config);var settings=ReadDoorstopSettings(config);
         if(Hash(config)!=configHash)throw new IOException("加载器配置在检查中改变，未安装翻译组件。");
         bool general=settings.TryGetValue("General/enabled",out string? enabled);
+        if(general && settings.ContainsKey("UnityDoorstop/enabled"))
+            throw new EmbeddedCompatibilityException("现有加载器配置有重复选项，未猜测其生效值。");
         if(!general)settings.TryGetValue("UnityDoorstop/enabled",out enabled);
         if(!string.Equals(enabled,"true",StringComparison.OrdinalIgnoreCase))throw new EmbeddedCompatibilityException("现有加载器未启用，已保留其配置；本次未接入翻译。");
         string key=general?"General/target_assembly":"UnityDoorstop/targetAssembly";
@@ -256,7 +284,7 @@ internal static partial class UnityEmbeddedAdapter
             }
             using(var stream=File.OpenRead(SafePath(game.Root,coreclr)))using(var pe=new PEReader(stream,PEStreamOptions.LeaveOpen))
             {
-                if(pe.PEHeaders.CoffHeader.Machine!=Machine.Amd64)throw new EmbeddedCompatibilityException("现有 IL2CPP 运行环境位数不匹配。");
+                if(pe.PEHeaders.CoffHeader.Machine!=(game.Architecture=="x64"?Machine.Amd64:Machine.I386))throw new EmbeddedCompatibilityException("现有 IL2CPP 运行环境位数不匹配。");
                 stream.Position=0;hashes[coreclr]=Convert.ToHexString(SHA256.HashData(stream));
             }
             dependencies.Add(coreclr);dependencies.Add(corelib);

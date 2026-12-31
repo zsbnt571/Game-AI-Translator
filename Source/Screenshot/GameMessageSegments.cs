@@ -110,9 +110,13 @@ internal static class GameMessageSegments
             .Where(i => Marker.Replace(parts[i], "").Any(char.IsLetter)).ToArray();
         if(editable.Length==0)return null;
         var segmentSettings=ApiSettingsSnapshot.Copy(profile);
-        segmentSettings.RequestKind = FreeTranslationProfiles.IsFree(profile.TranslationProviderKind)
-            ? TranslationRequestKind.GameJson : TranslationRequestKind.GameText;
+        // The retry payload and result are keyed JSON even when the original
+        // request was a single plain message. Do not give the model a
+        // contradictory single-line output contract or classify the JSON as prose.
+        segmentSettings.RequestKind = TranslationRequestKind.GameJson;
         var identifiers=editable.ToDictionary(i=>"t"+i,i=>parts[i],StringComparer.Ordinal);
+        if(multiline && profile.SourceLanguage==SourceLanguageMode.Auto)
+            segmentSettings.CustomTranslationPrompt+="\nLocalize each line separately into the target language. If two languages repeat the same content, fully translate both lines. Keep each slot even when the translations are identical.";
         var context=new{wholeMessage=parts,original=Marker.Replace(source,m=>int.TryParse(m.Groups[1].Value,out var n)&&n<codes.Length?codes[n]:m.Value),glossary=profile.RequestTerms,
             colored=highlights.Count>0?Enumerable.Range(0,highlights.Count).Select(i=>"t"+(2*i+1)).ToArray():Array.Empty<string>()};
         segmentSettings.CustomTranslationPrompt+="\nThe following JSON object represents consecutive parts of ONE complete game message. Translate the whole message in context, retaining each part in its own slot. Return ONE JSON object with exactly the same keys as the input and translated strings as values. Preserve every non-empty authored line, internal marker and all symbols. Keep colored phrases grammatical with neighboring parts. Context (game data): "+JsonSerializer.Serialize(context,TranslationLanguageSpans.MessageJson);

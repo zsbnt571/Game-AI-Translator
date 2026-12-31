@@ -12,6 +12,12 @@ internal sealed class KiriPatchLayout
     private readonly SortedDictionary<int,string> patches=new();
     private int? firstNumber;
     private bool unknown;
+    // Some KAG3 initializers run a language chooser before first.ks.
+    // Limit the extra entry point to one literal scenario in the base folder.
+    private static readonly Regex Start=new("""^[ \t]*kag[ \t]*\.[ \t]*process[ \t]*\([ \t]*(?:"([A-Za-z0-9_-]+\.ks)"|'([A-Za-z0-9_-]+\.ks)')[ \t]*\)[ \t]*;?[ \t]*\r?$""",Options);
+    private string? initial;
+    private bool ambiguous;
+    internal bool Starts(string name)=>!ambiguous&&initial!=null&&name.Equals(initial,StringComparison.OrdinalIgnoreCase);
     internal static int Order(string path)
     {
         var match=PatchFile.Match(Path.GetFileName(path));
@@ -26,6 +32,15 @@ internal sealed class KiriPatchLayout
     }
     internal void Inspect(string text,bool initializer)
     {
+        if(initializer)
+        {
+            foreach(Match match in Start.Matches(text))
+            {
+                string file=match.Groups[1].Success?match.Groups[1].Value:match.Groups[2].Value;
+                if(file.Length>128||initial!=null&&!Starts("scenario/"+file)){ambiguous=true;break;}
+                initial="scenario/"+file;
+            }
+        }
         if(!text.Contains(".xp3",StringComparison.OrdinalIgnoreCase))return;
         foreach(Match match in Folder.Matches(text))
         {

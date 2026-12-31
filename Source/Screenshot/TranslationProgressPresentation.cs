@@ -19,6 +19,10 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
         if(s.ReadFailure is {} issue)
             return UiLanguage.FormatTemplate("读取失败：{0}（{1}）。",Path.GetFileName(issue.Source),UiLanguage.Text(issue.Reason));
         if(FreeServiceTraffic.Shared.Status(s.ProviderKind) is {Length:>0} limit)return limit;
+        if(s.CatalogRetryPending)return UiLanguage.Text("游戏文本目录读取暂未完成，将自动重试；当前文字继续处理。");
+        if(s.CheckingRenpyCatalog&&s.CatalogStalled)return UiLanguage.Text("仍在等待文字目录，可查看翻译诊断。");
+        if(s.CatalogReading&&s.RemoteCatalogScanning&&s.RemoteCatalogReceived==0&&s.RemoteCatalogScanWork>0)
+            return UiLanguage.FormatTemplate("正在扫描游戏脚本，已处理 {0} 项，找到 {1} 条文字",s.RemoteCatalogScanWork.ToString("N0"),s.RemoteCatalogTotal.ToString("N0"));
         if(s.CheckingRenpyCatalog)
             return UiLanguage.FormatTemplate(s.RemoteCatalogScanning?"正在核对游戏端文字 {0}/{1}（仍在扫描）":"正在核对游戏端文字 {0}/{1}",s.RemoteCatalogReceived.ToString("N0"),s.RemoteCatalogTotal.ToString("N0"));
         if(s.CatalogReading)
@@ -59,6 +63,8 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
             }
             else if(active>0||remaining>0)
                 result+="\n"+UiLanguage.FormatTemplate("正在翻译：游玩时取到的文字 {0} 句，预读或后台文字 {1} 句。",live.ToString("N0"),(active-live).ToString("N0"));
+            if(s.LocalModel is {Active:>0} local && (local.Waiting>0 || local.OldestSeconds>=5))
+                result+="\n"+UiLanguage.FormatTemplate("本地服务正在处理 {0} 个请求，排队 {1} 个，最早的请求已等待 {2} 秒。",local.Active,local.Waiting,local.OldestSeconds);
             if(s.DirectoryTexts>0||s.RuntimeOutsideDirectory>0)
             {
                 result+="\n"+UiLanguage.FormatTemplate("预读已译 {0}/{1}",s.DirectoryCachedTexts.ToString("N0"),s.DirectoryTexts.ToString("N0"));
@@ -74,6 +80,7 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
         else if(active>0||remaining>0)
             result+="\n"+UiLanguage.FormatTemplate("正在翻 {0} 句，还有 {1} 句排队。",countedActive.ToString("N0"),Math.Max(0,remaining-countedActive-retry).ToString("N0"));
         if(s.TerminologyPendingNames>0)result+=UiLanguage.Format($"\n统一名称待准备 {s.TerminologyPendingNames:N0} 项（人物、地点等）");
+        if(s.TerminologyPendingNames>0&&s.TerminologyWarning.Length>0)result+="\n"+s.TerminologyWarning;
         var limits=new List<string>();
         if(s.RetryStoppedTexts>0)limits.Add(UiLanguage.Format($"暂未译成 {s.RetryStoppedTexts:N0} 条（可查看原因并重试）"));
         if(s.RetryScheduledTexts>0)limits.Add(UiLanguage.Format($"等待重试 {s.RetryScheduledTexts:N0} 条"));
@@ -136,7 +143,8 @@ internal sealed record TranslationProgressPresentation(string Summary,string Nex
         };
         if(s.ResourcePreparationPending>0)details.Add(UiLanguage.Format($"当前语言的游戏资源中还有 {s.ResourcePreparationPending:N0} 条可提前准备。点“离线预译”可查看原文，确认后才会调用所选接口。"));
         if(s.CatalogReading&&!s.CheckingRenpyCatalog)details.Add(UiLanguage.Text("文本目录仍在读取，当前数量可能继续增加。"));
-        if(s.TerminologyPendingNames>0)details.Add(UiLanguage.Format($"另有 {s.TerminologyPendingNames} 个已识别名称尚无统一译名；可到“词语与名称”查看。"));
+        if(s.TerminologyPendingNames>0&&s.TerminologyWarning.Length>0)details.Add(s.TerminologyWarning);
+        else if(s.TerminologyPendingNames>0)details.Add(UiLanguage.Format($"另有 {s.TerminologyPendingNames} 个已识别名称尚无统一译名；可到“词语与名称”查看。"));
         if(s.CatalogDeferredTexts>0)
             details.Add(s.CatalogLocaleUnconfirmed
                 ?UiLanguage.Format($"另有 {s.CatalogDeferredTexts} 条资源文字已读取，但游戏尚未确认当前使用的语言；为避免翻译备用语言包，暂不整批预译。实际出现的文字会继续翻译。")

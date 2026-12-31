@@ -11,7 +11,8 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
     private readonly WC.TextBox search = new() { MinHeight = 36, VerticalContentAlignment = W.VerticalAlignment.Center };
     private readonly WC.TextBlock searchHint = new() { Margin = new(12,0,0,0), VerticalAlignment = W.VerticalAlignment.Center, IsHitTestVisible = false };
     private readonly WC.TextBlock noMatches = new() { Margin = new(12,0,0,0), TextWrapping = W.TextWrapping.Wrap, Visibility = W.Visibility.Collapsed };
-    private readonly WC.ContentControl content = new() { Focusable = false, IsTabStop = false, FocusVisualStyle = null };
+    private readonly WC.Grid content = new();
+    private WC.ScrollViewer? activePage;
     private readonly WC.Grid footer = new() { Margin = new(24, 10, 24, 10), MaxWidth = 1160, HorizontalAlignment = W.HorizontalAlignment.Stretch };
     private readonly WC.ContentControl profileFooter = new() { MaxWidth = 1160, Margin = new(24, 10, 24, 0), HorizontalContentAlignment = W.HorizontalAlignment.Stretch };
     private readonly WC.TextBlock status = new() { TextWrapping = W.TextWrapping.Wrap, VerticalAlignment = W.VerticalAlignment.Center };
@@ -191,6 +192,7 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
             W.Automation.AutomationProperties.SetName(search, UiLanguage.Text("搜索"));
             noMatches.Text = UiLanguage.Text("没有匹配的项目");
             FilterCategories();
+            bool created = false;
             if (!pages.TryGetValue(index, out var page))
             {
                 var body = new WC.StackPanel { MaxWidth = 1160, Margin = new(24, 24, 24, 24), HorizontalAlignment = W.HorizontalAlignment.Stretch };
@@ -206,14 +208,30 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
                 }
                 else
                 {
-                    var native = new WpfDesktopSettingsPage(host.DesktopSettings, index); nativePages.Add(index, native); body.Children.Add(native.Content);
+                    var native = new WpfDesktopSettingsPage(host.DesktopSettings, index,IsLoaded);
+                    nativePages.Add(index, native); body.Children.Add(native.Content); created=true;
                 }
                 page = new() { Content = body, FocusVisualStyle = null, VerticalScrollBarVisibility = WC.ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = WC.ScrollBarVisibility.Disabled };
                 W.Automation.AutomationProperties.SetAutomationId(page, "SettingsPage_" + index);
                 page.ScrollChanged += (_, _) => AlignFooter(page); pages.Add(index, page);
             }
-            content.Content = page;
-            if (nativePages.TryGetValue(index, out var nativePage)) nativePage.Refresh();
+            if(activePage!=page)
+            {
+                // Reparenting an entire settings tree forces WPF to recompute
+                // resources, templates and inherited properties on every visit.
+                // Keep native pages attached but out of layout and keyboard navigation.
+                // Connection and AI editors retain their original unload behavior.
+                if(activePage!=null)
+                {
+                    if(nativePages.ContainsKey(previousCategory))activePage.Visibility=W.Visibility.Collapsed;
+                    else content.Children.Remove(activePage);
+                }
+                activePage=page;
+                if(page.Parent==null)content.Children.Add(page);
+                page.Visibility=W.Visibility.Visible;
+            }
+            // Page construction already refreshed the controls and previews.
+            if (!created && nativePages.TryGetValue(index, out var nativePage)) nativePage.Refresh();
             if (index == 10) aiSettings?.Refresh();
             if (index == 3)
             {
@@ -304,8 +322,8 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
     }
     private void AlignFooter(WC.ScrollViewer scroll)
     {
-        if (!ReferenceEquals(content.Content, scroll) || scroll.ViewportWidth <= 0) return;
-        if(nativePages.TryGetValue(0,out var appearance))appearance.AppearanceEditor?.PinPreview(scroll);
+        if (!ReferenceEquals(activePage, scroll) || scroll.ViewportWidth <= 0) return;
+        if(pages.GetValueOrDefault(0)==scroll&&nativePages.TryGetValue(0,out var appearance))appearance.AppearanceEditor?.PinPreview(scroll);
         footer.Margin = new(24, 10, 24 + Math.Max(0, scroll.ActualWidth - scroll.ViewportWidth), 10);
         profileFooter.Margin = new(24, 10, footer.Margin.Right, 0);
     }
@@ -314,6 +332,7 @@ internal sealed class WpfSettingsWorkspace : WC.Grid, IDisposable
         host.NativeSettingsStatusChanged -= RefreshFooter; host.ProfileEditor.ProfileNameFocusRequested -= ShowConnection;
         profileEditor?.Dispose(); contentEditor?.Dispose(); aiSettings?.Dispose();
         foreach (var native in nativePages.Values) native.Dispose(); nativePages.Clear(); pages.Clear();
+        activePage=null;content.Children.Clear();
     }
 }
 

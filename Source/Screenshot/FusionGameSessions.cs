@@ -1,6 +1,6 @@
 namespace ScreenshotTranslationUiTester;
 
-internal sealed record GameContentOverrides(bool? Gender=null,bool? Choices=null,bool? SteamLaunch=null,string? WolfSteamLauncher=null);
+internal sealed record GameContentOverrides(bool? Gender=null,bool? Choices=null,bool? SteamLaunch=null,string? WolfSteamLauncher=null,bool? JapaneseLocale=null);
 
 internal enum GameLaunchMode { Unknown, Ordinary, Translation, Modification }
 
@@ -11,6 +11,9 @@ internal sealed class GameWorkspaceSession
     internal int Section { get; set; } = 1;
     internal bool TranslationRequested { get; set; }
     internal bool Busy { get; set; }
+    // Only another explicit exit action for this same, still-running
+    // process may offer to force quit while the game handles its prompt.
+    internal GameWindowClose.CloseReceipt? PendingClose { get; set; }
     private string feedback = "";
     private RpgTranslationSession? retryTranslation;
     internal string Feedback
@@ -18,17 +21,38 @@ internal sealed class GameWorkspaceSession
         get => retryTranslation is { } translation
             ? TranslationRetryFeedback.Describe(translation.Snapshot,translation.Enabled,translation.RestorePending,translation.FailedCount)
             : feedback;
-        set { feedback=value;retryTranslation=null; }
+        set { feedback=value;retryTranslation=null;PendingClose=null; }
     }
     internal void TrackTranslationRetry(RpgTranslationSession translation)
-    { feedback="";retryTranslation=translation; }
-    internal string TranslationBlockedReason { get; set; } = "";
+    { feedback="";retryTranslation=translation;PendingClose=null; }
+    private string blockedReason="";
+    internal string TranslationBlockedReason
+    {
+        get=>blockedReason;
+        set{blockedReason=value;LoaderLog=null;}
+    }
+    internal string? LoaderLog {get;private set;}
+    internal void ConnectionFailed(Exception error,string cancelled)
+    {
+        TranslationBlockedReason=error switch {
+            OperationCanceledException=>cancelled,
+            UnityLoaderStartupException loader=>loader.Message,
+            EmbeddedCompatibilityException incompatible=>UiOperationText.Error(incompatible),
+            _=>SafeDiagnosticOutput.ExceptionSummary(error)};
+        if(error is UnityLoaderStartupException problem)
+        {
+            LoaderLog=problem.LogName;
+            AppLog.Write("unity-session",SafeDiagnosticOutput.ExceptionSummary(error));
+        }
+        Feedback=TranslationBlockedReason;
+    }
     internal string ModificationEndedReason { get; set; } = "";
     internal bool LaunchedWithoutBridge { get; set; }
     internal bool TranslationRuntimePending { get; set; }
     internal GameLaunchTiming? Timing { get; private set; }
     private GameLaunchTiming? bareTiming,translatedTiming;
     internal string LaunchTimingText=>Timing?.Describe(Timing.Bare?translatedTiming:Timing.Translated?bareTiming:null)??"";
+    internal string? OrdinarySteamId { get; private set; }
     internal bool LaunchedViaSteam { get; private set; }
     internal GameLaunchMode LaunchMode { get; private set; }
     internal FusionGameProcessState Process { get; private set; } = FusionGameProcessState.Unknown;
@@ -40,14 +64,15 @@ internal sealed class GameWorkspaceSession
     internal string? AppliedSettingsIdentity { get; private set; }
     internal GameWorkspaceSession(GameInfo game) => Game = game;
 
-    internal void Launched(GameLaunchMode mode, string? profileId,string? profileName=null,string? settingsIdentity=null,long? startedAt=null,bool bare=false,bool viaSteam=false)
+    internal void Launched(GameLaunchMode mode, string? profileId,string? profileName=null,string? settingsIdentity=null,long? startedAt=null,bool bare=false,bool viaSteam=false,string? ordinarySteamId=null)
     {
         Timing=startedAt.HasValue?new GameLaunchTiming(startedAt.Value,mode,bare):null;
         if(bare)bareTiming=Timing;
         else if(mode==GameLaunchMode.Translation)translatedTiming=Timing;
         Revision++;
         LaunchMode = mode;
-        LaunchedViaSteam=mode==GameLaunchMode.Translation&&viaSteam;
+        OrdinarySteamId=mode==GameLaunchMode.Ordinary?ordinarySteamId:null;
+        LaunchedViaSteam=mode==GameLaunchMode.Translation&&viaSteam||OrdinarySteamId!=null;
         AppliedProfileId = profileId;
         AppliedProfileName=profileName;AppliedSettingsIdentity=settingsIdentity;
         TranslationRequested = false;
@@ -62,12 +87,14 @@ internal sealed class GameWorkspaceSession
     {
         var previous=Process;
         Process = process;
+        if(process==FusionGameProcessState.Stopped)PendingClose=null;
         if(previous==FusionGameProcessState.Running&&process==FusionGameProcessState.Stopped&&!Busy)Feedback="";
         if (process == FusionGameProcessState.Running) LaunchPendingUntil = default;
         if (process == FusionGameProcessState.Stopped && !LaunchPending)
         {
             LaunchMode = GameLaunchMode.Unknown;
             LaunchedViaSteam=false;
+            OrdinarySteamId=null;
             AppliedProfileId = null;
             AppliedProfileName=null;AppliedSettingsIdentity=null;
             if (Feedback == "已发起启动，正在等待运行检测。") Feedback = "未检测到游戏运行，可以重试启动。";

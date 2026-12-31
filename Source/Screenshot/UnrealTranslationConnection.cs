@@ -94,7 +94,10 @@ internal sealed class UnrealTranslationConnection : IResumableTranslationMailbox
     internal static void RouteBlueprintText(string exe,ApiSettings settings,Dictionary<string,string> entries,Dictionary<string,string> display)
     {
         var origins=TranslationOriginIndex.ReadSaved(exe,settings)?.Entries??[];
-        var candidates=origins.Where(e=>e.Kind=="unreal-blueprint-candidate").Select(e=>e.Source).Distinct(StringComparer.Ordinal);
+        // Ordinary locres-only games need neither the full offline document
+        // nor a second workspace snapshot on the critical launch path.
+        var candidates=origins.Where(e=>e.Kind=="unreal-blueprint-candidate").Select(e=>e.Source).Distinct(StringComparer.Ordinal).ToArray();
+        if(candidates.Length==0)return;
         var registered=origins.Where(e=>e.Kind is "unreal-serialized-ftext" or "unreal-native-locres" or "unreal-localized-locres").Select(e=>e.Source).ToHashSet(StringComparer.Ordinal);
         var prepared=CatalogTranslationPreparation.Read(exe,settings);
         var workspace=TranslationWorkspaceStore.For(exe,settings).Snapshot();

@@ -48,9 +48,25 @@ internal static class AutomaticTranslationQuality
     {
         if(GameBrandNames.Keep(source,settings))return source==text?"":"protected-term-mismatch";
         using var analysis=new TranslationAnalysisScope();
-        if(!TranslationWorkspaceStore.Valid(source,text,syntax))return "placeholder-mismatch";
+        if(!TranslationWorkspaceStore.Valid(source,text,syntax))
+        {
+            // Assess the same recoverable automatic form used by native
+            // and prepared caches. Manual edits and provider responses have
+            // their own strict token checks before they reach this path.
+            var projected=RpgLegacyParameters.Read(source,text,syntax);
+            if(projected==text)return "placeholder-mismatch";
+            text=projected;
+        }
         if(!GameTranslationLiterals.NumbersPreserved(source,text,settings,syntax))return "numeric-mismatch";
         if(!GameTranslationLiterals.IdentityPreserved(source,text,terms??settings.RequestTerms,syntax))return "protected-term-mismatch";
+        if(!SocialDisplayLabel.Preserved(source,text))return "protected-term-mismatch";
+        var glossary=terms??settings.RequestTerms;
+        if(SocialDisplayLabel.Resolve(source,settings,glossary) is {} label&&TranslationGlossary.Exact(source,glossary)==null)
+        {
+            if(label!=text)return "term-mismatch";
+            if(!IntroducesWrongScript(source,text,settings,glossary))return "";
+        }
+        if(SkillLabelContext.NeedsReview(source,text,settings,glossary))return "untranslated-content";
         // Requests protect each engine's control syntax before translation. Check
         // that same visible projection after restoring it: code such as Ren'Py
         // [decorate('ordinary words')] must stay exact, not become a demand to
@@ -99,6 +115,7 @@ internal static class AutomaticTranslationQuality
     internal static bool OnlyChangedNames(string source,string text,ApiSettings settings,IReadOnlyDictionary<string,string>? terms)
     {
         if(terms==null||source==text||!FusionConfiguration.NormalizeLanguage(settings.TargetLanguage).StartsWith("zh",StringComparison.OrdinalIgnoreCase))return false;
+        if(SocialDisplayLabel.Resolve(source,settings,terms)==text)return false;
         if(!Regex.IsMatch(text,@"[A-Za-z]")||!Regex.IsMatch(text,@"[\u3400-\u9fff]"))return false;
         bool replaced=false;
         foreach(var p in terms.Where(p=>p.Key!=p.Value&&p.Value.Length>0&&text.Contains(p.Value,StringComparison.Ordinal)&&Regex.IsMatch(source,@"(?<![\p{L}\p{N}_])"+Regex.Escape(p.Key)+@"(?![\p{L}\p{N}_])",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)).OrderByDescending(p=>p.Key.Length)){

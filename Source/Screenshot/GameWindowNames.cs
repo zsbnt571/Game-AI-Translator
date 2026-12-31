@@ -37,19 +37,8 @@ internal static class GameWindowNames
     }
     internal static string Fallback(string exe,string? dataDirectory)
     {
+        if(PublishedTitle(exe,dataDirectory) is {} title)return title;
         var folder=Path.GetDirectoryName(exe)!;var stem=Path.GetFileNameWithoutExtension(exe);
-        try
-        {
-            if(Clean(NativeGameSessionFiles.SteamInstallFor(exe)?.Title) is {} steamTitle)return steamTitle;
-            if(dataDirectory is not null&&Path.Combine(dataDirectory,"app.info") is { } info&&File.Exists(info)&&new FileInfo(info).Length<16384)
-            {var published=File.ReadAllLines(info).Skip(1).FirstOrDefault(x=>!string.IsNullOrWhiteSpace(x));if(Clean(published)is { } name)return name;}
-            foreach(var file in new[]{Path.Combine(folder,"www","data","System.json"),Path.Combine(folder,"data","System.json")})
-            {
-                if(!File.Exists(file)||new FileInfo(file).Length>2_000_000)continue;
-                using var json=JsonDocument.Parse(File.ReadAllText(file));if(json.RootElement.TryGetProperty("gameTitle",out var title)&&Clean(title.GetString())is { } name)return name;
-            }
-        }
-        catch(IOException){}catch(JsonException){}catch(UnauthorizedAccessException){}
         string? product=null;
         try{if(File.Exists(exe))product=System.Diagnostics.FileVersionInfo.GetVersionInfo(exe).ProductName;}
         catch(Exception e)when(e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException){}
@@ -57,6 +46,35 @@ internal static class GameWindowNames
         if(Regex.IsMatch(directory,@"(?i)^v?\d+(?:[._]\d+)+[a-z]?$"))
             directory=Path.GetFileName(Path.GetDirectoryName(folder))??directory;
         return FileTitle(stem,directory,product);
+    }
+
+    // Only authored metadata counts as evidence that an in-game phrase
+    // names this game. A filename chosen by the player is not such evidence.
+    internal static string? PublishedTitle(string exe,string? dataDirectory)
+    {
+        var folder=Path.GetDirectoryName(exe);
+        if(string.IsNullOrEmpty(folder))return null;
+        try
+        {
+            if(Clean(NativeGameSessionFiles.SteamInstallFor(exe)?.Title) is {} steamTitle)return steamTitle;
+            if(dataDirectory is not null&&Path.Combine(dataDirectory,"app.info") is { } info&&File.Exists(info)&&new FileInfo(info).Length<16384)
+            {var published=File.ReadAllLines(info).Skip(1).FirstOrDefault(x=>!string.IsNullOrWhiteSpace(x));if(Clean(published)is { } name)return name;}
+        }
+        catch(IOException){}catch(UnauthorizedAccessException){}
+        // A damaged or unrelated metadata file must not suppress another
+        // valid title or make this game disappear from a directory import.
+        foreach(var file in new[]{Path.Combine(folder,"www","data","System.json"),Path.Combine(folder,"data","System.json")})
+        {
+            try
+            {
+                if(!File.Exists(file)||new FileInfo(file).Length>2_000_000)continue;
+                using var json=JsonDocument.Parse(File.ReadAllText(file));
+                if(json.RootElement.ValueKind==JsonValueKind.Object&&json.RootElement.TryGetProperty("gameTitle",out var title)&&
+                    title.ValueKind==JsonValueKind.String&&Clean(title.GetString()) is {} name)return name;
+            }
+            catch(IOException){}catch(JsonException){}catch(UnauthorizedAccessException){}
+        }
+        return null;
     }
 
     // Only use metadata for a weak file name when there is independent title
@@ -73,6 +91,11 @@ internal static class GameWindowNames
         var folder=Strip(directory);
         var key=Key(folder);
         bool acronym=shortKey.Length>=2&&shortKey==Initials(folder);
+        // Only drop an unmarked dotted build when both independent titles
+        // agree. In particular, a sequel number is part of the game name.
+        if(Clean(product) is {} published&&!Generic(published)&&Key(published)==key&&
+            Regex.Match(plain,@"^(.+?)[ -]+\d+(?:\.\d+){2,}[a-z]?$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant) is {Success:true} build&&
+            Key(build.Groups[1].Value)==key)return published;
         if(Clean(product) is {} title&&!Generic(title)&&title.Length>plain.Length&&
            (shortKey==Initials(title)||Key(title)==key||key.StartsWith(Key(title),StringComparison.Ordinal)&&key.Length>0&&Key(title).Length>=6&&Key(title).StartsWith(shortKey,StringComparison.Ordinal)))
             return title;

@@ -61,7 +61,7 @@ internal static class TranslationVersionLinks
         var game=GameDetector.Detect(exe);
         var scan=Path.Combine(TranslationRoute.DataRoot(exe),"catalog-scan-182");
         if(Directory.Exists(scan)){
-            string stamp=CatalogPersistence182.Stamp(CatalogPersistence182.Inputs(game,CancellationToken.None));
+            string stamp=CatalogPersistence182.GameStamp(game,CancellationToken.None);
             foreach(var file in new DirectoryInfo(scan).EnumerateFiles("catalog-*.json").OrderByDescending(f=>f.LastWriteTimeUtc)){
                 var cache=CatalogPersistence182.Read<CatalogRead182.Cache>(file.FullName);
                 if(cache!=null&&cache.Inputs==stamp&&cache.Engine==game.Engine&&cache.Adapter==(game.AdapterId??"")

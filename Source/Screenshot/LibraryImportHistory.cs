@@ -2,7 +2,7 @@ using System.Text.Json;
 namespace ScreenshotTranslationUiTester;
 
 internal sealed record ImportIdentity(string Id,string Exe);
-internal sealed record RemovedImport(RecentGame Game,string Operation);
+internal sealed record RemovedImport(RecentGame Game,string Operation,ErasePlan? Plan=null);
 internal sealed record ImportHistory(string Batch,ImportIdentity[] NewCards,ImportSidecar[] Filtered,
     RemovedImport[] Removed,ImportSidecar[] Alternates)
 {
@@ -39,10 +39,10 @@ internal sealed partial class RecentGameStore
             if(!File.Exists(path)||!path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)||LibraryImport.IsMacMetadata(path))
                 throw new IOException(UiLanguage.Text("请选择游戏 EXE 文件。"));
             if(games.Count>=10000)throw new InvalidOperationException("游戏身份记录已达安全上限，原有记录仍保留。");
-            var removed=imports.Removed.FirstOrDefault(x=>SamePath(x.Game.ExePath,path));
-            var game=removed?.Game??new RecentGame(Guid.NewGuid().ToString("N"),name,path,default,Saved:true,SavedAt:DateTimeOffset.UtcNow);
+            var previous=PriorCard(path);
+            var game=previous!=null?previous with{Saved=true,SavedAt=previous.SavedAt??DateTimeOffset.UtcNow}:new RecentGame(Guid.NewGuid().ToString("N"),name,path,default,Saved:true,SavedAt:DateTimeOffset.UtcNow);
             if(games.Any(g=>g.Id==game.Id))throw new IOException("游戏库已有更新，请刷新后再保存。");
-            var history=imports with{Removed=imports.Removed.Where(x=>x!=removed).ToArray(),
+            var history=imports with{Removed=imports.Removed.Where(x=>x.Game.Id!=game.Id).ToArray(),
                 Filtered=imports.Filtered.Where(x=>!SamePath(x.Exe,path)).ToArray(),
                 Alternates=imports.Alternates.Where(x=>!SamePath(x.Exe,path)).ToArray()};
             Commit([..games,game],nextImports:history);
@@ -146,10 +146,12 @@ internal sealed partial class RecentGameStore
             var restore=imports.Removed.Select(x=>x.Game).Where(g=>requested.Contains(g.Id)&&Find(g.ExePath)==null
                 &&!games.Any(x=>x.Id==g.Id)).ToArray();
             if(restore.Length==0)return 0;
+            if(restore.Select(g=>g.ExePath).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=restore.Length)
+                throw new IOException("无法核实游戏资料夹的归属，已保留原数据。");
             if(games.Count+restore.Length>10000)throw new InvalidOperationException("游戏身份记录已达安全上限，原有记录仍保留。");
             var paths=restore.Select(x=>x.ExePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
             Commit([..games,..restore],nextImports:imports with{
-                Removed=imports.Removed.Where(x=>!paths.Contains(x.Game.ExePath)).ToArray(),
+                Removed=imports.Removed.Where(x=>!restore.Any(g=>g.Id==x.Game.Id)).ToArray(),
                 Filtered=imports.Filtered.Where(x=>!paths.Contains(x.Exe)).ToArray(),
                 Alternates=imports.Alternates.Where(x=>!paths.Contains(x.Exe)).ToArray()});
             Changed?.Invoke();return restore.Length;

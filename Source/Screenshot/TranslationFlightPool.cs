@@ -17,7 +17,7 @@ internal sealed class TranslationFlightPool
         internal int Waiters;internal bool Finished;
     }
     private readonly object gate=new();private readonly Dictionary<Key,Flight> flights=new();
-    internal async Task<string> Request(Func<string,ApiSettings,CancellationToken,Task<string>> provider,string prompt,ApiSettings settings,CancellationToken token)
+    internal async Task<string> Request(Func<string,ApiSettings,CancellationToken,Task<string>> provider,string prompt,ApiSettings settings,CancellationToken token,Action<string,bool>? observer=null)
     {
         using var enhancementLifetime=CharacterGenderEnhancementPolicy.Link(settings,token);
         token=enhancementLifetime.Token;
@@ -39,6 +39,7 @@ internal sealed class TranslationFlightPool
             if(!flights.TryGetValue(key,out flight)&&flights.Count<64){flight=new();flights.Add(key,flight);start=true;}
             if(flight is not null)flight.Waiters++;
         }
+        observer?.Invoke(key.Digest,flight is not null&&!start);
         if(flight is null)
         {
             var answer=await provider(prompt,snapshot,token).WaitAsync(token).ConfigureAwait(false);

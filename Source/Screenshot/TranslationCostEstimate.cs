@@ -8,8 +8,9 @@ internal static class TranslationCostEstimate
     internal static readonly AsyncLocal<int> RequestedSentences=new();
     internal static readonly AsyncLocal<Action<decimal?>?> Receipt=new();
     private sealed record Sample(long Sentences,decimal Cost,long Input,long Cached);
-    private static readonly ConcurrentDictionary<(string,string,string),Sample> totals=new();
-    private static (string,string,string) Key(ApiSettings settings)=>(AiModelPrice.Fingerprint(settings),settings.Model,settings.TargetLanguage);
+    private static readonly ConcurrentDictionary<(string,string,string,GameBatchPolicy,GameBatchPolicy),Sample> totals=new();
+    private static (string,string,string,GameBatchPolicy,GameBatchPolicy) Key(ApiSettings settings)=>
+        (AiModelPrice.Fingerprint(settings),settings.Model,settings.TargetLanguage,GameBatchPolicy.For(settings),GameBatchPolicy.For(settings,true));
     private static AiModelPrice? Price(ApiSettings settings)
     {
         var model=new AiModelDescriptor{Id=settings.Model};
@@ -31,6 +32,7 @@ internal static class TranslationCostEstimate
         else if(input.HasValue&&output.HasValue&&cached<=input&&Price(settings) is {InputPerMillion:decimal normal,OutputPerMillion:decimal generated} price&&
                 (cached==0||price.CachedInputPerMillion.HasValue))
             cost=((input.Value-cached)*normal+cached*(price.CachedInputPerMillion??normal)+output.Value*generated)/1000000m;
+        TranslationRequestUsage.Receipt(input,output,cached);
         Receipt.Value?.Invoke(cost);
         int sentences=RequestedSentences.Value;
         if(cost.HasValue&&sentences>0)
@@ -47,8 +49,9 @@ internal static class TranslationCostEstimate
         var single=ApiSettingsSnapshot.Copy(settings);var batch=ApiSettingsSnapshot.Copy(settings);
         RpgTranslationPrompts.Configure(settings,single,batch);
         static int Tokens(string s)=>Math.Max(1,(int)Math.Ceiling(s.Sum(c=>c<128?.28:1.1)));
-        int prefix=Tokens(batch.CustomTranslationPrompt??"")+20;
-        long batches=(lines.LongLength+7)/8,body=lines.Sum(s=>(long)Tokens(s)+6);
+        var policy=GameBatchPolicy.For(settings);
+        int prefix=Tokens(TranslationPromptBuilder.BuildPlainSystemPrompt(policy.Limit==1?single:batch))+20;
+        long batches=policy.CountBatches(lines),body=lines.Sum(s=>(long)Tokens(s)+6);
         long cached=prefix>=1024&&price.CachedInputPerMillion.HasValue?(batches-1)*(prefix/128*128):0;
         return ((body+batches*prefix-cached)*normal+cached*(price.CachedInputPerMillion??normal)+(body*1.35m)*generated)/1000000m;
     }

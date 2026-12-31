@@ -5,35 +5,88 @@ namespace ScreenshotTranslationUiTester;
 internal sealed class ScenarioCatalog
 {
     internal const int Limit = 8 * 1024 * 1024;
+    internal const string LegacyTyrano="TyranoScript / NW.js";
     internal const string Screen = "已识别引擎，可使用屏幕翻译。";
     internal const string Plain = "测试接入，仅预译明文资源。游戏内可用屏幕翻译。";
     internal const string Protected = "未识别为明文脚本，已跳过。";
     internal const string Missing = "没有可读取的明文脚本。";
-    internal static bool Supports(string engine) => engine==CatSceneCatalog.Engine || engine==LcfScenario.Engine || engine=="BGI / Ethornell" || engine=="Artemis" || engine=="SRPG Studio" || KiriScenario.Supports(engine);
+    internal static bool Supports(string engine) => engine is LegacyTyrano or PygameDisplayCatalog.Engine or AirLanguageCatalog.Engine or ExternalLocaleCatalog.Cocos or ExternalLocaleCatalog.Love || engine==CatSceneCatalog.Engine || engine==LcfScenario.Engine || engine=="BGI / Ethornell" || engine=="Artemis" || engine=="SRPG Studio" || KiriScenario.Supports(engine);
+    // AGTK publishes these plug-in entry points with the Cocos runtime.
+    // No project content or localization patch is opened for identification.
+    internal static bool PixelGameMaker(string root)
+    {
+        string resources=Path.Combine(root,"Resources"),data=Path.Combine(resources,"data"),plugins=Path.Combine(resources,"plugins");
+        bool Script(string name,string api)
+        {
+            string path=Path.Combine(plugins,name);
+            if(!Regular(path)||new FileInfo(path).Length is <1 or >262144)return false;
+            using var stream=File.OpenRead(path);
+            return Encoding.UTF8.GetString(Bytes(stream,stream.Length)).Contains(api,StringComparison.Ordinal);
+        }
+        try
+        {
+            return Regular(Path.Combine(root,"libcocos2d.dll"))&&Folder(resources)&&Folder(data)&&Folder(plugins)&&
+                Regular(Path.Combine(data,"project.json"))&&Regular(Path.Combine(data,"info.json"))&&
+                Script("init.js","Agtk.updatePlugins")&&Script("prepare.js","Agtk.constants");
+        }
+        catch(Exception e)when(Recoverable(e)){return false;}
+    }
     internal static GameInfo? Detect(string exe,string stem,string arch)
     {
         string root=Path.GetDirectoryName(Path.GetFullPath(exe))!;
         GameInfo Found(string name,string details=Plain) => new(exe,stem,name,arch,details,SupportLevel.Planned,root);
         try
         {
+            if(AirLanguageCatalog.Detect(exe))return Found(AirLanguageCatalog.Engine,AirLanguageCatalog.Unsigned(exe)?ExternalLocaleCatalog.Boundary:Plain);
+            if(ExternalLocaleCatalog.Detect(root) is {} tables)return Found(tables,ExternalLocaleCatalog.Boundary);
+            if(PixelGameMaker(root))return Found("Pixel Game Maker MV",Screen);
             if(SrpgScenario.Detect(root))return Found("SRPG Studio");
             if(ArtemisScenario.Detect(root))
             {
                 var game=Found("Artemis");
-                return ArtemisScenario.CanLive(game)?game with{Support=SupportLevel.Candidate,
-                    AdapterId=ArtemisScenario.LiveId,Details="游戏内文字翻译接入（测试）"}:game;
+                return ArtemisScenario.CanLive(game,out var detail)?game with{Support=SupportLevel.Candidate,
+                    AdapterId=ArtemisScenario.LiveId,Details="游戏内文字翻译接入（测试）"}:GalRuntime.Offer(game with{Details=detail});
             }
             if(AdventureDetection.Detect(root,exe) is {} title)return Found(title,Supports(title)?Plain:Screen);
             if(BgiScenario.Detect(root))return Found("BGI / Ethornell");
+            // Older NW.js exports can retain a KAG startup file but actually
+            // run Tyrano in a local web page. Do not offer a KAG file patch.
+            if(LegacyTyranoSite(root))return Found(LegacyTyrano);
             if(KiriScenario.Detect(root,exe))
             {
-                var game=Found(KiriScenario.Version(exe),KiriScenario.Boundary);
-                return KiriLivePatch.Candidate(game)?game with{Support=SupportLevel.Candidate,
-                    AdapterId=KiriLivePatch.Id,Details="游戏内文字翻译接入（测试）"}:game;
+                var game=Found(KiriScenario.Version(exe),KiriScenario.Signed(root)?KiriScenario.SignatureNotice:KiriScenario.Boundary);
+                return KiriLivePatch.Candidate(game,out var drawing)?game with{Support=SupportLevel.Candidate,
+                    AdapterId=KiriLivePatch.Id,Details="游戏内文字翻译接入（测试）"}:
+                    drawing!=null?game with{Details=Plain}:
+                    game.Details!=KiriScenario.SignatureNotice&&KiriScenario.OnlyProtectedScenarios(root)
+                        ?game with{Details=KiriScenario.ProtectedNotice}:GalRuntime.Offer(game);
             }
+            if(PygameDisplayCatalog.Detect(exe))return Found(PygameDisplayCatalog.Engine);
         }
         catch(Exception e) when(Recoverable(e)) { }
         return null;
+    }
+    private static bool LegacyTyranoSite(string root)
+    {
+        string package=Path.Combine(root,"package.json"),page=Path.Combine(root,"index.html");
+        if(!Regular(Path.Combine(root,"nw.pak"))||!Regular(package)||!Regular(page)||
+           !Folder(Path.Combine(root,"tyrano"))||!Folder(Path.Combine(root,"tyrano","plugins"))||
+           !Folder(Path.Combine(root,"tyrano","plugins","kag"))||
+           !Regular(Path.Combine(root,"tyrano","tyrano.js"))||!Regular(Path.Combine(root,"tyrano","plugins","kag","kag.js"))||
+           !Folder(Path.Combine(root,"data"))||!Folder(Path.Combine(root,"data","scenario")))return false;
+        try
+        {
+            using var stream=File.OpenRead(package);
+            using var spec=System.Text.Json.JsonDocument.Parse(Bytes(stream,stream.Length,131072));
+            if(spec.RootElement.ValueKind!=System.Text.Json.JsonValueKind.Object||
+               !spec.RootElement.TryGetProperty("main",out var main)||main.ValueKind!=System.Text.Json.JsonValueKind.String||
+               main.GetString() is not ("app://./index.html" or "index.html" or "./index.html"))return false;
+            using var html=File.OpenRead(page);
+            string body=Decode(Bytes(html,html.Length,1024*1024),out _);
+            return body.Contains("tyrano/tyrano.js",StringComparison.OrdinalIgnoreCase)&&
+                   body.Contains("tyrano/plugins/kag/kag.js",StringComparison.OrdinalIgnoreCase);
+        }
+        catch(Exception e)when(Recoverable(e)){return false;}
     }
     internal static bool Recoverable(Exception e) => e is IOException or UnauthorizedAccessException or InvalidDataException
         or ArgumentException or OverflowException or System.Text.Json.JsonException or System.Text.RegularExpressions.RegexMatchTimeoutException;
@@ -130,11 +183,16 @@ internal sealed class ScenarioCatalog
     internal static RpgTextCatalogResult Read(GameInfo game,CancellationToken token,SourceLanguageMode mode,string preferred)
     {
         string root=Path.GetDirectoryName(Path.GetFullPath(game.ExePath))!;
+        if(game.Engine==LegacyTyrano && game.AdapterId==null && LegacyTyranoSite(root))
+            return NovelWebCatalog.Read(new(root,"NW.js","TyranoScript","","index.html",null,false,Plain),token,preferred);
         var scan=new ScenarioCatalog(token,mode,preferred);
         try
         {
             switch(game.Engine)
             {
+                case ExternalLocaleCatalog.Cocos or ExternalLocaleCatalog.Love: ExternalLocaleCatalog.Read(game,scan); break;
+                case PygameDisplayCatalog.Engine:PygameDisplayCatalog.Read(game,scan,token);break;
+                case AirLanguageCatalog.Engine: AirLanguageCatalog.Read(game,scan);break;
                 case "GameMaker": GameMakerEventText.Read(game,scan,preferred); break;
                 case CatSceneCatalog.Engine: CatSceneCatalog.Read(root,scan,game); break;
                 case LcfScenario.Engine: LcfScenario.Read(root,game,scan); break;
@@ -151,6 +209,17 @@ internal sealed class ScenarioCatalog
         var result=UnityEmbeddedCatalog.CompleteSelection(scan.selection,new UnityLocalizedTableSelection(mode,preferred),mode,
             scan.files,scan.issues.Select(i=>i.Source+"："+i.Reason),scan.issues.Count==0,scan.issues,preferred);
         var admitted=result.Texts.ToHashSet(StringComparer.Ordinal);
-        return result with { Origins=scan.origins.Items.Where(o=>admitted.Contains(o.Text)&&(o.Language.Length==0||o.Language==result.SelectedLanguage)).ToArray(), OriginsTruncated=scan.origins.Truncated };
+        var origins=scan.origins.Items.Where(o=>admitted.Contains(o.Text)&&(o.Language.Length==0||o.Language==result.SelectedLanguage)).ToArray();
+        var standalone=result.StandaloneDialogue;
+        if(game.Engine=="Artemis"&&!scan.origins.Truncated)
+        {
+            var kana=origins.Where(o=>o.Kind==ArtemisScenario.Inline).Select(o=>o.Text).ToHashSet(StringComparer.Ordinal);
+            if(kana.Count>0)
+            {
+                kana.ExceptWith(origins.Where(o=>o.Kind!=ArtemisScenario.Inline&&o.Text.Length==1).Select(o=>o.Text));
+                if(kana.Count>0)standalone=kana;
+            }
+        }
+        return result with { Origins=origins, OriginsTruncated=scan.origins.Truncated, StandaloneDialogue=standalone };
     }
 }

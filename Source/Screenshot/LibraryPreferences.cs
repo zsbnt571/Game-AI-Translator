@@ -9,7 +9,18 @@ internal static class LibraryCoverSizes
     internal static readonly int[] ShelfWidths=[172,212,260,308];
     internal static readonly int[] ListWidths=[144,176,208,240];
     internal static readonly string[] Labels=["小","标准","大","特大"];
-    internal static int IndexFor(int width)=>Enumerable.Range(0,Widths.Length).MinBy(i=>Math.Abs((long)Widths[i]-width));
+    internal static int IndexFor(int width)
+    {
+        // Called for every visible tile. Keep the smaller preset on a tie.
+        int best=0;
+        long distance=Math.Abs((long)Widths[0]-width);
+        for(int i=1;i<Widths.Length;i++)
+        {
+            long next=Math.Abs((long)Widths[i]-width);
+            if(next<distance){best=i;distance=next;}
+        }
+        return best;
+    }
     internal static int Normalize(int width)=>Widths[IndexFor(width)];
 }
 

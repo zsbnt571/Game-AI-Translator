@@ -4,14 +4,14 @@ using System.Text.RegularExpressions;
 using static ScreenshotTranslationUiTester.ScenarioCatalog;
 namespace ScreenshotTranslationUiTester;
 
-// Only literal KAG 3 search paths. Z retains its single overlay. For 2 we
+// Only literal KAG 3 search paths. For existing patches or unknown builds we
 // require a free, registered slot and resolve each language directory separately.
 internal static class KiriLivePatch
 {
     internal const string Id="kag3-z";
     private const string Overlay="patch.xp3", Payload="kag3-live-1";
     private static readonly ConditionalWeakTable<GameInfo,Plan> prepared=new();
-    internal sealed record Plan(string Folder,string Nonce,string[] Sources);
+    internal sealed record Plan(string Folder,string Nonce,string[] Sources,KiriDrawing? Drawing=null,string[]? Questions=null,int NativeCount=0,KiriDisplayBindings.Key[]? Labels=null,bool CloseReceipts=false);
     private static string Record(string exe)=>Path.Combine(WebGameAdapter.Storage(exe),"kag-live","install.json");
     internal static bool HasRecord(GameInfo game)=>File.Exists(Record(game.ExePath));
     internal static string? Owned(string exe)=>OwnedGameFiles.CreatedFile(exe,Record(exe),Payload);
@@ -40,19 +40,24 @@ internal static class KiriLivePatch
         },probeKag:true);
         return first&&standard&&!scan.Incomplete;
     }
-    internal static bool Candidate(GameInfo game)
+    internal static bool Candidate(GameInfo game)=>Candidate(game,out _);
+    internal static bool Candidate(GameInfo game,out KiriDrawing? drawing)
     {
-        if(game.Engine is not ("KiriKiri Z" or "KiriKiri 2"))return false;
+        drawing=null;
+        if(!KiriScenario.Supports(game.Engine))return false;
         try
         {
             if(KiriScenario.HasRecord(game))return false;
             if(HasRecord(game))return true; // preserve the recovery command for a damaged overlay
             var root=Path.GetDirectoryName(Path.GetFullPath(game.ExePath))!;
             string archive=Path.Combine(root,"data.xp3");
-            if(!Regular(archive)||Directory.Exists(Path.Combine(root,"data"))||
-                Directory.EnumerateFileSystemEntries(root,"*.sig").Any())return false;
+            drawing=KiriDrawing.Read(game.ExePath);
+            if(drawing!=null)return drawing.Refreshes;
+            if(KiriScenario.Signed(root))return false;
+            if(!Regular(archive))return KiriStandaloneKag.Candidate(root,game);
+            if(Directory.Exists(Path.Combine(root,"data")))return false;
             var patches=Directory.EnumerateFileSystemEntries(root,"patch*.xp3");
-            if(game.Engine=="KiriKiri Z")return !patches.Any()&&PlainKag(archive);
+            if(game.Engine=="KiriKiri Z"&&!patches.Any()&&KiriScenario.LayoutVersion(game.ExePath)=="KiriKiri Z")return PlainKag(archive);
             var layout=new KiriPatchLayout();
             foreach(string file in patches)
             {
@@ -89,28 +94,40 @@ internal static class KiriLivePatch
         Stopped(game);
         string exe=game.ExePath;
         if(HasRecord(game))Restore(game);
-        if(game.AdapterId!=Id||KiriScenario.Version(exe)!=game.Engine||!Candidate(game))
+        var identity=KiriScenario.CoreFile(exe);
+        if(game.AdapterId!=Id||identity.Engine!=game.Engine||!Candidate(game,out var drawing))
             throw new IOException(UiLanguage.Text("已有补丁或资源不匹配，未写入。"));
         string root=Path.GetDirectoryName(Path.GetFullPath(exe))!;
         string nonce=Guid.NewGuid().ToString("N");
         string folder=Path.Combine(Path.GetDirectoryName(Record(exe))!,"channel");
-        var (overlay,scripts,sources)=Build(root,exe,game.Engine=="KiriKiri 2",folder,nonce);
+        if(drawing!=null)
+        {
+            prepared.Remove(game);
+            prepared.Add(game,new(Path.Combine(folder,nonce),nonce,drawing.Sources,drawing));
+            return;
+        }
+        bool numbered=identity.Layout!="KiriKiri Z"||Directory.EnumerateFileSystemEntries(root,"patch*.xp3").Any();
+        var questions=new KiriQuestionTable();
+        questions.Native(KiriNativeQuestions.ReadLive(root,exe,out var captions));
+        questions.NativeCaptions=captions;
+        var (overlay,scripts,sources)=Build(root,exe,numbered,folder,nonce,questions);
         var data=KiriArchive.Build(scripts);
         OwnedGameFiles.Install(exe,Record(exe),Payload,new Dictionary<string,byte[]>{{overlay,data}},
             new HashSet<string>{overlay},()=>Stopped(game));
         prepared.Remove(game);
-        prepared.Add(game,new(folder,nonce,sources));
+        prepared.Add(game,new(folder,nonce,sources,Questions:questions.Sources,NativeCount:questions.NativeCount,Labels:questions.Labels.Active,CloseReceipts:questions.Labels.Receipts));
     }
     private const string HelperPath="scenario/"+KiriLiveScript.Helper;
     internal static (string Overlay,Dictionary<string,byte[]> Scripts,string[] Sources) Build(
-        string root,string exe,bool numbered,string folder,string nonce)
+        string root,string exe,bool numbered,string folder,string nonce,KiriQuestionTable? questions=null)
     {
         var scripts=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var duplicates=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var changed=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
         var layout=numbered?new KiriPatchLayout():null;
-        var relay=new KiriLiveScript();
+        var relay=new KiriLiveScript(questions);
+        bool useNative=questions?.NativeCount>0;
         var scan=new ScenarioCatalog(CancellationToken.None,default,"");
         long total=0;
         void Add(string name,string text)
@@ -128,13 +145,17 @@ internal static class KiriLivePatch
                 duplicates.Add(leaf);
             }
             layout?.Inspect(body,false);
-            var result=relay.Render(name,body,rows);
+            if(useNative&&(body.Contains("fkrNative",StringComparison.Ordinal)||
+                body.Contains("askYesNo",StringComparison.Ordinal)))useNative=false;
+            var result=relay.Render(name,body,rows,layout?.Starts(name)==true);
             if(result!=body)Add(name,result);
         },layout==null?null:raw=>layout.Inspect(Decode(raw,out _,true),true),layout);
         if(scan.Incomplete||relay.Count==0||!changed.ContainsKey("scenario/first.ks"))
             throw new IOException(UiLanguage.Text("脚本不完整、重名或没有可用译文，未写入。"));
         string overlay=layout?.Next()??Overlay;
-        Add(HelperPath,KiriLiveScript.Channel(folder,nonce));
+        if(!useNative)questions?.DisableNative();
+        Add(HelperPath,KiriLiveScript.Channel(folder,nonce,questions?.Any==true,useNative,questions?.NativeCaptions==true,questions?.Labels.Active.Length>0,questions?.Labels.Receipts==true,
+            questions?.Labels.Active.Any(q=>q.Prefix=="B")==true,relay.HeldPages));
         foreach(var (name,bytes) in changed)
         {
             string leaf=Path.GetFileName(name);

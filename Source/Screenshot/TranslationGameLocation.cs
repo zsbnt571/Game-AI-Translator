@@ -79,5 +79,9 @@ internal static class TranslationGameLocation
         return snapshot;
     });
 
-    internal static string Storage(string exe)=>RpgMakerDataAdapter.Storage(Origin(exe));
+    internal static string Storage(string exe)
+    {
+        var origin=Origin(exe);
+        return FusionGameFolders.TextForOrigin(origin)??RpgMakerDataAdapter.Storage(origin);
+    }
 }

@@ -50,6 +50,57 @@ internal sealed partial class RpgTranslationSession
 
     private sealed partial class SessionLoop
     {
+        private readonly WolfBilingualMenu wolfSelector=new();
+        private string wolfSpacer="";
+        private bool wolfSelectorChanged;
+        private long wolfSelectorVersion=-1;
+
+        private void ReadWolfMenu(System.Text.Json.JsonElement poll)
+        {
+            if(!session.UsesWolf||TranslationLanguagePolicy.Canonical(session.cacheSettings.TargetLanguage)!="zh")return;
+            if(poll.TryGetProperty("texts",out var rows)&&rows.ValueKind==System.Text.Json.JsonValueKind.Array&&rows.GetArrayLength()>0)
+                wolfSelectorChanged=true;
+            wolfSelector.Observe(poll,Environment.TickCount64);
+        }
+
+        // The effective document also contains the built-in menus. Those are
+        // automatic defaults, unlike a manual edit or user-defined glossary.
+        private bool WolfAuthored(string source,TranslationWorkspaceStore.Document document)=>
+            userSkipped.Contains(source)||document.Requests.ContainsKey(source)||
+            session.TryManual(source,session.workspace.Snapshot(),out _)||
+            WolfBilingualMenu.HasCustomTerm(source,document);
+
+        private void UpdateWolfSelector(Dictionary<string,string> updates)
+        {
+            string a=wolfSelector.Primary,b=wolfSelector.Secondary;
+            if(wolfSpacer.Length==0&&(a.Length==0||b.Length==0))return;
+            var doc=session.EffectiveWorkspace();
+            if(!wolfSelectorChanged&&wolfSelectorVersion==doc.Revision&&!updates.ContainsKey(a)&&!updates.ContainsKey(b))return;
+            wolfSelectorChanged=false;wolfSelectorVersion=doc.Revision;
+            string next="";
+            if(a.Length>0&&b.Length>0&&!WolfAuthored(a,doc)&&!WolfAuthored(b,doc)&&MayTranslate(a)&&MayTranslate(b)&&
+                session.TryNative(a,out var first,doc)&&session.TryNative(b,out var second,doc)&&wolfSelector.Redundant(first,second))
+            {
+                next=b;
+                updates.TryAdd(a,first);updates.TryAdd(b,second);
+            }
+            // WOLF reports newly observed captions incrementally. Restore
+            // the secondary label on exit, epoch change or a manual edit.
+            if(wolfSpacer.Length!=0&&wolfSpacer!=next)
+                updates.TryAdd(wolfSpacer,session.TryNative(wolfSpacer,out var prior,doc)?prior:wolfSpacer);
+            wolfSpacer=next;
+        }
+
+        private string WolfMenuText(string source,string display)
+        {
+            if(source==wolfSpacer&&source.Length>0)
+                return WolfAuthored(source,session.EffectiveWorkspace())?display:"\u3000";
+            if(!source.Contains('\n')||TranslationLanguagePolicy.Canonical(session.cacheSettings.TargetLanguage)!="zh")return display;
+            var doc=session.EffectiveWorkspace();
+            if(WolfAuthored(source,doc)||source.Split('\n').Any(s=>WolfAuthored(s.Trim(),doc)))return display;
+            return WolfBilingualMenu.Combine(source,display);
+        }
+
         private bool RuntimeFragmentAllowed(string source)
         {
             if(!session.UsesWolf||source.Trim(' ','\r','\n','\t').EnumerateRunes().Take(2).Count()!=1||catalog.Contains(source))return true;

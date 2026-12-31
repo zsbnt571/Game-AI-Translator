@@ -155,5 +155,6 @@ internal sealed class LibraryMetadata
     {
         TranslationStorage.WriteBytes(file,JsonSerializer.SerializeToUtf8Bytes(next,new JsonSerializerOptions{WriteIndented=true}),file+".previous");
         values=next;
+        FusionGameFolders.LibrarySaved(values);
     }
 }

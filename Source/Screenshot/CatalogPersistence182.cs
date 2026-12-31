@@ -88,6 +88,46 @@ internal static class CatalogPersistence182
         }
         return result.OrderBy(i=>i.Path,StringComparer.OrdinalIgnoreCase).ToArray();
     }
+    // Localized game updates sometimes preserve timestamps and file length.
+    // Hash small, directly consumed text resources only. Do not scan unrelated
+    // documents, player saves, images or large archives for text.
+    internal static string TextDigest(string path)
+    {
+        using var stream=File.OpenRead(path);
+        if(stream.Length>16L*1024*1024)return "";
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+    internal static string GameStamp(GameInfo game,CancellationToken token)
+    {
+        var inputs=Inputs(game,token);
+        string basic=Stamp(inputs);
+        bool unity=game.AdapterId is "unity-mono" or "unity-il2cpp";
+        if(!unity&&game.Engine is not ("RPG Maker MV" or "RPG Maker MZ" or "GameMaker" or AirLanguageCatalog.Engine or ExternalLocaleCatalog.Cocos or ExternalLocaleCatalog.Love or "Ren’Py"))return basic;
+        string root=Path.GetDirectoryName(game.ExePath)!;
+        var extra=new StringBuilder();long bytes=0;int count=0;
+        foreach(var input in inputs)
+        {
+            token.ThrowIfCancellationRequested();
+            string p=input.Path.Replace('\\','/').ToLowerInvariant();
+            bool eligible=game.Engine switch
+            {
+                _ when unity=>(p.StartsWith("localizedata/")&&p.EndsWith(".json"))||(p.StartsWith("language/")&&p.EndsWith(".xml"))||
+                    (p.Contains("_data/streamingassets/")&&Path.GetExtension(p) is ".json" or ".csv" or ".tsv" or ".txt" or ".ink" or ".yarn" or ".xml" or ".resx" or ".nani" or ".character" or ".story"),
+                "RPG Maker MV" or "RPG Maker MZ" => ((p.StartsWith("data/")||p.StartsWith("www/data/")||
+                    p.StartsWith("locales/")||p.StartsWith("www/locales/"))&&p.EndsWith(".json"))||
+                    p is "js/plugins.js" or "www/js/plugins.js" or "package.json" or "www/package.json",
+                "GameMaker"=>p=="languages/languages.csv"||!p.Contains('/')&&Path.GetExtension(p) is ".csv" or ".tsv",
+                ExternalLocaleCatalog.Cocos=>p is "resources/event/data_word.plist" or "resources/event/data_common.plist",
+                AirLanguageCatalog.Engine=>p.StartsWith("localization/")&&p.EndsWith(".json"),
+                ExternalLocaleCatalog.Love=>p.StartsWith("locale/")&&p.EndsWith(".azr"),
+                _=>p.EndsWith(".rpy")||p.EndsWith(".rpyc")
+            };
+            if(!eligible||input.Length>16L*1024*1024)continue;
+            if(++count>4096||(bytes+=input.Length)>128L*1024*1024)break;
+            extra.Append(input.Path).Append('|').AppendLine(TextDigest(Path.Combine(root,input.Path)));
+        }
+        return extra.Length==0?basic:Hash(basic+"\n"+extra);
+    }
     internal static string Stamp(IEnumerable<Input> inputs)=>Hash(string.Join('\n',inputs.Select(i=>$"{i.Path}|{i.Length}|{i.Modified}")));
 }
 
@@ -105,7 +145,7 @@ internal sealed class CatalogScan182 : IDisposable
     internal int Completed,Reused,Pending;
     private long last;
     internal CatalogScan182(string exe,Action<Progress>? progress=null,bool force=false,bool comparisonOnly=false)
-    {Root=Path.Combine(TranslationRoute.DataRoot(exe),"catalog-scan-182");changed=progress;Force=force;ComparisonOnly=comparisonOnly;previous=ambient.Value;ambient.Value=this;}
+    {if(force)GameNativeLocalization.Invalidate(exe);Root=Path.Combine(TranslationRoute.DataRoot(exe),"catalog-scan-182");changed=progress;Force=force;ComparisonOnly=comparisonOnly;previous=ambient.Value;ambient.Value=this;}
     internal void Report(string resource,string reason="",bool immediate=false)
     {
         long now=watch.ElapsedMilliseconds;if(!immediate&&now-last<250)return;last=now;
@@ -130,7 +170,7 @@ internal static class CatalogRead182
         {
             token.ThrowIfCancellationRequested();scan.Report("资源索引","检查文件大小、修改时间及读取器版本",true);
             string? stamp=null;
-            try{stamp=CatalogPersistence182.Stamp(CatalogPersistence182.Inputs(game,token));}
+            try{stamp=CatalogPersistence182.GameStamp(game,token);}
             catch(IOException){scan.Report("资源索引","无法完整核对目录，本次重新读取",true);}
             catch(UnauthorizedAccessException){scan.Report("资源索引","目录无法完整访问，本次重新读取",true);}
             Cache? cached=null;
@@ -143,12 +183,20 @@ internal static class CatalogRead182
                 if(!scan.ComparisonOnly)CatalogVersions182.Capture(game,profile,restored,"复用资源目录");
                 return restored;
             }
+            if(!scan.Force&&cached is not null&&stamp is not null&&cached.Inputs!=stamp)
+                GameNativeLocalization.Invalidate(game.ExePath);
             var result=read();token.ThrowIfCancellationRequested();
             if(scan.ComparisonOnly)return result;
             // Guard the inventory across decoding. A game updating during a scan
             // must not publish a reusable snapshot of mixed versions.
-            if(stamp is not null&&stamp==CatalogPersistence182.Stamp(CatalogPersistence182.Inputs(game,token)))
-                CatalogPersistence182.Write(path,new Cache(1,game.Engine,game.AdapterId??"",language,stamp,CatalogPersistence182.Snapshot.From(result),CatalogPersistence182.ReaderBuild));
+            if(stamp is not null&&stamp==CatalogPersistence182.GameStamp(game,token))
+            {
+                bool comparable=cached is {Version:1}&&cached.Engine==game.Engine&&cached.Adapter==(game.AdapterId??"")&&cached.Language==language;
+                result=CatalogIncrement.Compare(result,comparable?cached!.Snapshot.Restore():null,token);
+                // An empty failed scan cannot replace a valid comparison baseline.
+                if(result.Complete||result.Entries.Length>0)
+                    CatalogPersistence182.Write(path,new Cache(1,game.Engine,game.AdapterId??"",language,stamp,CatalogPersistence182.Snapshot.From(result),CatalogPersistence182.ReaderBuild));
+            }
             CatalogVersions182.Capture(game,profile,result,"读取资源");
             scan.Report("读取完成",result.Complete?"本次支持字段已读完":"部分完成；可继续读取，未支持区域不会被标为完成",true);
             return result;

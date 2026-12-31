@@ -20,6 +20,13 @@ public sealed partial class MainForm
             if(!IsDisposed)System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder){UseShellExecute=true});}
         catch(Exception ex){if(!IsDisposed)SetGameMediaText(SafeDiagnosticOutput.ExceptionSummary(ex));}
     }
+    private static void OpenFusionFolder(string? exe)
+    {
+        if(string.IsNullOrWhiteSpace(exe)||FusionGameFolders.ForExe(exe) is not {} folder||!Directory.Exists(folder))
+            throw new IOException(UiLanguage.Text("找不到该游戏的 Fusion 资料夹。"));
+        AppDataPaths.RejectReparsePoints(folder);
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder){UseShellExecute=true});
+    }
     private void UpdateSavedButton(){}
     private void CancelSelectedMedia(bool preserveArtwork=false)
     {

@@ -175,12 +175,15 @@ public sealed class TranslationService
         using var enhancementLifetime=CharacterGenderEnhancementPolicy.Link(settings,cancellationToken);
         cancellationToken=enhancementLifetime.Token;
         cancellationToken.ThrowIfCancellationRequested();
-        using var failureReply=TranslationFailureReplies.ForStandalone();
+        using var failureReply=settings.IsLibraryTitle?null:TranslationFailureReplies.ForStandalone();
         bool plain=settings.RequestKind==TranslationRequestKind.PlainOrScreenshot;
         if(plain&&settings.SourceLanguage==SourceLanguageMode.Mixed&&TranslationLanguagePolicy.Selected(settings).Length==0)
             throw new InvalidOperationException("请至少选择一种需要翻译的原文语言。");
         if(plain&&!TranslationLanguagePolicy.NeedsProvider(text,settings))return new(text,0,0,0);
         ValidateSettings(settings);
+        // Charge the request timeout only after this server is ready to run
+        // the job. Waiting is cancellable without ever sending the prompt.
+        using var modelSlot=await LocalModelTraffic.Enter(settings,FreeServiceTraffic.CurrentLane,cancellationToken).ConfigureAwait(false);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(settings.RequestTimeoutSeconds, 30, 180)));
         var stats = new RequestStats();
@@ -223,7 +226,10 @@ public sealed class TranslationService
             if(plain&&(!TranslationLanguageSpans.Preserved(text,translated,settings)||!TranslationLanguagePolicy.MenuNamesPreserved(text,translated)||
                 TranslationLanguageSpans.UnchangedEligibleText(text,translated,settings)||
                 TranslationLanguageSpans.ResidualJapanese(text,translated,settings,settings.RequestTerms,EmbeddedTextSyntax.Generic)))
+            {
+                if(settings.IsLibraryTitle)throw LibraryNameTranslation.Invalid(TitleProblem.Validation);
                 throw new InvalidDataException("译文改动了应保留的语言内容，或遗漏了需要翻译的内容，未采用此结果。");
+            }
             return new(translated, stats.Count, stats.WaitMs, raw.StatusCode);
         }
         catch(Exception error) when(error is InvalidDataException or ProviderEmptyTranslationException or ProviderRefusalException)
@@ -264,6 +270,7 @@ public sealed class TranslationService
             }
             FreeServiceTraffic.Sent();
             using var response = await SendHeadersAsync(request, cancellationToken);
+            var retryAt=TranslationProviderError.RetryAt(response.Headers.RetryAfter,DateTime.UtcNow);
             stats.HttpStatusCodes.Add((int)response.StatusCode);
             if(!response.IsSuccessStatusCode)stats.HttpFailureCount++;
             var contentType = response.Content.Headers.ContentType?.ToString() ?? "(none)";
@@ -275,14 +282,8 @@ public sealed class TranslationService
             progress?.Report(new(TranslationStage.ResponseReceived, number, stats.WaitMs,
                 $"已收到HTTP响应：{(int)response.StatusCode}", (int)response.StatusCode));
             bool sse=contentType.StartsWith("text/event-stream",StringComparison.OrdinalIgnoreCase);
-            if(mode=="batch-stream" && response.IsSuccessStatusCode)
+            if(mode=="batch-stream" && response.IsSuccessStatusCode && sse)
             {
-                if(!sse)
-                {
-                    var ordinary=await ReadBodyAsync(response.Content,number,progress,stats,cancellationToken,Math.Clamp(settings.FirstByteTimeoutSeconds,10,90));
-                    InspectResponseMetadata(Encoding.UTF8.GetString(ordinary),number,watch.ElapsedMilliseconds,settings);
-                    throw new ApiBatchStream.Unsupported();
-                }
                 string envelope=await ApiBatchStream.Read(response.Content,settings,cancellationToken);
                 InspectResponseMetadata(envelope,number,watch.ElapsedMilliseconds,settings);
                 return new RawResponse(envelope,(int)response.StatusCode);
@@ -299,6 +300,7 @@ public sealed class TranslationService
             TranslationBoundaryDiagnostics.Record("HttpStatus",number.ToString(),null,((int)response.StatusCode).ToString());
             WriteLog($"response body time={DateTimeOffset.Now:O} number={number} elapsed_ms={watch.ElapsedMilliseconds} bytes={bytes.Length} chars={body.Length}");
             if (!response.IsSuccessStatusCode) TranslationQuota.CheckResponse((int)response.StatusCode, body);
+            else TranslationProviderError.Check(body,settings,retryAt);
             if(TranslationModelFallback.LanguageUnsupported((int)response.StatusCode,body))throw new TranslationModelFallback.UnsupportedLanguage();
             if(mode=="batch-stream" && (int)response.StatusCode is 400 or 404 or 405 or 415 or 422 or 501 &&
                 (body.Contains("stream",StringComparison.OrdinalIgnoreCase) || (int)response.StatusCode is 405 or 415 or 501))
@@ -307,10 +309,18 @@ public sealed class TranslationService
             stats.PromptTokens+=metadata.PromptTokens;
             stats.CompletionTokens+=metadata.CompletionTokens;
             stats.TotalTokens+=metadata.TotalTokens;
+            if(mode=="batch-stream" && response.IsSuccessStatusCode && !sse)
+            {
+                // Some servers ignore stream=true but already sent a complete
+                // chat answer. Use the ordinary validation path exactly once.
+                if(!ApiBatchStream.IsOrdinaryReply(body))throw new ApiBatchStream.Unsupported();
+                ApiBatchStream.Remember(settings);
+                settings.OnStreamFallback?.Invoke();
+            }
             if ((response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.UnprocessableEntity)&&ProviderRejectedBody(body))
                 throw new ProviderRefusalException("接口拒绝翻译此请求。");
             if (!response.IsSuccessStatusCode)
-                throw new TranslationHttpException((int)response.StatusCode,ApiConnectionPolicy.HttpFailure((int)response.StatusCode,ApiConnectionPolicy.HasKey(settings),ExtractApiError(body)));
+                throw new TranslationHttpException((int)response.StatusCode,ApiConnectionPolicy.HttpFailure((int)response.StatusCode,ApiConnectionPolicy.HasKey(settings),ExtractApiError(body)),retryAt);
             progress?.Report(new(TranslationStage.ParsingResponse, number, stats.WaitMs, "正在解析翻译结果"));
             return new RawResponse(body, (int)response.StatusCode);
         }
@@ -337,6 +347,7 @@ public sealed class TranslationService
         {
             RequestStartingForDiagnostics?.Invoke();
             AuthorizationHeaderForDiagnostics?.Invoke(request.Headers.Authorization is not null);
+            TranslationRequestUsage.Sent();
             return await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
@@ -549,6 +560,13 @@ public sealed class TranslationService
 
     private static HttpRequestMessage BuildPlainRequest(string text, ApiSettings settings,bool stream=false)
     {
+        // Titles and name discovery have their own output contracts. In
+        // particular, a source spelling list must not inherit translation rules.
+        if(settings.IsLibraryTitle||settings.RequestKind==TranslationRequestKind.GameNameDiscovery)
+            return BuildRequest(settings, [
+                new { role = "system", content = settings.CustomTranslationPrompt },
+                new { role = "user", content = text }
+            ],false);
         // Embedded game requests already attach evidence from their unprotected
         // originals in RpgTranslationBatch, preserving their per-item IDs.
         if(settings.RequestKind==TranslationRequestKind.PlainOrScreenshot&&AutomaticGenderAgreement.Applies(settings))

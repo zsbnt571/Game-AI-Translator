@@ -21,6 +21,9 @@ internal static class UiOperationText
     internal static string ErrorText(string diagnostic)
     {
         string message=Regex.Replace(diagnostic,@"^[A-Za-z][A-Za-z0-9.]*Exception: ","");
+        if(diagnostic.StartsWith(nameof(UnityLoaderStartupException)+": ",StringComparison.Ordinal)||
+           diagnostic.StartsWith(nameof(EmbeddedCompatibilityException)+": ",StringComparison.Ordinal))
+            return UiLanguage.Text(SafeDiagnosticOutput.Summary(message,1200));
         if(ComponentDiagnostic.Key(message) is {} key)return UiLanguage.Text(key);
         if(UiLanguage.HasText(message))return UiLanguage.Text(message);
         string explanation=Explanation(diagnostic);

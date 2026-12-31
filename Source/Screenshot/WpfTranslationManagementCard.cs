@@ -39,17 +39,23 @@ internal sealed class WpfTranslationManagementCard : WC.StackPanel,IDisposable
             var check=new WC.CheckBox {VerticalAlignment=W.VerticalAlignment.Center,Margin=new(0,2,0,2)};
             var caption=new WC.TextBlock {TextWrapping=W.TextWrapping.Wrap};
             check.Content=caption;
+            if(id=="japaneseLocale")W.Automation.AutomationProperties.SetAutomationId(check,"GameJapaneseLocale");
             manage.Children.Add(check);
-            check.Click+=async(_,_)=>
+            async void ApplyPreference(object sender,W.RoutedEventArgs args)
             {
                 if(refreshing||host.GameDetail.SelectionPending||!check.IsEnabled||host.GameDetail.ScreenTranslationPrimary)return;
                 await host.SetManagementPreference(id,check.IsChecked==true);
-            };
+            }
+            // The accessibility Toggle pattern changes IsChecked without raising Click.
+            // Ignore programmatic refresh and persist each user toggle exactly once.
+            if(id=="japaneseLocale"){check.Checked+=ApplyPreference;check.Unchecked+=ApplyPreference;}
+            else check.Click+=ApplyPreference;
             bindings.Add(()=>
             {
                 string exe=host.GamePathText;
                 if(!visible||string.IsNullOrWhiteSpace(exe)){Visible(check,false);return;}
                 string target=host.NativeTranslationTarget;
+                if(id=="japaneseLocale"&&!host.GameDetail.CanUseJapaneseLocale){Visible(check,false);return;}
                 if(id=="wolfSteam"&&host.GameDetail.WolfSteamOption is null){Visible(check,false);return;}
                 bool bundled=id=="bundled";
                 Visible(check,!bundled||GameNativeLocalization.FindForPage(exe,target).Length>0);
@@ -73,6 +79,7 @@ internal sealed class WpfTranslationManagementCard : WC.StackPanel,IDisposable
             if(wolfCommand.Text!=option)wolfCommand.Text=option;
         });
         Preference("wolfSteam","已在 Steam 中设置此游戏的 WOLF 启动命令");
+        Preference("japaneseLocale","翻译启动时使用日文环境（修复标题和标点乱码）");
         Preference("gender","使用角色性别");
         Preference("choices","选项带上下文");
         var choiceHint = new WC.TextBlock {TextWrapping=W.TextWrapping.Wrap, Margin=new(0,0,0,4)};

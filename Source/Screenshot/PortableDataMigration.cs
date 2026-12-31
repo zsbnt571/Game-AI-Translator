@@ -259,6 +259,10 @@ internal static partial class PortableDataMigration
     {
         string path = ValidateRoot(selection);
         if (!Directory.Exists(path)) throw Error("SourceMissing");
+        // A modern portable root can have a custom data location in its app folder.
+        // Resolve that descriptor before considering the default data directory.
+        if(File.Exists(Path.Combine(path,"Fusion.exe"))&&File.Exists(Path.Combine(path,"app","portable-layout.json")))
+            path=ValidateRoot(Path.Combine(path,"app"));
         string descriptor = Path.Combine(path, "data-location.json");
         if (File.Exists(descriptor))
         {
@@ -271,6 +275,7 @@ internal static partial class PortableDataMigration
         else if (!Recognized(path) && Directory.Exists(Path.Combine(path, "data"))) path = ValidateRoot(Path.Combine(path, "data"));
         if (!Directory.Exists(path)) throw Error("SourceMissing");
         if (!Recognized(path)) throw Error("UnrecognizedSource");
+        if(FusionPortableLayout.IncompatibleData(path))throw Error("GroupedSource");
         return path;
     }
 

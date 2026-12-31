@@ -25,6 +25,7 @@ public sealed partial class MainForm
                     FusionConfiguration.Missing(_fusion.GameSettings(UiSettings,game.ExePath)).Count:GameTranslationReady(game)?0:1,
                 data?.Translation?.Snapshot){RemovedPrefixCount=_fusion is null?null:()=>RemovedTypingPrefixes.Count(PrefixPaths()),
                 RestorePrefixes=_fusion is null?null:()=>{RemovedTypingPrefixes.Restore(PrefixPaths());TranslationSessionFor(game)?.Translation?.ReloadRestoredPrefixes();},
+                UsageSummary=_fusion is null?"":TranslationRequestUsage.Summary(TranslationWorkspaceStore.For(game.ExePath,NativeGameTextProfile(game.ExePath)).FilePath),
                 ObservedDetails=_fusion is null?null:()=>PreloadObservations.Describe(game.ExePath,NativeGameTextProfile(game.ExePath))};
         }
         void Retry()

@@ -4,6 +4,40 @@ internal sealed partial class RpgTranslationSession
 {
     private sealed partial class SessionLoop
     {
+        // A save caption may have been drawn from two complete cached fields
+        // just before automatic name collection finished. It deliberately has
+        // no receipt of its own. Only the newly confirmed, unchanged speaker
+        // may be adopted here. Recheck the quote against the new document.
+        private bool RetainGalCaption(string source,TranslationWorkspaceStore.Document previous,
+            TranslationWorkspaceStore.Document current)
+        {
+            if(!source.StartsWith('【')||!GalRuntime.Handles(session.options.Adapter)||
+                session.cache.ContainsKey(source)||session.displayCache.ContainsKey(source)||
+                !session.nativeGlossary.IsUntracked(source)||session.decorations.IsAuthored(source)||
+                previous.Manual.ContainsKey(source)||previous.Requests.ContainsKey(source)||
+                TranslationGlossary.Applicable(previous.Terms,[source]).Count!=0)return false;
+            int end=source.IndexOf('】');
+            if(end is <2 or >41)return false;
+            string actor=source[1..end];
+            if(previous.Terms.ContainsKey(actor)||current.TermRules.GetValueOrDefault(actor)?.Origin!="automatic"||
+                active.Contains(actor)||forced.Contains(actor)||session.failures.ContainsKey(actor)||
+                session.provisional.Contains(actor)||session.dialogueContexts.TryGet(actor,out _)||
+                !session.cache.TryGetValue(actor,out var name)||current.Terms.GetValueOrDefault(actor)!=name)return false;
+            // A speaker seen before the restart can be absent from this run's
+            // observed set. Use the same receipt rules as for a visible name.
+            if(!session.nativeGlossary.Matches(actor,name,current.Terms))
+            {
+                if(!session.nativeGlossary.Matches(actor,name,previous.Terms)||
+                    !session.TryGalCaption(source,previous,out var prior)||
+                    !GalDisplayLines.UsesOnlySpeakerTerm(source,prior.Full,current.Terms)||
+                    !terminology.CanRebaseExact(actor,name,session.cacheSettings,previous,current,session.options.Syntax))return false;
+                session.nativeGlossary.Accept(actor,name,current.Terms);
+                session.dirty=true;
+            }
+            return session.TryGalCaption(source,current,out var caption)&&
+                GalDisplayLines.UsesOnlySpeakerTerm(source,caption.Full,current.Terms);
+        }
+
         private async Task RefreshWorkspaceAsync(Dictionary<string,string> updates)
         {
             if(refreshPrepared is {IsCompleted:true})
@@ -62,6 +96,11 @@ internal sealed partial class RpgTranslationSession
                         foreach(var source in catalog.Concat(observed).Concat(aheadObserved).Concat(readOnlySources).Concat(session.cache.Keys).Concat(session.displayCache.Keys).Distinct(StringComparer.Ordinal))
                         {
                             if(session.TryManual(source,latest,out _)||!MayTranslate(source)||!TranslationGlossary.Affected(source,changedTerms))continue;
+                            if(TranslationGlossary.Stamp(previous.Terms,source)!=TranslationGlossary.Stamp(latest.Terms,source))
+                            {
+                                session.requestBudget.RetryFailed(source);
+                                session.failures.Remove(source);
+                            }
                             bool native=session.cache.TryGetValue(source,out var stored)&&session.nativeGlossary.AdvanceRemoved(source,stored,removed,latest);
                             bool display=session.displayCache.TryGetValue(source,out var shown)&&session.displayGlossary.AdvanceRemoved(source,shown,removed,latest);
                             if(native||display)
@@ -81,6 +120,7 @@ internal sealed partial class RpgTranslationSession
                             if(!active.Contains(source)&&!forced.Contains(source)&&!session.provisional.Contains(source)&&!session.failures.ContainsKey(source)
                                 &&!session.dialogueContexts.TryGet(source,out _))
                             {
+                                if(RetainGalCaption(source,previous,latest))continue;
                                 if(session.cache.TryGetValue(source,out var exact)&&session.nativeGlossary.Matches(source,exact,previous.Terms)
                                     &&terminology.CanRebaseExact(source,exact,session.cacheSettings,previous,latest,session.options.Syntax))
                                 {session.nativeGlossary.Accept(source,exact,latest.Terms);session.dirty=true;continue;}
@@ -103,6 +143,8 @@ internal sealed partial class RpgTranslationSession
                     var manualChanges=previous.Manual.Keys.Concat(latest.Manual.Keys).Concat(manualWritebackSources);
                     if(session.UsesWolf&&previous.Manual.Keys.Concat(latest.Manual.Keys).Any(s=>s.Contains('\\')||WolfLanguageBranches.IsTemplate(s)||ClockDisplayTemplate.TrySource(s.Trim(),out _)))
                         manualChanges=manualChanges.Concat(observed).Concat(aheadObserved);
+                    if(GalRuntime.Handles(session.options.Adapter))
+                        manualChanges=manualChanges.Concat(observed.Concat(aheadObserved).Where(s=>s.StartsWith('【')));
                     if(session.options.DisplayBoundaryWhitespace)manualChanges=manualChanges.Concat(manualChanges.Select(DisplayBoundaryAliases.Key));
                     manualChanges=session.ExpandGenericEdits(manualChanges,catalog,observed,aheadObserved);
                     foreach(var source in manualChanges.Distinct(StringComparer.Ordinal))
@@ -120,6 +162,7 @@ internal sealed partial class RpgTranslationSession
                 {
                     if(handledRequests.GetValueOrDefault(request.Key)==request.Value||!(catalog.Contains(request.Key)||observed.Contains(request.Key)||aheadObserved.Contains(request.Key)||readOnlySources.Contains(request.Key))
                         ||!MayTranslate(request.Key)||session.TryManual(request.Key,latest,out _))continue;
+                    if(!active.Contains(request.Key)&&session.failures.ContainsKey(request.Key))session.requestBudget.RetryFailed(request.Key);
                     session.churnDisplay.TryRemove((session.SourceLocale,request.Key),out _);handledRequests[request.Key]=request.Value;forced.Add(request.Key);session.failures.Remove(request.Key);visible.Enqueue(request.Key);
                 }
             }

@@ -22,7 +22,7 @@ internal sealed class VisibleResourcePacks
         var exe=new FileInfo(game);if(!exe.Exists)return;
         var pck=new FileInfo(Path.ChangeExtension(game,".pck"));
         stamp=exe.Length+"|"+exe.LastWriteTimeUtc.Ticks+(pck.Exists?"|"+pck.Length+"|"+pck.LastWriteTimeUtc.Ticks:"");
-        storage=GameRelocation.For(exe.FullName,p=>Path.Combine(AppDataPaths.Root,"source-languages",TranslationPromptBuilder.Sha256(p.ToUpperInvariant())+".packs.json"));
+        storage=FusionGameFolders.ChildOfExe(exe.FullName,"language.packs.json")??GameRelocation.For(exe.FullName,p=>Path.Combine(AppDataPaths.Root,"source-languages",TranslationPromptBuilder.Sha256(p.ToUpperInvariant())+".packs.json"));
     }
     private static string Identity(string path)
     {

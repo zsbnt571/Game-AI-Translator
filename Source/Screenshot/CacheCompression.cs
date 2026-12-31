@@ -13,19 +13,23 @@ internal static class CacheCompression
     internal static bool Eligible(string file)
     {
         if(!file.EndsWith(".json",StringComparison.OrdinalIgnoreCase)&&!file.EndsWith(".json.previous",StringComparison.OrdinalIgnoreCase))return false;
-        string rel=Path.GetRelativePath(Path.Combine(AppDataPaths.Root,"game-data-adapters"),file);
+        string rel=Path.GetRelativePath(AppDataPaths.Root,file);
         var parts=rel.Split(Path.DirectorySeparatorChar);
-        return !Path.IsPathRooted(rel)&&parts.Length>=3&&parts[0].Length==64&&parts[0].All(Uri.IsHexDigit)&&
-            parts.Any(s=>s is "catalog-scan-182" or "source-origins" or "catalog-versions-182");
+        if(Path.IsPathRooted(rel)||parts.Length<4)return false;
+        bool classic=parts[0]=="game-data-adapters"&&parts[1].Length==64&&parts[1].All(Uri.IsHexDigit);
+        bool grouped=parts.Length>=5&&parts[0]=="games"&&FusionGameFolders.TextHome(parts[1])&&parts[2]=="translations";
+        return (classic||grouped)&&parts.Skip(grouped?3:2).Any(s=>s is "catalog-scan-182" or "source-origins" or "catalog-versions-182");
     }
     internal static FileInfo[] Plan()
     {
-        var root=Path.Combine(AppDataPaths.Root,"game-data-adapters");
-        if(!Directory.Exists(root))return [];
-        AppDataPaths.RejectReparsePoints(root);
-        return new DirectoryInfo(root).EnumerateFiles("*.json*",new EnumerationOptions{
-            RecurseSubdirectories=true,IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint,MaxRecursionDepth=12})
-            .Where(f=>Eligible(f.FullName)&&f.Length>=65536&&!f.Attributes.HasFlag(FileAttributes.Compressed)).ToArray();
+        var roots=new List<string>{Path.Combine(AppDataPaths.Root,"game-data-adapters")};
+        if(FusionGameFolders.Enabled)roots.Add(FusionGameFolders.GamesRoot);
+        return roots.Where(Directory.Exists).SelectMany(root=>
+        {
+            AppDataPaths.RejectReparsePoints(root);
+            return new DirectoryInfo(root).EnumerateFiles("*.json*",new EnumerationOptions{
+                RecurseSubdirectories=true,IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint,MaxRecursionDepth=13});
+        }).Where(f=>f.Length>=65536&&!f.Attributes.HasFlag(FileAttributes.Compressed)&&Eligible(f.FullName)).ToArray();
     }
     // NTFS compression leaves every logical byte readable by the older build.
     // Unsupported, encrypted and busy files are left as they are.

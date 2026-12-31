@@ -11,7 +11,7 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parent
 plugin = "BepInEx/plugins/FusionUnityEmbedded/FusionUnityEmbedded.dll"
 archives = {"Mono": ["UnityEmbeddedMono64.zip", "UnityEmbeddedMono32.zip"],
-            "Mono6": ["UnityEmbeddedMono6.zip"], "IL2CPP": ["UnityEmbeddedIl2Cpp64.zip"]}
+            "Mono6": ["UnityEmbeddedMono6.zip"], "IL2CPP": ["UnityEmbeddedIl2Cpp64.zip", "UnityEmbeddedIl2Cpp32.zip"]}
 
 def common_length(a, b):
     low, high = 0, min(len(a), len(b))

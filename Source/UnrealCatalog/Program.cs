@@ -10,6 +10,7 @@ if(args.Length is not (3 or 4))return 2;
 var rows=new Dictionary<string,CatalogText>(StringComparer.Ordinal);
 var conflicts=new HashSet<string>(StringComparer.Ordinal);
 var displaySources=new HashSet<string>(StringComparer.Ordinal);
+var narrative=new Dictionary<string,(string file,string hash,int index)>(StringComparer.Ordinal);
 var optionSources=new List<OptionSource>();
 var speakerSources=new List<SpeakerSource>();int speakerTables=0;
 var errors=new List<string>();int skipped=0,scanned=0,nativeCandidates=0;long total=0;
@@ -71,8 +72,14 @@ try {
   try {var data=file.Read();total+=data.Length;scanned++;
    string resourceHash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
    if(file.Path.EndsWith(".uasset",StringComparison.OrdinalIgnoreCase) && optionSources.Count<5000 &&
-      data.AsSpan().IndexOf("ComboBoxString"u8)>=0 && provider.TryLoadPackage(file,out var optionPackage))
-    optionSources.AddRange(OptionTextReader.Read(optionPackage,file.Path,resourceHash).Take(5000-optionSources.Count));
+      data.AsSpan().IndexOf("ComboBoxString"u8)>=0)
+   {
+    // A broken optional export must not prevent the ordinary FText pass.
+    try {
+     if(provider.TryLoadPackage(file,out var optionPackage))
+      optionSources.AddRange(OptionTextReader.Read(optionPackage,file.Path,resourceHash).Take(5000-optionSources.Count).ToArray());
+    } catch(Exception ex) {skipped++;if(errors.Count<20)errors.Add(Path.GetFileName(file.Path)+": "+ex.GetType().Name);}
+   }
    if(file.Path.EndsWith(".uasset",StringComparison.OrdinalIgnoreCase)&&data.AsSpan().IndexOf("DataTable"u8)>=0&&
       data.AsSpan().IndexOf("Speaker"u8)>=0&&speakerTables++<128&&speakerSources.Count<5000)
    {
@@ -82,8 +89,19 @@ try {
     } catch(Exception){ /* Optional metadata must never suppress the ordinary FText scan. */ }
    }
    foreach(var row in UnrealTextReader.Scan(data))Add(row with{origins=(row.origins??[]).Select(o=>o with{file=file.Path,hash=resourceHash}).ToArray()});
-   if(displaySources.Count<100000)foreach(var text in DisplayTextReader.Scan(data)){
-    displaySources.Add(text);if(displaySources.Count>=100000)break;
+   if(displaySources.Count<100000){
+    var lines=DialogueLiteral.Suitable(file.Path)?new Dictionary<string,int>(StringComparer.Ordinal):null;
+    int index=0;
+    foreach(var text in DisplayTextReader.Scan(data)){
+     index++;
+     if(lines!=null && lines.Count<20000 && DialogueLiteral.Sentence(text))lines.TryAdd(text,index);
+     displaySources.Add(text);if(displaySources.Count>=100000)break;
+    }
+    // A lone sentence in an unrelated package is not a dialogue table.
+    if(lines is {Count:>=3})foreach(var pair in lines){
+     if(narrative.Count>=20000)break;
+     narrative.TryAdd(pair.Key,(file.Path,resourceHash,pair.Value));
+    }
    }
   } catch(Exception ex){skipped++;if(errors.Count<20)errors.Add(Path.GetFileName(file.Path)+": "+ex.GetType().Name);}
  }
@@ -108,8 +126,11 @@ try {
  skipped+=conflicts.Count;
  string staticReason=accepted.Length>0?"":displaySources.Count>0?"已读取显示文本供准备译文；显示时仍需确认当前控件":files.Length==0?"未读取到可枚举的游戏资源，预提取不可用":"未提取到带可替换身份的文本";
  bool originsTruncated=CatalogMerge.OriginsTruncated;var diagnosticEntries=accepted;
- byte[] Serialize()=>JsonSerializer.SerializeToUtf8Bytes(new {protocol=76,catalogEvidenceVersion=179,localeFiles,stockFontFaces,optionSources,speakerSources,entries=diagnosticEntries,originsTruncated,displaySources=displaySources.Order(StringComparer.Ordinal).ToArray(),scanned,skipped,nativeCandidates,errors,mountedFiles=files.Length,runtimeOnly=accepted.Length==0&&displaySources.Count==0,staticReason});
+ var dialogueSources=narrative.Where(p=>displaySources.Contains(p.Key))
+   .Select(p=>new {text=p.Key,p.Value.file,p.Value.hash,p.Value.index}).ToList();
+ byte[] Serialize()=>JsonSerializer.SerializeToUtf8Bytes(new {protocol=76,catalogEvidenceVersion=179,localeFiles,stockFontFaces,dialogueSources,optionSources,speakerSources,entries=diagnosticEntries,originsTruncated,displaySources=displaySources.Order(StringComparer.Ordinal).ToArray(),scanned,skipped,nativeCandidates,errors,mountedFiles=files.Length,runtimeOnly=accepted.Length==0&&displaySources.Count==0,staticReason});
  var bytes=Serialize();
+ if(bytes.Length>32*1024*1024&&dialogueSources.Count>0){dialogueSources.Clear();bytes=Serialize();}
  if(bytes.Length>32*1024*1024&&speakerSources.Count>0){speakerSources.Clear();bytes=Serialize();}
  // Optional provenance must not make an otherwise readable legacy catalogue
  // fail its transport limit. Preserve its sources/identities and report loss.

@@ -67,10 +67,14 @@ internal sealed record FixedMessageBounds(double Pixels, double FontPixels, Syst
         if(syntax is not (EmbeddedTextSyntax.Rpg or EmbeddedTextSyntax.Wolf))return Use(empty);
         string folder=Path.Combine(TranslationRoute.DataRoot(exe),"catalog-scan-182");
         if(!Directory.Exists(folder))return Use(empty);
-        foreach(var file in Directory.EnumerateFiles(folder,"catalog-*.json").OrderByDescending(File.GetLastWriteTimeUtc)){
-            var cache=CatalogPersistence182.Read<CatalogRead182.Cache>(file);
-            if(cache?.Snapshot.Catalog is {} catalog)return Use(Discover(exe,catalog));
-        }
+        // Layout estimates are optional, including while another process
+        // refreshes a cached catalogue. Never block a live session on them.
+        try{
+            foreach(var file in Directory.EnumerateFiles(folder,"catalog-*.json").OrderByDescending(File.GetLastWriteTimeUtc)){
+                var cache=CatalogPersistence182.Read<CatalogRead182.Cache>(file);
+                if(cache?.Snapshot?.Catalog is {Entries:not null} catalog)return Use(Discover(exe,catalog));
+            }
+        }catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or JsonException){}
         return Use(empty);
     }
     internal static Dictionary<string,FixedMessageBounds> Discover(string exe, ExperimentalRpgCatalog.Result catalog)
@@ -86,7 +90,7 @@ internal sealed record FixedMessageBounds(double Pixels, double FontPixels, Syst
                        !group.Key.Split('\n').Any(l=>l.TrimStart().StartsWith('/')) && !Icon.Replace(group.Key,"").Contains('\\'))result[group.Key]=box;
                 }
             }else if(catalog.Engine is "RPG Maker MV" or "RPG Maker MZ")ReadRpg(dir,catalog,result);
-        }catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException or JsonException or InvalidDataException or NotSupportedException or OverflowException or InvalidOperationException){result.Clear();}
+        }catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException or JsonException or InvalidDataException or NotSupportedException or OverflowException or InvalidOperationException or FormatException){result.Clear();}
         return result;
     }
     private static FixedMessageBounds? WolfBounds(string dir)
@@ -192,16 +196,17 @@ internal sealed record FixedMessageBounds(double Pixels, double FontPixels, Syst
         }
         int width,padding,size,face,inset=0;string font;
         if(mz){
-            var advanced=system.RootElement.GetProperty("advanced");
-            if(!advanced.TryGetProperty("uiAreaWidth",out var area)||!advanced.TryGetProperty("fontSize",out var fs))return;
-            width=area.GetInt32();size=fs.GetInt32();
+            if(!system.RootElement.TryGetProperty("advanced",out var advanced)||advanced.ValueKind!=JsonValueKind.Object||
+               !advanced.TryGetProperty("uiAreaWidth",out var area)||!advanced.TryGetProperty("fontSize",out var fs)||
+               !advanced.TryGetProperty("mainFontFilename",out var fileName)||fileName.ValueKind!=JsonValueKind.String||
+               !area.TryGetInt32(out width)||!fs.TryGetInt32(out size))return;
             string objects=File.ReadAllText(Path.Combine(js,prefix+"objects.js")),scenes=File.ReadAllText(Path.Combine(js,prefix+"scenes.js"));
             padding=Number(objects,@"windowPadding\s*=\s*function\s*\(\)\s*\{\s*return\s+(\d+)");if(!Regex.IsMatch(scenes,@"messageWindowRect\s*=\s*function\s*\(\)\s*\{\s*const ww = Graphics\.boxWidth"))return;
             face=Number(File.ReadAllText(Path.Combine(js,prefix+"managers.js")),@"faceWidth\s*=\s*(\d+)");if(face==0 || !windows.Contains("faceExists ? faceWidth",StringComparison.Ordinal))return;
             int spacing=Number(windows,@"const\s+spacing\s*=\s*(\d+)");
             inset=Number(windows,@"faceExists\s*\?\s*faceWidth\s*\+\s*spacing\s*:\s*(\d+)");
             if(spacing<=0||inset<=0)return;
-            face+=spacing; font=Path.GetFileNameWithoutExtension(advanced.GetProperty("mainFontFilename").GetString())??"";
+            face+=spacing; font=Path.GetFileNameWithoutExtension(fileName.GetString())??"";
         }else{
             if(!Regex.IsMatch(windows,@"Window_Message\.prototype\.windowWidth\s*=\s*function\s*\(\)\s*\{\s*return Graphics.boxWidth"))return;
             width=Number(File.ReadAllText(Path.Combine(js,prefix+"managers.js")),@"SceneManager\._boxWidth\s*=\s*(\d+)");

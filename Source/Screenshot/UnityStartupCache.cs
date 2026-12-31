@@ -8,16 +8,18 @@ internal static class UnityStartupCache
 
 internal static class EmbeddedStartupCache
 {
+    private static readonly System.Text.RegularExpressions.Regex MenuOrigin=new(@"(?:^|[^a-z])(?:ui|menu|menus|choice|choices|button|buttons|title|system|commands|options|gui)(?:[^a-z]|$)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant|System.Text.RegularExpressions.RegexOptions.Compiled);
+
     internal static Dictionary<string,string> InCatalogOrder(string exe,ApiSettings settings,Dictionary<string,string> pairs)
     {
+        if(pairs.Count==0)return pairs;
         var origins=TranslationOriginIndex.ReadSaved(exe,settings);
-        if(origins is null||pairs.Count==0)return pairs;
+        if(origins is null)return pairs;
         var ordered=new Dictionary<string,string>(pairs.Count,StringComparer.Ordinal);
         void Include(string source){if(pairs.TryGetValue(source,out var text))ordered.TryAdd(source,text);}
         foreach(var row in origins.Entries)
-            if(System.Text.RegularExpressions.Regex.IsMatch(row.Kind+" "+row.File+" "+row.Location,
-                @"(?:^|[^a-z])(?:ui|menu|menus|choice|choices|button|buttons|title|system|commands|options|gui)(?:[^a-z]|$)",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant))Include(row.Source);
+            if(pairs.ContainsKey(row.Source)&&!ordered.ContainsKey(row.Source)&&MenuOrigin.IsMatch(row.Kind+" "+row.File+" "+row.Location))Include(row.Source);
         foreach(var row in origins.Entries)Include(row.Source);
         foreach(var pair in pairs)ordered.TryAdd(pair.Key,pair.Value);
         return ordered;

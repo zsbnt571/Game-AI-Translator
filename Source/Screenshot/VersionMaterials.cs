@@ -5,7 +5,7 @@ namespace ScreenshotTranslationUiTester;
 internal static class VersionMaterials
 {
     private static readonly StringComparer Same=StringComparer.OrdinalIgnoreCase;
-    private static string? VersionStem(string path)
+    internal static string? VersionStem(string path)
     {
         var folder=Path.GetFileName(Path.GetDirectoryName(path))??"";
         var text=Regex.Replace(folder,@"(?i)[ _.-]+(?:version[ _.-]*|v)?\d+(?:\.\d+){1,6}(?:[a-z])?(?:[-_ ](?:win(?:dows)?(?:32|64)?|pc|x64|x86))*$","");

@@ -101,6 +101,7 @@ internal sealed partial class NativeGameLibraryGrid
             var offset = new W.Vector(origin.X,origin.Y);
             if (raisedVisual.Offset != offset) raisedVisual.Offset = offset;
             if (raisedVisual.Opacity != 1) raisedVisual.Opacity = 1;
+            if (!grid.selecting) return;
             // The pointer is tracked in grid coordinates. Project both axes into
             // the page overlay so layout transforms and DPI changes preserve the corners.
             var projection=TransformToVisual(overlay);

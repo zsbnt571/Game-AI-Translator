@@ -12,6 +12,7 @@ internal sealed class TranslationGlossaryCache
     private readonly Dictionary<string,Receipt> receipts=new(StringComparer.Ordinal);
     private bool unreadable;
     internal bool Readable=>!unreadable;
+    internal bool IsUntracked(string source)=>!unreadable&&!receipts.ContainsKey(source);
     internal static TranslationGlossaryCache Load(string path,IReadOnlyDictionary<string,Receipt>? inherited=null)
     {
         var result=new TranslationGlossaryCache();
@@ -28,6 +29,11 @@ internal sealed class TranslationGlossaryCache
         return result;
     }
     private static string Hash(string value)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    internal void ProjectExisting(string source,string original,string projected)
+    {
+        if(!unreadable&&receipts.TryGetValue(source,out var receipt)&&receipt.TextHash==Hash(original))
+            receipts[source]=receipt with {TextHash=Hash(projected)};
+    }
     internal static bool Matches(Receipt receipt,string source,string text,IReadOnlyDictionary<string,string> terms)
         =>receipt.TextHash==Hash(text)&&receipt.Stamp==TranslationGlossary.Stamp(terms,source);
     internal bool Matches(string source,string text,IReadOnlyDictionary<string,string> terms)
@@ -61,6 +67,56 @@ internal sealed class TranslationGlossaryCache
             ||!Conforms(source,text,terms,settings,syntax))return false;
         Accept(source,text,terms);
         return true;
+    }
+    // An automatic name can arrive after a character introduction.
+    // Only a still-identical native translation made with an empty effective
+    // glossary is eligible. Require the exact new spelling once on each side.
+    internal bool TryAdoptAutomaticName(string source,string text,TranslationWorkspaceStore.Document current,
+        ApiSettings settings,EmbeddedTextSyntax syntax,Lazy<IReadOnlyDictionary<string,string>> additions)
+    {
+        if(unreadable||current.Terms.Count==0||!receipts.TryGetValue(source,out var receipt)
+            ||receipt.Stamp!=TranslationGlossary.Stamp(NoTerms,source)||receipt.TextHash!=Hash(text)
+            ||current.Manual.ContainsKey(source)||current.Requests.ContainsKey(source))return false;
+        var applicable=TranslationGlossary.Applicable(current.Terms,[source]);
+        if(applicable.Count!=1)return false;
+        var (name,value)=applicable.First();
+        if(source==name||name==value||!source.Contains(name,StringComparison.Ordinal)||name.Count(char.IsLetter)<3||value.Count(char.IsLetter)<2
+            ||!text.Contains(value,StringComparison.Ordinal)||text.Contains(name,StringComparison.Ordinal)
+            ||current.TermRules.GetValueOrDefault(name) is not {Scope:"entity",Origin:"automatic"}
+            ||current.OriginalPeople||(current.NameDecisions.TryGetValue(name,out var decision)
+                &&(decision is not {Rule:"自动收集名称"}||decision.Value!=value))
+            ||(current.PendingReview is {} review&&review.NamesAfter?.ContainsKey(name)==true
+                &&(review.Action!="自动收集名称"||review.NamesAfter[name]?.Text!=value))
+            ||current.RetiredTerms.ContainsKey(name)||current.RemovedNames.ContainsKey(name)||current.NameAliases.GetValueOrDefault(name) is {Length:>0}
+            ||additions.Value.GetValueOrDefault(name)!=value
+            ||!Conforms(source,text,current.Terms,settings,syntax,NoTerms)
+            ||!AutomaticTranslationQuality.Valid(source,text,settings,NoTerms,syntax))return false;
+        Accept(source,text,current.Terms);
+        return true;
+    }
+    private static readonly IReadOnlyDictionary<string,string> NoTerms=new Dictionary<string,string>(StringComparer.Ordinal);
+    internal static IReadOnlyDictionary<string,string> AutomaticAdditions(TranslationWorkspaceStore store)
+    {
+        var added=new Dictionary<string,string>(StringComparer.Ordinal);
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            foreach(var change in TranslationReviewHistory.Read(store))
+            {
+                if(change.NamesAfter is null)continue;
+                foreach(var (key,row) in change.NamesAfter)
+                {
+                    if(!seen.Add(key)||change.Action!="自动收集名称"||
+                        change.NamesBefore?.GetValueOrDefault(key) is not {Text:null,Removed:null,Keep:false}
+                        ||row is not {Text:{Length:>0},Scope:"entity",Origin:"automatic",Keep:false,Removed:null}
+                        ||change.AliasesBefore?.GetValueOrDefault(key) is {Length:>0}
+                        ||change.AliasesAfter?.GetValueOrDefault(key) is {Length:>0})continue;
+                    added.Add(key,row.Text);
+                }
+            }
+        }
+        catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or JsonException){return NoTerms;}
+        return added;
     }
     internal bool AdvanceRemoved(string source,string text,AutomaticGlossaryRemovals removed,TranslationWorkspaceStore.Document current)
     {

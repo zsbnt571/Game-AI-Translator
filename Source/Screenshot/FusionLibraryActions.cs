@@ -89,16 +89,19 @@ public sealed partial class MainForm
             _libraryContextMenu.Items.Add(new ToolStripSeparator());
             Add("编辑游戏资料","note","edit");
             Add("打开游戏文件夹","folder","folder");
+            if(FusionGameFolders.Enabled)Add("打开 Fusion 资料夹","fusion-folder","folder");
             var manage=_libraryContextMenu.AddGroup("管理游戏","settings");
             manage.AddAction("更换图片","image",async(_,_)=>await RunLibraryActionAsync(game.ExePath,"cover"),!busy);
             manage.AddAction("重新定位","folder",async(_,_)=>await RunLibraryActionAsync(game.ExePath,"relink"),!busy);
             manage.Items.Add(new ToolStripSeparator());
             manage.AddAction("从游戏库移除","trash",async(_,_)=>await RemoveLibraryGamesAsync(games));
+            if(FusionGameFolders.Enabled)manage.AddAction("删除游戏资料","trash",async(_,_)=>await ManageStorage(initial:games),!busy&&!running);
         }
         else
         {
             _libraryContextMenu.Items.Add(new ToolStripSeparator());
             _libraryContextMenu.AddAction($"从游戏库移除 {games.Length} 个游戏","trash",async(_,_)=>await RemoveLibraryGamesAsync(games));
+            if(FusionGameFolders.Enabled)_libraryContextMenu.AddAction("删除游戏资料","trash",async(_,_)=>await ManageStorage(initial:games));
         }
         if(nativeAnchor is not null)WpfNativeMenus.Show(_libraryContextMenu,point:point,nativeAnchor:nativeAnchor);else if(anchor is not null)_libraryContextMenu.Show(anchor,point);
     }
@@ -107,6 +110,7 @@ public sealed partial class MainForm
     {
         try
         {
+            if(action=="fusion-folder"){OpenFusionFolder(path);return;}
             await SelectFusionGameAsync(path,recordSelection:false);
             if(IsDisposed||_gameDetecting||!SameGame(path,_selectedGame?.ExePath))return;
             switch(action)
@@ -140,15 +144,24 @@ public sealed partial class MainForm
         if(dialog.ShowDialog(this)!=DialogResult.OK)return;
         await RelocateLibraryRecordAsync(record.Id,dialog.FileName);
     }
-    private async Task RelocateLibraryRecordAsync(string id,string path)
+    private async Task RelocateLibraryRecordAsync(string id,string path,RecentGame? missing=null,LibraryRelocationTarget? selection=null)
     {
         // Detect before altering the stored identity. This does not launch or
         // install anything into the selected game.
-        var game=await Task.Run(()=>GameDetector.Detect(path));
+        var target=selection??LibraryRelocationTarget.Capture(path);
+        path=target.Exe;
+        var game=await Task.Run(()=>{target.Verify();return GameDetector.Detect(path);});
         if(FusionAdapterInstaller.ProcessState(game)!=FusionGameProcessState.Stopped)
             throw new IOException(UiLanguage.Text("请先退出此游戏目录中的所有程序。"));
         var store=await RecentStore();
         var previous=store.SnapshotAll().First(g=>g.Id==id);
+        if(missing!=null&&(missing.ExePath!=previous.ExePath||File.Exists(previous.ExePath)))
+            throw new IOException(UiLanguage.Text("程序或记录已变化，请重新查找。"));
+        if(SameGame(previous.ExePath,path))return;
+        var expected=new LibraryMetadata().Get(previous.Id).Engine;
+        bool verify=target.NeedsConfirmation(previous.ExePath,expected,game.Engine);
+        string details=previous.Name+"\n"+previous.ExePath+"   "+UiLanguage.Text(expected)+"\n→ "+path+"   "+UiLanguage.Text(game.Engine);
+        if(verify)details=UiLanguage.Text("请确认这是同一款游戏。原记录和译文将关联到所选程序。")+"\n\n"+details;
         var jobs=OfflineJobs();
         var duplicate=store.Find(path);
         string? merge=null;
@@ -156,10 +169,11 @@ public sealed partial class MainForm
         {
             if(!BatchRelocation.Empty(duplicate)||jobs.Snapshot().Any(j=>SameGame(j.Game.ExePath,path)))
                 throw new IOException(UiLanguage.Text("新记录已有数据，跳过"));
-            if(AppDialog.Show(this,"合并空记录",previous.Name+"\n"+previous.ExePath+"\n→ "+path,AppDialogKind.Confirmation)!=DialogResult.Yes)return;
+            if(AppDialog.Show(this,"合并空记录",details,AppDialogKind.Confirmation)!=DialogResult.Yes)return;
             merge=duplicate.Id;
         }
-        var moved=await Task.Run(()=>jobs.Move(previous,game,()=>store.RelocateExisting(id,path,merge,previous.ExePath)));
+        else if(verify&&AppDialog.Show(this,"使用所选路径",details,AppDialogKind.Confirmation)!=DialogResult.Yes)return;
+        var moved=await Task.Run(()=>jobs.Move(previous,game,()=>store.RelocateExisting(id,path,merge,previous.ExePath,target,missing!=null)));
         await SelectFusionGameAsync(moved.ExePath,recordSelection:false);
         await _rememberSelectedTask;
         if(!IsDisposed&&SameGame(moved.ExePath,_selectedGame?.ExePath))
@@ -178,13 +192,6 @@ public sealed partial class MainForm
         var store=await RecentStore();
         if(IsDisposed||epoch!=_gameSelectionEpoch||!SameGame(game.ExePath,_selectedGame?.ExePath))return;
         if(store.Find(game.ExePath) is not { } record)return;
-        // Only unregister the library entry. Runtime sessions and game files remain untouched.
-        store.RemoveFromLibrary(record.Id);
-        _gameSelectionEpoch++;_gameQueryEpoch++;
-        CancelSelectedMedia();_selectedGame=null;_desktopGameState=null;_sessionGamePath=null;
-        if(_fusion?.State.LastGame==game.ExePath)_fusion.Change(next=>next.LastGame="");
-        GamePathText="";GameTitleText="选择一个游戏";_gameOperationResult="";
-        ShowLibraryHome();RenderGameState();ScheduleLibraryRefresh();
-        DesktopStatus="已从游戏库移除；游戏文件和正在运行的游戏保留。";
+        await RemoveLibraryGamesAsync([record]);
     }
 }

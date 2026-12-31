@@ -212,6 +212,11 @@ internal sealed partial class TranslationFieldFormats
                 if(end<=l)continue;
                 if(source.AsSpan(0,l).IndexOfAny("[]{}<>\\\\/_#%$".AsSpan())>=0||
                     source.AsSpan(end).IndexOfAny("[]{}<>\\\\/_#%$".AsSpan())>=0)continue;
+                // A question or exclamation can change what a one-word
+                // reply means. Try a matching punctuated owner or translate
+                // the utterance as a whole instead of reusing a menu label.
+                if(source.AsSpan(end).IndexOfAny("?!？！⁇⁈⁉".AsSpan())>=0||
+                   source.AsSpan(0,l).IndexOfAny("¿¡".AsSpan())>=0)continue;
                 var core=source[l..end];
                 string? text=read(core);
                 if(text==null&&(!allowFields||!TryField(core,read,out text,manual)))continue;

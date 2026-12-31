@@ -24,7 +24,7 @@ internal sealed partial class WpfTranslationManager
     private void RefreshHeading()
     {
         if(DialogOwner is NativeTranslationWorkspace window)window.Title=UiLanguage.Text("译文与术语")+" · "+game.Name;
-        pageLabel.ToolTip=game.Name+" · "+settings.Model+" · "+UiTargetLanguageDisplay.DisplayFromCode(settings.TargetLanguage);
+        pageLabel.ToolTip=game.Name+" · "+settings.Model+" · "+UiTargetLanguageDisplay.LocalizedName(settings.TargetLanguage);
     }
 
     private void BuildWorkspace()

@@ -123,9 +123,18 @@ public sealed partial class MainForm
     {
         bool selected=SameGame(game?.ExePath,_selectedGame?.ExePath);
         bool running=SameGame(game?.ExePath,_desktopGameState?.Game.ExePath)&&_desktopGameState?.Process==FusionGameProcessState.Running;
-        bool connected=selected&&running&&SelectedTranslationSession()?.Connection.Connected==true;
+        var live=selected&&running?SelectedTranslationSession():null;
+        bool connected=live?.Connection.Connected==true;
         var session=game is null?null:_gameSessions.Get(game);
-        return GameTranslationPresentation.Resolve(game,connected,session?.TranslationBlockedReason,selected&&running&&session?.LaunchMode==GameLaunchMode.Ordinary&&session.LaunchedWithoutBridge,selected&&session?.TranslationRuntimePending==true);
+        var result=GameTranslationPresentation.Resolve(game,connected,session?.TranslationBlockedReason,selected&&running&&session?.LaunchMode==GameLaunchMode.Ordinary&&session.LaunchedWithoutBridge,selected&&session?.TranslationRuntimePending==true);
+        if(connected&&live?.Translation is {Enabled:true,RestorePending:false}&&live.Connection is GalRuntimeConnection gal)
+        {
+            var state=result.WithTextAccess(gal.TextAccess);
+            if(!gal.LocaleSuggested||game==null||_fusion?.GameOverrides(game.ExePath).JapaneseLocale is not null)return state;
+            return state with{SourceNotice=(state.SourceNotice==null?"":state.SourceNotice+"\n")+
+                "检测到日文标题乱码。下次从此窗口启动游戏并开启翻译时会使用日文环境，可在本游戏设置中关闭。"};
+        }
+        return result;
     }
 
     private void RenderGameSessionState()

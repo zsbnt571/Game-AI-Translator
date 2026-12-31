@@ -1,14 +1,36 @@
 using AssetsTools.NET;using AssetsTools.NET.Extra;using Mono.Cecil;using Mono.Cecil.Cil;
 namespace ScreenshotTranslationUiTester;
 
+// File and path IDs are meaningful only in one serialized file. Never
+// retain a script or a failed lookup across files, bundles or catalog scans.
+internal sealed class UnityScriptResolver(AssetsManager manager,AssetsFileInstance file)
+{
+    private readonly Dictionary<(int,long),AssetTypeValueField> scripts=new();
+    internal AssetTypeValueField? Resolve(AssetTypeValueField component)
+    {
+        var pointer=component["m_Script"];
+        if(pointer is null||pointer.IsDummy)return null;
+        var source=pointer["m_FileID"];var target=pointer["m_PathID"];
+        if(source.IsDummy||target.IsDummy||source.TemplateField.ValueType!=AssetValueType.Int32||
+            target.TemplateField.ValueType is not (AssetValueType.Int64 or AssetValueType.Int32))
+            return manager.GetExtAsset(file,pointer).baseField;
+        var key=(source.AsInt,target.TemplateField.ValueType==AssetValueType.Int64?target.AsLong:(long)target.AsInt);
+        if(key.Item1<0||key.Item2==0||key.Item1>file.file.Metadata.Externals.Count)return null;
+        if(scripts.TryGetValue(key,out var cached))return cached;
+        var resolved=manager.GetExtAsset(file,pointer).baseField;
+        if(resolved is {IsDummy:false}&&scripts.Count<4096)scripts.Add(key,resolved);
+        return resolved;
+    }
+}
+
 internal sealed class UnityScriptShape(string managed):IDisposable
 {
     private readonly Dictionary<string,AssemblyDefinition?> modules=new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,bool> empty=new(StringComparer.Ordinal);
     private readonly Dictionary<string,HashSet<string>> displayFields=new(StringComparer.Ordinal);
-    private TypeDefinition? ScriptType(AssetsManager manager,AssetsFileInstance file,AssetTypeValueField value)
+    private TypeDefinition? ScriptType(UnityScriptResolver scripts,AssetTypeValueField value)
     {
-        var script=manager.GetExtAsset(file,value["m_Script"]).baseField;if(script.IsDummy)return null;
+        var script=scripts.Resolve(value);if(script is null||script.IsDummy)return null;
         string module=script["m_AssemblyName"].AsString,space=script["m_Namespace"].AsString,name=script["m_ClassName"].AsString;
         if(Path.GetFileName(module)!=module)return null;
         string path=Path.Combine(managed,module.EndsWith(".dll",StringComparison.OrdinalIgnoreCase)?module:module+".dll");
@@ -20,11 +42,11 @@ internal sealed class UnityScriptShape(string managed):IDisposable
         }
         return assembly?.MainModule.GetType(space.Length==0?name:space+"."+name);
     }
-    internal HashSet<string> DisplayFields(AssetsManager manager,AssetsFileInstance file,AssetTypeValueField value,CancellationToken cancellation)
+    internal HashSet<string> DisplayFields(UnityScriptResolver scripts,AssetTypeValueField value,CancellationToken cancellation)
     {
         try
         {
-            cancellation.ThrowIfCancellationRequested();var type=ScriptType(manager,file,value);if(type is null)return [];
+            cancellation.ThrowIfCancellationRequested();var type=ScriptType(scripts,value);if(type is null)return [];
             string key=type.Module.Mvid+":"+type.FullName;
             if(displayFields.TryGetValue(key,out var fields))return fields;
             return displayFields[key]=ReadDisplayFields(type,cancellation);
@@ -55,12 +77,12 @@ internal sealed class UnityScriptShape(string managed):IDisposable
         }
         return fields;
     }
-    internal bool HasNoSerializedFields(AssetsManager manager,AssetsFileInstance file,AssetTypeValueField value)
+    internal bool HasNoSerializedFields(UnityScriptResolver scripts,AssetTypeValueField value)
     {
         try
         {
-            var script=manager.GetExtAsset(file,value["m_Script"]).baseField;
-            if(script.IsDummy)return false;
+            var script=scripts.Resolve(value);
+            if(script is null||script.IsDummy)return false;
             string module=script["m_AssemblyName"].AsString;
             string space=script["m_Namespace"].AsString,name=script["m_ClassName"].AsString;
             string full=space.Length==0?name:space+"."+name,key=module+":"+full;

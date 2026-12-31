@@ -7,7 +7,7 @@ namespace ScreenshotTranslationUiTester;
 
 // Format descriptions only. No plugin code, expressions or script commands run.
 // The same reader sees TextAsset/loose JSON and decoded serialized MonoBehaviours.
-internal static class UnityFrameworkText
+internal static partial class UnityFrameworkText
 {
     internal sealed record CharacterSource(string Text,string ActorId,string DisplayName);
     private readonly struct Node(JsonElement json,AssetTypeValueField? field=null)
@@ -42,6 +42,7 @@ internal static class UnityFrameworkText
         =>Read(new Node(default,root),add,token,incomplete,character);
     private static bool Read(Node root,Action<string,string?,string> add,CancellationToken token,Action<string> incomplete,Action<CharacterSource>? character)
     {
+        if(Panel(root,add,token,incomplete)||ScenarioBook(root,add,token,incomplete))return true;
         Node source=root.Child("mSource");string prefix="/mSource";if(!source.Exists){source=root;prefix="";}
         if(source.Child("mTerms").Exists&&source.Child("mLanguages").Exists)
         {
@@ -74,6 +75,7 @@ internal static class UnityFrameworkText
             if(node.Child("fields").Exists)
             {
                 var fields=node.Child("fields").Array();
+                DialogueLocales(fields,path,add);
                 for(int i=0;i<fields.Length;i++)
                 {
                     string title=fields[i].Child("title").Text??"";

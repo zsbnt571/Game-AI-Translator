@@ -18,7 +18,7 @@ internal static class TranslationLanguagePolicy
     // Keep this deliberately narrow; an unknown Latin word never grants a new source.
     private static readonly Dictionary<string,string[]> AmbiguousLatinWords = new(StringComparer.OrdinalIgnoreCase)
     { ["die"]=["en","de"], ["no"]=["en","es","pt"] };
-    private const string SimplifiedForms="这说话语们吗让认该请谢谁读译戏书东乐业买仅传伤伦侦价众优伞仪侨偿冻净删剂剑务劳卢坝汉汤沟没泽测济浓渔润湾灯灵炼爷狮现疗矿码稳纸线练织给绿缩罚脑脚脸舰药莹萤萨蚀订讲许论设访证诉词试诗误课谈谱负财货质贪贫贯贺贼资赖赚钱铁铅铜银链锅键镜饭饱饼饿馆饺鸡鹅齿龄条险题开图检关门问卖车见贝长马风边龙选项转时滚侧";
+    internal const string SimplifiedForms="这说话语们吗让认该请谢谁读译戏书东乐业买仅传伤伦侦价众优伞仪侨偿冻净删剂剑务劳卢坝汉汤沟没泽测济浓渔润湾灯灵炼爷狮现疗矿码稳纸线练织给绿缩罚脑脚脸舰药莹萤萨蚀订讲许论设访证诉词试诗误课谈谱负财货质贪贫贯贺贼资赖赚钱铁铅铜银链锅键镜饭饱饼饿馆饺鸡鹅齿龄条险题开图检关门问卖车见贝长马风边龙选项转时滚侧";
     // Only the narrow first list can establish Chinese language membership.
     // The broader paired forms describe script AFTER Chinese has been identified.
     private const string DistinctTraditionalForms="這們嗎讓說誰讀譯戲麼";
@@ -55,7 +55,7 @@ internal static class TranslationLanguagePolicy
         "zh" or "zho" or "chi" or "zh-cn" or "zh-tw" or "zh-hans" or "zh-hant" or "simplified chinese" or "traditional chinese" or "中文" or "简体中文" or "簡體中文" or "繁体中文" or "繁體中文" => "zh",
         "ko" or "korean" or "韩语" => "ko", "fr" or "french" => "fr", "de" or "german" => "de",
         "pl" or "pl-pl" or "polski" or "polish" or "波兰语" => "pl",
-        "es" or "spanish" => "es", "pt" or "portuguese" => "pt", "ru" or "russian" => "ru",
+        "es" or "spanish" => "es", var pt when TargetLanguageDisplay.IsBrazilianPortuguese(pt) => "pt", "ru" or "russian" => "ru",
         var other => other
         };
     }
@@ -78,10 +78,12 @@ internal static class TranslationLanguagePolicy
         return words.Count==1&&AmbiguousLatinWords.TryGetValue(words[0].Value,out var candidates)?candidates:[];
     }
     private static bool ChinesePhrase(string text)=>text.Contains("文本框",StringComparison.Ordinal)||
+        text.Contains("已经",StringComparison.Ordinal)||text.Contains("已經",StringComparison.Ordinal)||
         Regex.IsMatch(text,@"請(?:打開|關閉|選擇|輸入|稍候|確認)");
     internal static string ChineseTextScript(string text)
     {
-        bool simplified=text.Any(SimplifiedForms.Contains),traditional=text.Any(TraditionalForms.Contains);
+        bool simplified=text.Any(SimplifiedForms.Contains)||text.Contains("已经",StringComparison.Ordinal);
+        bool traditional=text.Any(TraditionalForms.Contains)||text.Contains("已經",StringComparison.Ordinal);
         return simplified&&traditional?"mixed":simplified?"Hans":traditional?"Hant":"";
     }
     internal static string[] Normalize(IEnumerable<string>? values) =>
@@ -238,7 +240,9 @@ internal static class TranslationLanguagePolicy
         return target == "en" && settings.SourceLanguage == SourceLanguageMode.English && languages.SetEquals(["latin"]);
     }
     internal static string PreserveReason(string source, ApiSettings settings)
-        =>PreserveReason(source,settings,false);
+        =>PreserveReason(source,settings,source.Length==1&&!char.IsAscii(source[0])&&
+            settings.RequestKind is TranslationRequestKind.GameText or TranslationRequestKind.GameJson&&
+            settings.RequestDialogueCharacters?.Contains(source)==true);
     internal static string PreserveReason(string source, ApiSettings settings,bool standaloneDialogue)
     {
         if (GameResourcePath.IsFile(source)) return "RESOURCE_PATH";
@@ -264,12 +268,27 @@ internal static class TranslationLanguagePolicy
     private const string AdditionalTraditional = "檔過載幫贊讚霧鎖續歷顯頁購儲欄賬帳覽";
     private static readonly Regex HanRuns = new(@"[\u3400-\u9fff]+", RegexOptions.Compiled);
 
+    // Whole game labels only. Single characters like 声 and shared words like
+    // 退出 can be Japanese too. Do not add these to the script detector.
+    private static bool SimplifiedGameLabel(string source) =>
+        source.Length <= 24 && source.Trim().TrimEnd('：', ':') is
+            "关闭" or "开启" or "开始" or "开始游戏" or "新游戏" or "继续游戏" or "暂停游戏" or
+            "退出游戏" or "离开游戏" or "重新开始" or "返回游戏" or "主菜单" or "返回主菜单" or
+            "返回标题画面" or "返回标题" or "关于" or "快进" or "测试" or "全屏" or
+            "全屏模式" or "窗口模式" or "窗口化" or "分辨率" or "直播模式" or "抗锯齿" or
+            "图像" or "画质" or "系统" or "鼠标" or "键盘" or "音乐音量" or "音效音量" or
+            "背景音乐" or "背景音乐音量" or "店员数";
+
     internal static bool NeedsProvider(string source, ApiSettings settings, string? visible = null,
         IReadOnlyDictionary<string,string>? terms = null)
     {
         if (GameBrandNames.Keep(source,settings) || !ShouldTranslate(source, settings)) return false;
         string script = ChineseTargetScript(settings.TargetLanguage);
         if (script.Length == 0) return true;
+        bool HasTermOverride() => (terms ?? settings.RequestTerms)?.Any(term => term.Key.Length > 0 &&
+            term.Key != term.Value && source.Contains(term.Key, StringComparison.Ordinal)) == true;
+        if (script == "Hans" && settings.RequestKind is TranslationRequestKind.GameText or TranslationRequestKind.GameJson &&
+            (visible == null || visible == source) && SimplifiedGameLabel(source)) return HasTermOverride();
         string evidence = script == "Hans" ? HansSpelling : HantSpelling;
         if (!source.Any(evidence.Contains)) return true;
 
@@ -285,8 +304,7 @@ internal static class TranslationLanguagePolicy
         // glyph, a shared kanji label, or a foreign clause still needs review.
         var runs = HanRuns.Matches(plain);
         if (runs.Count == 0 || runs.Any(run => run.Length < 2 || !run.Value.Any(evidence.Contains))) return true;
-        return (terms ?? settings.RequestTerms)?.Any(term => term.Key.Length > 0 &&
-            term.Key != term.Value && source.Contains(term.Key, StringComparison.Ordinal)) == true;
+        return HasTermOverride();
     }
     internal static string Prompt(ApiSettings settings) =>
         (settings.SourceLanguage == SourceLanguageMode.Auto ? "Automatic source selection: translate EVERY foreign language into the target, not only English or Japanese. Detect all languages within each item, including a foreign clause next to a target-language clause. " :

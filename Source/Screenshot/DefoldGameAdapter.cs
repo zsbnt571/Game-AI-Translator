@@ -160,6 +160,7 @@ internal static class DefoldGameAdapter
                 var guis=new Dictionary<string,List<string>>(StringComparer.Ordinal);
                 foreach(string n in archive.Names.Where(n=>n.EndsWith(".guic",StringComparison.Ordinal))){byte[] b=archive.Read(n);string script=Encoding.UTF8.GetString(One(b,1));if(!guis.TryGetValue(script,out var ids))guis[script]=ids=[];
                     foreach(var node in Read(b).Where(x=>x.Number==6).Concat(Read(b).Where(x=>x.Number==9).SelectMany(x=>Read(x.Data).Where(y=>y.Number==2)))){var fields=Read(node.Data);if(fields.SingleOrDefault(x=>x.Number==6)?.Value==1&&fields.SingleOrDefault(x=>x.Number==11) is {} id)ids.Add(Encoding.UTF8.GetString(id.Data));}}
+                var jobs=new List<(string Resource,bool Bank)>();
                 var changes=new Dictionary<string,byte[]>(StringComparer.Ordinal);var fontCoverage=new Dictionary<string,DefoldFontBuilder.CoverageReport>(StringComparer.Ordinal);int scripts=0,fonts=0;
                 foreach(string n in archive.Names)
                 {
@@ -170,14 +171,14 @@ internal static class DefoldGameAdapter
                         string resource=bank??n;
                         if(!changes.ContainsKey(resource))
                         {
-                            string font=verificationFont??Path.Combine(AppContext.BaseDirectory,"adapters","gamemaker","bridge-font.otf");
-                            var letters=verificationFont==null?DefoldFontBuilder.DefaultCharacters().Append(0x1e9e):null;
-                            var extended=bank is null?DefoldFontBuilder.ExtendWithCoverage(original,font,letters):DefoldGlyphBank.Extend(archive.Read(bank),font,letters);
-                            changes[resource]=extended.Bytes;fontCoverage[resource]=extended.Coverage;
+                            changes.Add(resource,[]);
+                            jobs.Add((resource,bank is not null));
                         }
                     }
                 }
-                if(scripts==0||fonts==0)throw new InvalidDataException("未找到可验证的脚本和字库。");archive.Write(destination,changes);
+                if(scripts==0||fonts==0)throw new InvalidDataException("未找到可验证的脚本和字库。");
+                DefoldFontWorker.Generate(archive,jobs,verificationFont,changes,fontCoverage);
+                archive.Write(destination,changes);
                 foreach(string n in new[]{"game.projectc","game.dmanifest","game.public.der"})if(File.Exists(InGame(exe,n)))File.Copy(InGame(exe,n),Path.Combine(destination,n));
                 var verified=DefoldArchive.VerifyWritten(Path.Combine(destination,Path.GetFileName(exe)),changes);
                 TranslationStorage.WriteJson(Path.Combine(destination,"font-coverage.json"),new{Version=1,Engine="Defold inline font / glyph bank",Fonts=fontCoverage,RenderingVerified=false});

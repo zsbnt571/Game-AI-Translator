@@ -21,7 +21,7 @@ internal static class RpgTranslationCache
         foreach(var pair in loaded.Entries)receipts.AdvanceRemoved(pair.Key,pair.Value,removed,document);
         var entries=store.Overlay(loaded.Entries.Where(p=>receipts.Matches(p.Key,p.Value,document.Terms)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal),syntax,unreal);
         foreach(var issue in store.Issues())
-            if(!entries.ContainsKey(issue.Source)&&GameTranslationLiterals.RecoveredRatio(issue,document,settings,syntax)
+            if(!entries.ContainsKey(issue.Source)&&GameTranslationLiterals.CanRecoverNumber(issue,document,settings,syntax)
                 &&(!unreal||UnrealTranslationConnection.ValidPair(issue.Source,issue.Reply)))entries[issue.Source]=issue.Reply;
         foreach(var pair in document.Manual)
             if(TranslationWorkspaceStore.Valid(pair.Key,pair.Value,syntax,unreal))entries[pair.Key]=pair.Value;
@@ -35,6 +35,7 @@ internal static class RpgTranslationCache
         }
         var valid=entries.Where(p=>TranslationWorkspaceStore.Manual(document,p.Key,syntax,unreal) is not null||AutomaticTranslationQuality.Displayable(p.Key,p.Value,settings,document.Terms,syntax)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
         valid=valid.Where(p=>TranslationLanguagePolicy.ShouldTranslate(p.Key,settings)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
+        GameReplyLanguage.ProjectCaptions(valid,settings,document,syntax);
         // Project the current display names without adding synthetic sentences to the saved text.
         GameSpeakerLabels.Project(document,valid);
         if(!boundaryWhitespace)return valid;
@@ -53,15 +54,23 @@ internal static class RpgTranslationCache
     internal sealed record Loaded(string Path,Dictionary<string,string> Entries,bool NeedsSave,IReadOnlyDictionary<string,TranslationGlossaryCache.Receipt>? Receipts=null, IReadOnlySet<string>? PreparedLiterals=null){internal IReadOnlySet<string>? PreparedSources {get;init;}}
     internal static Loaded Normalize(Loaded loaded,EmbeddedTextSyntax syntax)
     {
-        if(syntax!=EmbeddedTextSyntax.Generic)return loaded;
+        if(syntax is not (EmbeddedTextSyntax.Generic or EmbeddedTextSyntax.Rpg))return loaded;
         Dictionary<string,string>? changed=null;
+        TranslationGlossaryCache? receipts=null;
         foreach(var pair in loaded.Entries)
         {
-            string value=EmbeddedTextContinuity.NormalizeAutomatic(pair.Key,pair.Value);
+            string value=syntax==EmbeddedTextSyntax.Rpg?RpgLegacyParameters.Read(pair.Key,pair.Value,syntax):
+                EmbeddedTextContinuity.NormalizeAutomatic(pair.Key,pair.Value);
             if(value==pair.Value)continue;
+            if(syntax==EmbeddedTextSyntax.Rpg)
+            {
+                receipts??=TranslationGlossaryCache.Load(loaded.Path,loaded.Receipts);
+                receipts.ProjectExisting(pair.Key,pair.Value,value);
+            }
             changed??=new(loaded.Entries,StringComparer.Ordinal);changed[pair.Key]=value;
         }
-        return changed is null?loaded:loaded with {Entries=changed,NeedsSave=true};
+        return changed is null?loaded:loaded with {Entries=changed,NeedsSave=loaded.NeedsSave||syntax==EmbeddedTextSyntax.Generic,
+            Receipts=receipts?.Snapshot(changed)??loaded.Receipts};
     }
     internal static string Endpoint(string value)
     {
@@ -223,13 +232,16 @@ internal static class RpgTranslationPrompts
     internal static void Configure(ApiSettings source,ApiSettings single,ApiSettings batch)
     {
         // Transport instructions do not replace the user's selected style.
+        single.EmbeddedTranslationPrompt=batch.EmbeddedTranslationPrompt=true;
         single.TranslationStyle=batch.TranslationStyle=source.TranslationStyle;
-        single.CustomTranslationPrompt=batch.CustomTranslationPrompt=source.CustomTranslationPrompt
-            +"\nTranslate into the selected target language "+TranslationLanguagePolicy.Canonical(source.TargetLanguage)
-            +". This language selection overrides any conflicting language mentioned in style examples. Keep the requested tone and all protected terms.";
+        single.CustomTranslationPrompt=batch.CustomTranslationPrompt=source.CustomTranslationPrompt+TargetInstruction(source);
         single.RequestKind=TranslationRequestKind.GameText;
         batch.RequestKind=TranslationRequestKind.GameJson;
     }
+    internal static string TargetInstruction(ApiSettings source)=>
+        "\nTranslate into the selected target language "+(TargetLanguageDisplay.IsBrazilianPortuguese(source.TargetLanguage)
+            ? TranslationPromptBuilder.NormalizeTarget(source.TargetLanguage) : TranslationLanguagePolicy.Canonical(source.TargetLanguage))
+        +". This language selection overrides any conflicting language mentioned in style examples. Keep the requested tone and all protected terms.";
     internal static string OutputContract(TranslationRequestKind kind)
     {
         const string speech=" Translate ordinary words even when their initial sound is repeated with hyphens to indicate stuttering; convey that hesitation naturally in the target language. Do not treat such speech as an identifier. Preserve each person's identity while translating their readable name consistently; preserve variables and user glossary mappings.";

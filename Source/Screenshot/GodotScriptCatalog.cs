@@ -93,9 +93,14 @@ internal static partial class GodotScriptCatalog
             var current=tokens[i];if(current.Kind!=3||current.Text is not {} value)continue;
             var previous=tokens[i-1];var member=tokens[i-2];
             bool assignment=i>=3 && tokens[i-3].Kind==81 && previous.Kind==28 && member.Kind==2 &&
-                member.Text is ("text" or "bbcode_text" or "tooltip_text" or "hint_tooltip" or "placeholder_text" or "dialog_text");
+                member.Text is ("text" or "bbcode_text" or "tooltip_text" or "hint_tooltip" or "placeholder_text" or "dialog_text" or "window_title");
             bool argument=previous.Kind==77 && member.Kind==2 && member.Text is
-                ("tr" or "tr_n" or "set_text" or "set_bbcode" or "append_text" or "add_text" or "set_tooltip_text" or "set_placeholder_text" or "add_item" or "add_check_item" or "add_radio_check_item");
+                ("tr" or "tr_n" or "set_text" or "set_bbcode" or "append_text" or "add_text" or "set_tooltip_text" or "set_placeholder_text" or "add_item" or "add_check_item" or "add_radio_check_item" or "set_dialog_text" or "set_window_title" or "set_tooltip" or "add_tab" or "add_separator");
+            // A complete second argument to a list, tab, and TreeItem display setter.
+            if(i>=5 && previous.Kind==79 && tokens[i-3].Kind==77 && tokens[i-4].Kind==2 && tokens[i-5].Kind==81 &&
+               (member.Kind==2 || member.Number>=0) && tokens[i-4].Text is
+                   ("set_item_text" or "set_item_tooltip" or "set_tab_title" or "set_tab_tooltip" or "set_column_title" or "set_text" or "set_tooltip" or "set_tooltip_text"))
+                argument=true;
             bool complete=i+1==total || tokens[i+1].Kind is 78 or 79 or 80 || (assignment && tokens[i+1].Line!=current.Line);
             if(!complete && tokens[i+1].Kind is 27 or 40) complete=NewDisplayValue(value);
             if ((assignment||argument) && complete && GodotBinaryCatalog.DisplayValue(value) &&

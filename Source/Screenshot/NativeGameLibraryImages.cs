@@ -104,8 +104,14 @@ internal sealed partial class NativeGameLibraryGrid
         {
             var ready=await Task.Run(()=>work.Select(item=>
             {
-                try{var images=loader(item.Tile.Game);return (item.Index,Tile:item.Tile with{Cover=images.Cover,Icon=images.Icon});}
-                catch{return (item.Index,item.Tile);}
+                try
+                {
+                    var images=loader(item.Tile.Game);
+                    // Even an empty result changes the pending placeholder to
+                    // the game name or "no cover". Give it a fresh drawing.
+                    return (item.Index,Tile:item.Tile with{Cover=images.Cover,Icon=images.Icon});
+                }
+                catch{return (item.Index,Tile:item.Tile with{});}
             }).ToArray());
             if(IsDisposed||epoch!=imageEpoch){foreach(var item in ready)item.Tile.Dispose();return;}
             foreach(var item in ready)
@@ -115,9 +121,15 @@ internal sealed partial class NativeGameLibraryGrid
                 imageByteSizes[item.Index]=ImageBytes(item.Tile);retainedImageBytes+=imageByteSizes[item.Index];
             }
             TrimImages(keep);
-            Invalidate();
         }
         finally{if(epoch==imageEpoch)imagesLoading=false;}
+        // Decode may complete before the previous drawing context is closed.
+        // Refresh the current viewport after that pass, including any new
+        // preload rows exposed while this batch was in flight.
+        _=wpfCanvas.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render,new Action(()=>
+        {
+            if(!IsDisposed&&imageEpoch==epoch)RefreshVisibleCards();
+        }));
     }
     private void TrimImages(HashSet<int> keep)
     {

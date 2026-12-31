@@ -12,11 +12,14 @@ internal interface IGameLaunchOperations
     void Restore(GameInfo game);
     int Launch(GameInfo game);
     int Launch(GameInfo game,bool explicitModification)=>Launch(game);
+    Task<int> LaunchSteamAsync(GameInfo game,string appId,CancellationToken token)=>throw new NotSupportedException();
     bool AutomaticCover { get; }
 }
 internal sealed class DesktopGameLaunchOperations : IGameLaunchOperations
 {
     public bool AutomaticCover=>true;
+    public Task<int> LaunchSteamAsync(GameInfo game,string appId,CancellationToken token)=>
+        SteamOrdinaryLaunch.LaunchAsync(game,appId,token);
     public FusionGameProcessState ProcessState(GameInfo game)=>FusionAdapterInstaller.ProcessState(game);
     public void PrepareOrdinary(GameInfo game)=>GameComponentSafety.PrepareBare(game,()=>new FusionAdapterInstaller().PrepareOrdinaryLaunch(game));
     public void Install(GameInfo game,ApiSettings settings,string key)=>new FusionAdapterInstaller().Install(game,settings,key);
@@ -40,6 +43,12 @@ internal sealed class DesktopGameLaunchOperations : IGameLaunchOperations
 public sealed partial class MainForm
 {
     private IGameLaunchOperations _gameLaunchOperations = new DesktopGameLaunchOperations();
+    private void ShowSteamLaunchProgress(GameWorkspaceSession session)
+    {
+        session.Feedback="正在等待 Steam 启动游戏… 如果 Steam 弹出启动选项，请在该窗口选择并确认。";
+        if(!IsDisposed&&!Disposing&&SameGame(session.Game.ExePath,_selectedGame?.ExePath))RenderGameSessionState();
+    }
+
     private Task RunGameActionAsync(string action,bool viaSteam=false)
     {
         if(_gameDetecting||_selectedGame is not {} game)return Task.CompletedTask;
@@ -47,11 +56,15 @@ public sealed partial class MainForm
     }
     private Task LaunchOrdinaryGameSessionAsyncFor(GameInfo game,bool explicitModification=false)=>RunGameActionForCoreAsync(game,"plain",explicitModification);
     private Task RunGameActionForAsync(GameInfo game,string action,bool viaSteam=false)=>RunGameActionForCoreAsync(game,action,false,viaSteam);
-    private async Task RunGameActionForCoreAsync(GameInfo game,string action,bool explicitModification,bool viaSteam=false)
+    private async Task RunGameActionForCoreAsync(GameInfo game,string action,bool explicitModification,bool viaSteam=false,string? ordinarySteamId=null,
+        SteamSaveOwnership.Change? confirmedOwner=null)
     {
+        if(ordinarySteamId!=null&&(action!="plain-bare"||viaSteam||explicitModification))
+            throw new ArgumentException("单独的 Steam 启动不使用翻译或修改组件。");
         if(viaSteam&&(action!="launch"||!GameCapabilities.EmbeddedTranslation(game)
             ||!SteamTranslationLaunch.Available(game,_fusion?.GameOverrides(game.ExePath).WolfSteamLauncher,refresh:true)))
             throw new IOException(SteamTranslationLaunch.Unavailable);
+        if((viaSteam||ordinarySteamId!=null)&&!ConfirmSteamSaveOwner(SteamSaveOwnership.Detect(game.ExePath),confirmedOwner))return;
         if(action=="screen"){await ToggleScreenTranslationForAsync(game);return;}
         if(action=="plain"&&GameCapabilities.DormantTranslationRuntime(game)
             &&await Task.Run(()=>GameComponentSafety.MayPreload(GameComponentSafety.Inspect(game).State)))
@@ -100,6 +113,7 @@ public sealed partial class MainForm
             {
                 if(ordinary)
                 {
+                    if(ordinarySteamId!=null)await Task.Run(()=>SteamOrdinaryLaunch.Validate(game.ExePath,ordinarySteamId));
                     foreach(var sessions in new[]{_dataSessions,_scriptTranslationSessions,_embeddedTranslationSessions})
                         if(sessions.Remove(game.ExePath,out var previous)){ResetNovelSpeed(previous.Connection);previous.Dispose();}
                     await Task.Run(()=>operations.PrepareOrdinary(game));
@@ -109,8 +123,11 @@ public sealed partial class MainForm
                 else
                 {
                     if(await Task.Run(()=>operations.ProcessState(game))!=FusionGameProcessState.Stopped)throw new InvalidOperationException("启动前此游戏的进程状态已改变，未重复启动。");
-                    int processId=await Task.Run(()=>operations.Launch(game,explicitModification));
-                    session.Launched(action=="launch"?GameLaunchMode.Translation:GameLaunchMode.Ordinary,action=="launch"?profileId:null,action=="launch"?profileName:null,settings is null?null:FusionConfiguration.EditIdentity(settings),startedAt:startedAt,bare:action=="plain-bare");
+                    if(ordinarySteamId!=null)ShowSteamLaunchProgress(session);
+                    int processId=ordinarySteamId!=null
+                        ?await Task.Run(()=>operations.LaunchSteamAsync(game,ordinarySteamId,_desktopLifetime.Token))
+                        :await Task.Run(()=>operations.Launch(game,explicitModification));
+                    session.Launched(action=="launch"?GameLaunchMode.Translation:GameLaunchMode.Ordinary,action=="launch"?profileId:null,action=="launch"?profileName:null,settings is null?null:FusionConfiguration.EditIdentity(settings),startedAt:startedAt,bare:action=="plain-bare",ordinarySteamId:ordinarySteamId);
                     session.LaunchedWithoutBridge=ordinary;
                     
                     // Completion belongs to the captured game even after browsing elsewhere.

@@ -113,6 +113,10 @@ internal sealed partial class RecentGameStore
             {JsonSerializer.Serialize(stream,new Document(3,next,limit??RecentLimit,nextImports??imports),new JsonSerializerOptions{WriteIndented=true});stream.Flush(true);}
             if(new FileInfo(temp).Length>8_000_000)throw new IOException("游戏身份记录已达安全上限，原有记录仍保留。");
             var committed=AtomicDataRead.Text(temp);
+            if(File.Exists(file)&&(loadedDocument==null||AtomicDataRead.Text(file)!=loadedDocument))
+                throw new IOException("游戏库已有更新，请刷新后再保存。");
+            if(!File.Exists(file)&&loadedDocument!=null)throw new IOException("游戏库暂时无法读取，请稍后重试。");
+            var publishFolders=FusionGameFolders.BeforeCommit(next);
             if(File.Exists(file))
             {
                 if(loadedDocument==null||AtomicDataRead.Text(file)!=loadedDocument)
@@ -123,6 +127,7 @@ internal sealed partial class RecentGameStore
             else File.Move(temp,file);
             loadedDocument=committed;
             games=next;RecentLimit=limit??RecentLimit;imports=nextImports??imports;
+            publishFolders?.Invoke();
         }
         finally{try{if(File.Exists(temp))File.Delete(temp);}finally{writer.ReleaseMutex();}}
     }
@@ -133,7 +138,8 @@ internal sealed partial class RecentGameStore
         lock(gate)
         {
             var same=games.FirstOrDefault(x=>StringComparer.OrdinalIgnoreCase.Equals(x.ExePath,path));
-            var old=relinkId is null?same:games.FirstOrDefault(x=>x.Id==relinkId);
+            var prior=relinkId==null&&same==null?PriorCard(path):null;
+            var old=relinkId is null?same??prior:games.FirstOrDefault(x=>x.Id==relinkId);
             if(relinkId is not null&&old is null)throw new InvalidOperationException("该游戏记录已不存在，请重新选择。");
             if(old is null&&same is null&&games.Count>=10000)throw new InvalidOperationException("游戏身份记录已达安全上限，原有记录仍保留。");
             if(same is not null && old is not null && same.Id!=old.Id)
@@ -147,14 +153,18 @@ internal sealed partial class RecentGameStore
             // Merely browsing an existing entry must not rewrite the store or
             // fan out a library rebuild. Launch/usage and real edits still do.
             if(old is not null&&value==old&&same?.Id==old.Id)return old;
-            Commit(Trim(games.Where(x=>x.Id!=value.Id&&(old is null||x.Id!=old.Id)).Append(value).ToList(),RecentLimit));
+            Commit(Trim(games.Where(x=>x.Id!=value.Id&&(old is null||x.Id!=old.Id)).Append(value).ToList(),RecentLimit),nextImports:prior==null?null:imports with{
+                Removed=imports.Removed.Where(x=>x.Game.Id!=prior.Id).ToArray(),
+                Alternates=imports.Alternates.Where(x=>!SamePath(x.Exe,path)).ToArray(),
+                Filtered=imports.Filtered.Where(x=>!SamePath(x.Exe,path)).ToArray()});
             if(old is not null&&!StringComparer.OrdinalIgnoreCase.Equals(old.ExePath,path))
                 identityVersions[old.Id]=identityVersions.GetValueOrDefault(old.Id)+1;
             Changed?.Invoke();return value;
         }
     }
     internal RecentGame RelocateExisting(string id,string path)=>RelocateExisting(id,path,null,null);
-    internal RecentGame RelocateExisting(string id,string path,string? confirmedEmptyId,string? expected)
+    internal RecentGame RelocateExisting(string id,string path,string? confirmedEmptyId,string? expected,
+        LibraryRelocationTarget? target=null,bool wasMissing=false)
     {
         path=Normalize(path);
         // A path that appeared after preview must not absorb a different identity.
@@ -169,6 +179,9 @@ internal sealed partial class RecentGameStore
                 throw new InvalidOperationException("该程序已属于另一个游戏记录，请选择本游戏的程序；两份笔记均已保留。");
             bool changed=!StringComparer.OrdinalIgnoreCase.Equals(old.ExePath,path);
             if(!changed)return old;
+            if(wasMissing&&File.Exists(old.ExePath)||target!=null&&!StringComparer.OrdinalIgnoreCase.Equals(target.Exe,path))
+                throw new InvalidOperationException(UiLanguage.Text("程序或记录已变化，请重新查找。"));
+            target?.Verify();
             // The user relocated this existing named item, not a newly imported
             // executable. Keep its displayed name through future detection.
             var moved=old with{ExePath=path,FormerPaths=GameRelocation.History(old),TranslationOrigin=old.TranslationOrigin??old.ExePath,NameSource=old.NameSource is "manual" or "window"?old.NameSource:"manual",
@@ -200,13 +213,9 @@ internal sealed partial class RecentGameStore
     {lock(gate){Commit(games.Select(x=>x.Id==id?x with{Saved=saved,SavedAt=saved?(x.SavedAt??DateTimeOffset.UtcNow):null}:x).ToList());Changed?.Invoke();}}
     internal void RemoveRecent(string id)
     {lock(gate){Commit(games.Select(x=>x.Id==id?x with{RecentAt=null}:x).ToList());Changed?.Invoke();}}
-    internal void RemoveFromLibrary(string id)
-    {lock(gate){Commit(games.Where(x=>x.Id!=id).ToList());identityVersions[id]=identityVersions.GetValueOrDefault(id)+1;Changed?.Invoke();}}
-    internal void RemoveFromLibrary(IEnumerable<string> ids)
-    {lock(gate){var keys=ids.ToHashSet(StringComparer.Ordinal);Commit(games.Where(x=>!keys.Contains(x.Id)).ToList());foreach(var id in keys)identityVersions[id]=identityVersions.GetValueOrDefault(id)+1;Changed?.Invoke();}}
     internal void SetRecentLimit(int limit)
     {if(limit is <1 or >1000)throw new ArgumentOutOfRangeException(nameof(limit));lock(gate){Commit(Trim(games,limit),limit);Changed?.Invoke();}}
-    private string? ImagePath(RecentGame game,bool cover)=>(cover?game.Cover:game.Icon) is { } name?Path.Combine(root,name):null;
+    private string? ImagePath(RecentGame game,bool cover)=>(cover?game.Cover:game.Icon) is { } name?FusionGameFolders.Artwork(root,game.Id,name):null;
     private static CoverQualityResult AnalyzeCover(Image image)
     {
         // The capture worker's small-frame limit is not an original-artwork limit.
@@ -271,7 +280,8 @@ internal sealed partial class RecentGameStore
             ArtworkWebSources.ValidateImage(image);
             bool lossless=manual||origin=="online";
             Directory.CreateDirectory(root);var name=live.Id+"."+Guid.NewGuid().ToString("N")+(cover?(lossless?".cover.png":".cover.jpg"):".icon.png");
-            var dest=Path.Combine(root,name);var temp=dest+".pending";var committed=false;
+            var dest=FusionGameFolders.Artwork(root,live.Id,name);Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            var temp=dest+".pending";var committed=false;
             try
             {
                 using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
@@ -289,7 +299,7 @@ internal sealed partial class RecentGameStore
                 Commit(games.Select(x=>x.Id==live.Id?(cover?x with{Cover=name,CoverManual=manual,CoverOrigin=origin,CoverSourceUrl=page,CoverFrame=(frame??CoverFraming.Centered).Normalize()}:x with{Icon=name,IconStamp=stamp,IconManual=manual,IconOrigin=origin,IconSourceUrl=page}):x).ToList());
                 committed=true;
                 if(quality is not null){var info=new FileInfo(dest);coverQuality[live.Id]=new(dest,info.Length,info.LastWriteTimeUtc.Ticks,quality);}
-                Changed?.Invoke();CleanupUnreferencedImages();return true;
+                Changed?.Invoke();CleanupUnreferencedImages(Path.GetDirectoryName(dest)!,live.Id);return true;
             }
             finally{try{File.Delete(temp);}catch{}if(!committed)try{File.Delete(dest);}catch{}}
         }
@@ -304,7 +314,7 @@ internal sealed partial class RecentGameStore
             Changed?.Invoke();return true;
         }
     }
-    private void CleanupUnreferencedImages()
+    private void CleanupUnreferencedImages(string directory,string owner)
     {
         // Only this store's small image files, and only after a successful commit.
         // Recovery documents count as references too; unknown/corrupt backup => no cleanup.
@@ -318,9 +328,10 @@ internal sealed partial class RecentGameStore
                 var doc=JsonSerializer.Deserialize<Document>(File.ReadAllText(path));if(doc?.Games is null)return;
                 foreach(var g in doc.Games){referenced.Add(g.Icon);referenced.Add(g.Cover);}
             }
-            foreach(var path in Directory.EnumerateFiles(root).Where(x=>x.EndsWith(".cover.jpg",StringComparison.OrdinalIgnoreCase)||x.EndsWith(".cover.png",StringComparison.OrdinalIgnoreCase)||x.EndsWith(".icon.png",StringComparison.OrdinalIgnoreCase)).Take(1000))
+            foreach(var path in Directory.EnumerateFiles(directory).Where(x=>x.EndsWith(".cover.jpg",StringComparison.OrdinalIgnoreCase)||x.EndsWith(".cover.png",StringComparison.OrdinalIgnoreCase)||x.EndsWith(".icon.png",StringComparison.OrdinalIgnoreCase)).Take(1000))
             {
                 var name=Path.GetFileName(path);if(referenced.Contains(name)||name.Length<33||!Guid.TryParseExact(name[..32],"N",out _))continue;
+                if(FusionGameFolders.Enabled&&name[..32]!=owner)continue;
                 if(!ValidImageName(name[..32],name,!name.EndsWith(".icon.png",StringComparison.OrdinalIgnoreCase)))continue;
                 try{File.Delete(path);}catch{}
             }

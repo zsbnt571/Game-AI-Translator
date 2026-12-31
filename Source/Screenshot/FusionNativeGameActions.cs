@@ -1,6 +1,6 @@
 namespace ScreenshotTranslationUiTester;
 
-internal enum GameDetailAction { Back, Rename, Cover, Folder, Launch, Return, Restart, Toggle, TranslateLaunch, Install, Retry, PrepareText, Manage, Diagnostics, Report, Keys, Screen, Profile, Files, TranslationTab, ModificationTab, CaptureCover, Exit, Font, NotesTab, Relink, Media, CompactTools, MissingText, TranslationEditions, MediaTab, FilesTab, ReportFolder, CharacterGender, ProblemRecords, SteamTranslateLaunch }
+internal enum GameDetailAction { Back, Rename, Cover, Folder, Launch, Return, Restart, Toggle, TranslateLaunch, Install, Retry, PrepareText, Manage, Diagnostics, Report, Keys, Screen, Profile, Files, TranslationTab, ModificationTab, CaptureCover, Exit, Font, NotesTab, Relink, Media, CompactTools, MissingText, TranslationEditions, MediaTab, FilesTab, ReportFolder, CharacterGender, ProblemRecords, SteamTranslateLaunch, SteamLaunch, FusionFolder }
 
 public sealed partial class MainForm
 {
@@ -28,6 +28,9 @@ public sealed partial class MainForm
                 case GameDetailAction.Media: await OpenGameMediaAsync(); break;
                 case GameDetailAction.Relink: await RelocateSelectedLibraryGameAsync(); break;
                 case GameDetailAction.Folder: await OpenSelectedGameFolderAsync(); break;
+                case GameDetailAction.FusionFolder:
+                    if(!GameDetail.SelectionPending)OpenFusionFolder(_selectedGame?.ExePath??GamePathText);
+                    break;
                 case GameDetailAction.Launch:
                     if(!GameDetail.SelectionPending&&GameDetail.Launch.Visible&&GameDetail.Launch.Enabled)
                         await StartLibraryGameAsync();
@@ -40,6 +43,12 @@ public sealed partial class MainForm
                     break;
                 case GameDetailAction.Toggle: await RequestGameSessionTranslationAsync(); break;
                 case GameDetailAction.TranslateLaunch: await RunGameActionAsync("launch"); break;
+                case GameDetailAction.SteamLaunch:
+                    if(!GameDetail.SelectionPending&&!_gameDetecting&&GameDetail.SteamLaunch is {Visible:true,Enabled:true}
+                        &&_selectedGame is {} steamGame&&_desktopGameState is {SteamAppId:{} appId} state
+                        &&SameGame(state.Game.ExePath,steamGame.ExePath))
+                        await RunGameActionForCoreAsync(steamGame,"plain-bare",false,ordinarySteamId:appId);
+                    break;
                 case GameDetailAction.SteamTranslateLaunch:
                     if(GameDetail.SteamTranslateLaunch is { Visible:true, Enabled:true })await RunGameActionAsync("launch",viaSteam:true);
                     break;

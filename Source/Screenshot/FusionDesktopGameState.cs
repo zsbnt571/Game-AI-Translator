@@ -4,13 +4,39 @@ using System.Text;
 namespace ScreenshotTranslationUiTester;
 
 internal sealed record DesktopGameState(GameInfo Game,bool HasRecord,bool Installed,string Plugin,string Action,
-    bool? ConfigurationMatches,string Detail,FusionGameProcessState Process,string ActionHint);
+    bool? ConfigurationMatches,string Detail,FusionGameProcessState Process,string ActionHint)
+{
+    internal string? SteamAppId {get;init;}
+}
 
 // Detection describes an adapter candidate; it does not prove that this game's
 // current process has accepted the translation bridge. Keep these facts distinct.
 internal sealed record GameTranslationPresentation(string Badge,string Font,string Rendering,bool CanToggle,
     bool Blocked,bool PendingVerification,bool OrdinaryLaunch=false)
 {
+    internal string? SourceNotice { get; init; }
+
+    // A successful component connection alone says nothing about the
+    // ability to replace a line. Keep the controls available in both states.
+    internal GameTranslationPresentation WithTextAccess(GalTextAccess access)
+    {
+        if(!CanToggle||access==GalTextAccess.Writable)return this;
+        if(access==GalTextAccess.AwaitingPage)
+            return this with{Badge="等待首句",Rendering="等待首句",
+                SourceNotice="已找到文字来源，尚未收到可回填的文字。如果当前页仍是原文，可以重新打开这一页，或继续到下一句。"};
+        if(access==GalTextAccess.MenuOnly)
+            return this with{Badge="仅窗口菜单",Rendering="仅窗口菜单",
+                SourceNotice="已用本地词库翻译窗口菜单。尚未收到可回填的游戏正文。"};
+        if(access==GalTextAccess.TitlePreview)
+            return this with{Badge="等待游戏文字",Rendering="等待游戏文字",
+                SourceNotice="如果游戏设置里有文字预览，可以先打开一次，再开始剧情。这样更容易翻译首次出现的提示。"};
+        bool read=access==GalTextAccess.ReadOnly;
+        string status=read?"当前文字只读":"等待游戏文字";
+        return this with{Badge=status,Rendering=status,SourceNotice=read?
+            "已读到游戏文字，当前来源只能读取，无法在游戏内显示译文。":
+            "翻译组件已启动。请进入剧情，目前尚未找到可回填译文的文字来源。"};
+    }
+
     internal const string OrdinaryLaunchHint="本次为普通启动，翻译未开启。请保存并退出游戏，再点击“翻译并启动”。";
     internal static GameTranslationPresentation Resolve(GameInfo? game,bool connected,string? blockedReason,bool ordinaryLaunch=false,bool connecting=false)
     {
@@ -23,6 +49,9 @@ internal sealed record GameTranslationPresentation(string Badge,string Font,stri
             return new("翻译未接入","未接入，暂不可用","翻译未接入",false,true,false);
         if(supported&&ordinaryLaunch)
             return new("翻译未开启","翻译开启后可用","翻译未开启",false,false,false,true);
+        if(game?.NeedsGalComponent==true&&!supported)
+            return new("缺少可用组件","当前游戏尚无内嵌适配","缺少可用组件",false,false,false)
+                {SourceNotice=GalRuntime.ComponentNotice};
         if(game?.Support==SupportLevel.Candidate)
             return new("待接入验证","接入后确认","接入后确认",false,false,true);
         return new(game?.Support==SupportLevel.Supported?"已有适配":"暂不支持内嵌翻译",
@@ -38,7 +67,8 @@ internal sealed partial class FusionAdapterInstaller
     private DesktopGameState? desktopState;
     private string? detectionStamp;
     private GameInfo? detectedGame;
-    private static string DetectionStamp(GameInfo game)
+    private static string DetectionStamp(GameInfo game)=>BuildDetectionStamp(game,capture:false);
+    private static string BuildDetectionStamp(GameInfo game,bool capture)
     {
         var root=Path.GetDirectoryName(game.ExePath)!;
         var data=game.DataDirectory??Path.Combine(root,Path.GetFileNameWithoutExtension(game.ExePath)+"_Data");
@@ -52,7 +82,7 @@ internal sealed partial class FusionAdapterInstaller
             Path.Combine(data,"Mono","mono.dll"),Path.Combine(data,"Mono","EmbedRuntime","mono.dll")};
         var stamp=new StringBuilder(game.ExePath).Append('|').Append(Directory.GetLastWriteTimeUtc(root).Ticks);
         foreach(var path in paths){var f=new FileInfo(path);stamp.Append('|').Append(f.Exists?f.Length:-1).Append(':').Append(f.Exists?f.LastWriteTimeUtc.Ticks:0);}
-        return stamp.ToString();
+        return stamp.Append(GalRuntime.PackageStamp(game,capture)).ToString();
     }
     private readonly object selectionCacheGate=new();
     private readonly Dictionary<string,(GameInfo Game,string Stamp)> selectionCache=new(StringComparer.OrdinalIgnoreCase);
@@ -64,13 +94,19 @@ internal sealed partial class FusionAdapterInstaller
         (GameInfo Game,string Stamp) previous;
         lock(selectionCacheGate)selectionCache.TryGetValue(path,out previous);
         if(previous.Game is not null&&DetectionStamp(previous.Game)==previous.Stamp)return previous;
-        var game=GameDetector.Detect(path);var current=(game,DetectionStamp(game));
+        var game=GameDetector.Detect(path);var current=(game,BuildDetectionStamp(game,capture:true));
         lock(selectionCacheGate){if(selectionCache.Count>=64&&!selectionCache.ContainsKey(path))selectionCache.Remove(selectionCache.Keys.First());selectionCache[path]=current;}
         return current;
     }
+    // Only accessed inside the serialized background inspection. Never scan the
+    // Steam library on every WPF render. Revalidate before preparing or launching.
+    private (string? Exe,long Until,string? AppId) steamCache;
     internal DesktopGameState InspectDesktop(GameInfo game,ApiSettings settings,string key,bool force,string? selectionStamp=null)
     {
         var result=InspectDesktopCore(game,settings,key,force,selectionStamp);
+        if(force||steamCache.Exe!=game.ExePath||Environment.TickCount64>=steamCache.Until)
+            steamCache=(game.ExePath,Environment.TickCount64+3000,NativeGameSessionFiles.SteamAppIdFor(game.ExePath));
+        result=result with{SteamAppId=steamCache.AppId};
         if(File.Exists(game.ExePath)&&GameCapabilities.EmbeddedTranslation(result.Game)&&GameComponentSafety.Inspect(result.Game).State.Evidence.Length>0)
             result=result with{Action=GameComponentSafety.RetryLabel,ActionHint=GameComponentSafety.BlockedHint};
         if(LibraryComponentInventory.HasCrashHint(game))
@@ -83,7 +119,7 @@ internal sealed partial class FusionAdapterInstaller
         var detection=DetectionStamp(game);
         if(selectionStamp==detection){detectedGame=game;detectionStamp=detection;}
         if(detection!=detectionStamp||detectedGame is null)
-        {detectedGame=GameDetector.Detect(game.ExePath);detectionStamp=DetectionStamp(detectedGame);force=true;}
+        {detectedGame=GameDetector.Detect(game.ExePath);detectionStamp=BuildDetectionStamp(detectedGame,capture:true);force=true;}
         game=detectedGame;
         var process=ProcessState(game);
         if(EmbeddedGameAdapters.Handles(game))
@@ -228,6 +264,12 @@ public sealed partial class MainForm
             try{state=await Task.Run(()=>_adapter.InspectDesktop(game,settings,key,force,selectionStamp));}
             finally{_desktopInspectionGate.Release();}
             if(IsDisposed||Disposing||epoch!=_gameQueryEpoch||_selectedGame!=game||_gameActionRunning)return;
+            // Removing the original archive does not disconnect a running
+            // private copy. Keep its off switch until that connection ends.
+            if(state.Game.NeedsGalComponent&&state.Process==FusionGameProcessState.Running&&
+                _embeddedTranslationSessions.GetValueOrDefault(game.ExePath)?.Connection is GalRuntimeConnection {Connected:true} active&&
+                SameGame(active.RunningGame.ExePath,game.ExePath))
+                state=state with{Game=active.RunningGame};
             state=state with{Game=state.Game with{Name=game.Name}};
             _desktopGameState=state;_selectedGame=state.Game;_gameQueryError="";
             GameTitleText=state.Game.Name;SetGameBadgeText(TranslationPresentation(state.Game).Badge);

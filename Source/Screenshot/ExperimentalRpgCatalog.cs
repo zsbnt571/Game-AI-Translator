@@ -20,7 +20,13 @@ internal static class ExperimentalRpgCatalog
     }
     internal sealed record FileResult(string File,string Status,int Texts,string Detail);
     internal sealed record Result(string Engine,Entry[] Entries,FileResult[] Files,bool Complete,string Boundary)
-    { internal RpgTextCatalogResult? SourceCatalog {get;init;} internal string? GamePath {get;init;} }
+    {
+        internal RpgTextCatalogResult? SourceCatalog {get;init;}
+        internal string? GamePath {get;init;}
+        // One representative per newly discovered source. Store offsets,
+        // not another copy of each string in the saved catalogue.
+        internal int[]? NewRows {get;init;}
+    }
     internal static CatalogTextOrigin Origin(Entry e,string fallback)
         =>new(e.Text,e.File,e.Location,e.ContentHash,e.Kind.Length>0?e.Kind:fallback,e.Encoding,
             Language:e.Language,SchemaFile:e.SchemaFile,SchemaHash:e.SchemaHash,Context:e.Context);
@@ -216,6 +222,13 @@ internal sealed class RubyMarshalData(byte[] bytes,Action check)
             case '{':case '}':Register(n);int pairs=Count();for(int i=0;i<pairs*2;i++)n.Items.Add(Value(depth+1));if(type=='}')n.Items.Add(Value(depth+1));return n;
             case 'o':case 'S':
                 n.Name=Symbol(depth);Register(n);int fields=Count();allocated+=64L*fields;for(int i=0;i<fields;i++){string name=Symbol(depth);n.Fields[name]=Value(depth+1);}return n;
+            case 'C':
+                // A user-class wrapper has no object slot of its own. Keep the
+                // container's reference index, never instantiate a Ruby class.
+                _=Symbol(depth);
+                var inner=Value(depth+1);
+                if(inner.Kind is not ('[' or '{' or '}' or '"' or '/'))throw new InvalidDataException("Marshal 容器类型无效");
+                return inner;
             case 'u':n.Name=Symbol(depth);n.Bytes=Bytes();return Register(n);
             case 'f':case 'c':case 'm':case 'M':n.Bytes=Bytes();return Register(n);
             case '/':n.Bytes=Bytes();n.Number=Byte();return Register(n);

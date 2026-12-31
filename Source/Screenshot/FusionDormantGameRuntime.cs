@@ -94,8 +94,7 @@ public sealed partial class MainForm
                 if(data is not null&&sessions.TryGetValue(game.ExePath,out var current)&&ReferenceEquals(current,data))sessions.Remove(game.ExePath);
                 if(data is not null)data.Dispose();else connection?.Dispose();
             }
-            session.TranslationBlockedReason=ex is OperationCanceledException?"游戏连接已取消，未重复启动游戏。":SafeDiagnosticOutput.ExceptionSummary(ex);
-            session.Feedback=session.TranslationBlockedReason;
+            session.ConnectionFailed(ex,"游戏连接已取消，未重复启动游戏。");
             // A failed or late bridge never causes an automatic second launch.
         }
         finally

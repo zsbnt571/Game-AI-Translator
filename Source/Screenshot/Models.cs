@@ -27,7 +27,7 @@ public enum HistoryThumbnailSize { Small, Medium, Large }
 public enum TranslationTextSource { Auto, Organized, Raw }
 // Existing numeric values are persisted in user profiles; never reorder them.
 public enum TranslationStyle { Natural = 0, Literal = 1, GameLocalization = 2, Custom = 3, CulturalLocalization = 4, Literary = 5 }
-internal enum TranslationRequestKind { PlainOrScreenshot, GameText, GameJson }
+internal enum TranslationRequestKind { PlainOrScreenshot, GameText, GameJson, GameNameDiscovery }
 public enum TranslationProviderKind { OpenAiCompatible, GoogleTranslate, BingTranslator }
 public enum OcrEngineKind { Windows, Rapid, Paddle }
 public enum VisualModelKind { Off, PPDocLayoutS, PPDocLayoutM, PPDocLayoutPlusL, PaddleOcrVl16, Qwen3Vl4BInstruct, Florence2BaseFt }
@@ -118,14 +118,25 @@ public sealed class ApiSettings
     public string CustomTranslationPrompt { get; set; } = "";
     // Per-request transport contract, never serialized into a user's profile.
     internal TranslationRequestKind RequestKind { get; set; }
+    [JsonIgnore] internal bool EmbeddedTranslationPrompt { get; set; }
+    // Scheduling only. Shared content settings persist both values. Do not
+    // include them in language, glossary, edition or API profile identities.
+    [JsonIgnore] internal int OfflineBatchSize { get; set; }
+    [JsonIgnore] internal int BackgroundBatchSize { get; set; }
+    // Plain text with the same source validation, but no screenshot or dialogue instructions.
+    [JsonIgnore] internal bool IsLibraryTitle { get; set; }
     internal string CatalogLanguageHint { get; set; } = "";
     // Immutable per-request evidence, never another persisted copy of user terms.
+    [JsonIgnore] internal IReadOnlyDictionary<string,string>? RequestSkillHints { get; set; }
     [JsonIgnore] internal IReadOnlyDictionary<string,string>? RequestActorNames { get; set; }
     [JsonIgnore] internal IReadOnlyDictionary<string,string[]>? RequestControlCodes { get; set; }
     [JsonIgnore] internal IReadOnlyDictionary<string,string>? RequestTerms { get; set; }
     [JsonIgnore] internal IReadOnlySet<string>? NameTitleSources { get; set; }
     [JsonIgnore] internal WrongPersonReview? PersonReview { get; set; }
     [JsonIgnore] internal IReadOnlySet<string>? RequestNames { get; set; }
+    // Supplied only by the active catalogue. Never serialize dialogue or
+    // use it to relax the policy for screenshots, names or another game.
+    [JsonIgnore] internal IReadOnlySet<string>? RequestDialogueCharacters { get; set; }
     [JsonIgnore] internal string RequestTermsGuidance { get; set; } = "";
     public bool PreserveIdentifiers { get; set; } = true;
     public bool PreserveNumbers { get; set; } = true;

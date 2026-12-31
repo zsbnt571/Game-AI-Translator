@@ -30,11 +30,11 @@ internal static class TranslationQuota
         try
         {
             using var json = JsonDocument.Parse(body);
-            if (!json.RootElement.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return false;
+            if (json.RootElement.ValueKind!=JsonValueKind.Object||!json.RootElement.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return false;
             foreach (var key in new[] { "code", "type" })
             {
                 if (!error.TryGetProperty(key, out var field) || field.ValueKind != JsonValueKind.String) continue;
-                if (field.GetString()?.ToLowerInvariant() is "insufficient_quota" or "billing_hard_limit_reached" or "insufficient_balance" or "credit_balance_too_low") return true;
+                if (field.GetString()?.Trim().ToLowerInvariant() is "insufficient_quota" or "billing_hard_limit_reached" or "insufficient_balance" or "credit_balance_too_low" or "balance_not_enough" or "insufficient_funds") return true;
             }
             if (!error.TryGetProperty("message",out var message) || message.ValueKind!=JsonValueKind.String) return false;
             string detail=message.GetString()??"";

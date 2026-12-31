@@ -6,6 +6,9 @@ namespace ScreenshotTranslationUiTester;
 /// <summary>Selects one source-language view of a structured resource, without rewriting it.</summary>
 internal sealed class UnityTextResourceLanguageSelection
 {
+    // Per scan, bounded and keyed by exact serialized field name. Never cache
+    // language values, component contents or parent-dependent display decisions.
+    internal readonly Dictionary<string,UnityEmbeddedCatalog.FieldHints> FieldNames=new(StringComparer.Ordinal);
     private readonly SourceLanguageMode sourceLanguage;
     private readonly string preferredLanguage;
     internal UnityTextResourceLanguageSelection(SourceLanguageMode mode,string preferredLanguage="")
@@ -63,7 +66,7 @@ internal sealed class UnityTextResourceLanguageSelection
     internal static bool IsTextField(string name)
     {
         name=name.TrimStart('_');
-        return DisplayField.IsMatch(name)||Regex.IsMatch(name,@"^(?:storyText|narrativeText|randomLines|dialogueLines|textLines|barks|choiceSummary|choiceText|optionText|buttonText|choices|options|responses|replies|lines|paragraphs|textLines|barks)$",RegexOptions.IgnoreCase);
+        return DisplayField.IsMatch(name)||Regex.IsMatch(name,@"^(?:messageText|storyText|narrativeText|randomLines|dialogueLines|textLines|barks|choiceSummary|choiceText|optionText|buttonText|choices|options|responses|replies|lines|paragraphs|textLines|barks)$",RegexOptions.IgnoreCase);
     }
     internal static bool IsIdentifier(string name)=>IdentifierField.IsMatch(name.TrimStart('_'))||Regex.IsMatch(name,@"^_?(?:Tool|Editor)_",RegexOptions.IgnoreCase)||
         DisplayField.IsMatch(name)&&Regex.IsMatch(name,@"(?:ID|IDs|Id|Ids|TID|TIDs|Guid|GUID|Key|Keys|Path|Ref|Reference|[_-](?i:ids?|tids?|keys?|path|guid|ref|reference))$");
@@ -85,6 +88,9 @@ internal sealed class UnityTextResourceLanguageSelection
             return TranslationLanguagePolicy.ChineseTargetScript(value)=="Hant"?"zh-Hant":"zh";
         return value switch
         {
+            "简体中文" or "中文（简体）" or "chinesesimplified"=>"zh",
+            "繁體中文" or "中文（繁體）" or "chinesetraditional"=>"zh-Hant",
+            "日本語"=>"ja","한국어"=>"ko","français"=>"fr","español"=>"es","português"=>"pt","русский"=>"ru",
             "en" or "eng" or "en-us" or "en-gb" or "english"=>"en",
             "ja" or "ja-jp" or "jp" or "japanese"=>"ja",
             "zh" or "zhs" or "schinese" or "zh-cn" or "zh-hans" or "chinese"=>"zh",
@@ -379,6 +385,50 @@ internal sealed class UnityTextResourceLanguageSelection
         return result;
     }
 
+    // Some exported tables contain raw line feeds in otherwise valid JSON
+    // string values. Keep strict document validation, including depth and escape
+    // rules. Normalize only the three whitespace controls while inside a string.
+    private static JsonDocument ReadDocument(string body,CancellationToken cancellation)
+    {
+        var options=new JsonDocumentOptions{MaxDepth=64,CommentHandling=JsonCommentHandling.Skip,AllowTrailingCommas=true};
+        try{return JsonDocument.Parse(body,options);}
+        catch(JsonException)
+        {
+            System.Text.StringBuilder? fixedBody=null;
+            bool quoted=false;int start=0;
+            for(int i=0;i<body.Length;i++)
+            {
+                if((i&4095)==0)cancellation.ThrowIfCancellationRequested();
+                char ch=body[i];
+                if(ch=='"'){quoted=!quoted;continue;}
+                if(!quoted)
+                {
+                    // A quote inside a comment must not change string state.
+                    if(ch=='/'&&i+1<body.Length&&body[i+1] is '/' or '*')
+                    {
+                        bool block=body[++i]=='*';
+                        for(i++;i<body.Length;i++)
+                        {
+                            if((i&4095)==0)cancellation.ThrowIfCancellationRequested();
+                            if(!block&&body[i] is '\n' or '\r')break;
+                            if(block&&body[i]=='*'&&i+1<body.Length&&body[i+1]=='/'){i++;break;}
+                        }
+                    }
+                    continue;
+                }
+                if(ch=='\\'){i++;continue;}
+                if(ch is not ('\n' or '\r' or '\t'))continue;
+                fixedBody??=new System.Text.StringBuilder(body.Length);
+                fixedBody.Append(body,start,i-start).Append(ch switch{'\r'=>"\\r",'\t'=>"\\t",_=>"\\n"});
+                start=i+1;
+            }
+            if(fixedBody is null||quoted)throw;
+            return JsonDocument.Parse(fixedBody.Append(body,start,body.Length-start).ToString(),options);
+        }
+    }
+
+    private static readonly Regex TableRows=new(@"(?:Datas?|Rows|Entries|Records|Items)$",RegexOptions.Compiled|RegexOptions.IgnoreCase);
+    private static readonly Regex TableText=new(@"^(?:messageText|talkerName|speakerName|itemName|skillName|questName|characterName|info|help|summary|descriptionText|noticeText|flavorText)$",RegexOptions.Compiled|RegexOptions.IgnoreCase);
     internal void Read(string name,string body,CancellationToken cancellation,Action<CatalogIssueKind,string>? reportIssue=null)
         =>ReadCore(name,body,cancellation,reportIssue,0,null);
     private void ReadCore(string name,string body,CancellationToken cancellation,Action<CatalogIssueKind,string>? reportIssue,int embeddedDepth,string? inheritedLocale,string originPrefix="")
@@ -404,6 +454,8 @@ internal sealed class UnityTextResourceLanguageSelection
             if(!families.TryGetValue(family,out var resourceFamily))families[family]=resourceFamily=new();
             resourceFamily.PossibleLocaleFamily=possible;
         }
+        if(embeddedDepth==0&&UnityStructuredLanguage.Read(name,body,cancellation,
+            (code,text,at)=>AddValue(family,code,text,location:originPrefix+at)))return;
         if(StructuredResource181.ReadSections(body,resourceLocale is not null,(text,path)=>AddValue(family,resourceLocale,text,location:originPrefix+path),cancellation))return;
         if(embeddedDepth<2&&StructuredResource181.ReadCompound(body,(table,json,index)=>ReadCore(name+".table.json",json,cancellation,reportIssue,embeddedDepth+1,resourceLocale,originPrefix+"/table:"+index+":"+StructuredResource181.Pointer(table)),cancellation))return;
         Dictionary<string,NovelChoiceReference>? narrativeChoices=null;
@@ -414,6 +466,7 @@ internal sealed class UnityTextResourceLanguageSelection
         },cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason)))
         {ObserveNaninovelSource?.Invoke(body);return;}
         if(UnityFrameworkText.ReadTaggedLines(name,body,(text,path)=>AddValue(family,resourceLocale,text,location:originPrefix+path),cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason)))return;
+        if(UnityPageText.Read(name,body,(text,path)=>AddValue(family,resourceLocale,text,location:originPrefix+path),cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason)))return;
         if(XmlDisplayText.Read(name,body,(text,locale)=>AddValue(family,locale??resourceLocale,text),cancellation,reportIssue))return;
         if(StructuredStoryText.ReadSource(name,body,text=>AddValue(family,resourceLocale,text),cancellation,reportIssue))return;
         if(LabelDialogueResource.TryRead(body,cancellation,out var dialogue,out bool complete))
@@ -427,7 +480,7 @@ internal sealed class UnityTextResourceLanguageSelection
         {
             try
             {
-                using var document=JsonDocument.Parse(trimmed,new JsonDocumentOptions{MaxDepth=64,CommentHandling=JsonCommentHandling.Skip,AllowTrailingCommas=true});
+                using var document=ReadDocument(trimmed,cancellation);
                 if(StructuredResource181.ReadDialogueGraph(document.RootElement,(text,path)=>AddValue(family,resourceLocale,text,location:originPrefix+path),cancellation))return;
                 if(UnityFrameworkText.Read(document.RootElement,(text,locale,path)=>AddValue(family,locale??resourceLocale,text,location:originPrefix+path),cancellation,reason=>reportIssue?.Invoke(CatalogIssueKind.Unsupported,reason),source=>ObserveCharacter?.Invoke(name+"\0"+originPrefix,source)))return;
                 if(StructuredStoryText.ReadCompiledInk(document.RootElement,text=>AddValue(family,resourceLocale,text),cancellation,reportIssue))return;
@@ -453,7 +506,12 @@ internal sealed class UnityTextResourceLanguageSelection
                     context=context||declaredLocale is not null;
                     bool localeColumns=StructuredResource181.LocaleColumns(properties.Select(p=>p.Name))&&
                         (locale is null||properties.Any(p=>Locale(p.Name) is not null&&p.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)||Regex.IsMatch(parent,@"^(?:translations|languages|locales)$",RegexOptions.IgnoreCase));
-                    bool dictionary=context&&declaredLocale is null&&!localeColumns&&properties.All(p=>p.Value.ValueKind is JsonValueKind.String or JsonValueKind.Object or JsonValueKind.Array)&&
+                    // Locale-tagged tables may contain only strings. In a typed row
+                    // an ID, voice cue or animation name is still metadata.
+                    bool row=TableRows.IsMatch(parent)&&properties.Any(p=>p.Name is "ID" or "Id" or "id" or "Key" or "key" or "Name" or "name")
+                        &&properties.Any(p=>p.Value.ValueKind==JsonValueKind.String&&(TableText.IsMatch(p.Name)||IsTextField(p.Name)||p.Name is "Value" or "value"));
+                    bool namedRow=row&&properties.Any(p=>p.Name is "Info" or "Description" or "description" or "info");
+                    bool dictionary=!row&&context&&declaredLocale is null&&!localeColumns&&properties.All(p=>p.Value.ValueKind is JsonValueKind.String or JsonValueKind.Object or JsonValueKind.Array)&&
                         (locale is not null||Regex.IsMatch(name,@"locali[sz]|language|strings|translations",RegexOptions.IgnoreCase));
                     var paired=PairedStringFields(properties.Where(p=>p.Value.ValueKind==JsonValueKind.String).Select(p=>p.Name));
                     foreach(var property in properties)
@@ -468,11 +526,14 @@ internal sealed class UnityTextResourceLanguageSelection
                             else if(locale is not null)AddValue(family,locale,property.Value.GetString()!,location:path+"/"+property.Name.Replace("~","~0").Replace("/","~1"));
                             continue;
                         }
-                        if(!dictionary&&(field.Equals("m_Name",StringComparison.OrdinalIgnoreCase)||field.Equals("name",StringComparison.OrdinalIgnoreCase)&&!UserFacingNameContext(parent)))continue;
+                        if(!dictionary&&(field.Equals("m_Name",StringComparison.OrdinalIgnoreCase)||field.Equals("name",StringComparison.OrdinalIgnoreCase)&&!UserFacingNameContext(parent)&&!namedRow))continue;
                         string? fieldLocale=localeColumns?Locale(field):null;
                         bool listField=Regex.IsMatch(field,@"^(?:choices|options|responses|replies|lines|paragraphs)$",RegexOptions.IgnoreCase);
                         bool container=property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
-                        Visit(property.Value,dictionary||!IsIdentifier(field)&&(container&&context||IsTextField(field)&&(!listField||property.Value.ValueKind==JsonValueKind.Array)||UserFacingNameContext(parent)&&field.Equals("name",StringComparison.OrdinalIgnoreCase)||fieldLocale is not null),field,fieldLocale??locale,depth+1,path+"/"+field.Replace("~","~0").Replace("/","~1"),actionContext||IsActionContainer(field));
+                        bool tableValue=row&&!actionContext&&!container&&(TableText.IsMatch(field)||
+                            namedRow&&field.Equals("Name",StringComparison.OrdinalIgnoreCase)||
+                            field.Equals("value",StringComparison.OrdinalIgnoreCase)&&Regex.IsMatch(parent,@"(?:string|text|label|caption)(?:Datas?|Rows|Entries|Records|Items)$",RegexOptions.IgnoreCase));
+                        Visit(property.Value,dictionary||!IsIdentifier(field)&&(tableValue||container&&context||IsTextField(field)&&(!listField||property.Value.ValueKind==JsonValueKind.Array)||UserFacingNameContext(parent)&&field.Equals("name",StringComparison.OrdinalIgnoreCase)||fieldLocale is not null),field,fieldLocale??locale,depth+1,path+"/"+field.Replace("~","~0").Replace("/","~1"),actionContext||IsActionContainer(field));
                     }
                 }
                 Visit(document.RootElement,resourceContext,"",resourceLocale,0,originPrefix);return;

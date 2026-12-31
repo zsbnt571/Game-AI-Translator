@@ -92,9 +92,21 @@ public sealed partial class MainForm
         var data=_scriptTranslationSessions.GetValueOrDefault(game.ExePath)??_dataSessions.GetValueOrDefault(game.ExePath)??_embeddedTranslationSessions.GetValueOrDefault(game.ExePath);
         bool translate=enableTranslation||(data is not null?data.Translation?.Enabled==true:session.LaunchMode==GameLaunchMode.Translation);
         if(enableTranslation)_fusion!.RequireGameReady(game.ExePath);
+        string? ordinarySteamId=!translate?session.OrdinarySteamId:null;
         bool viaSteam=translate&&session.LaunchedViaSteam;
+        if(viaSteam&&!SteamTranslationLaunch.Available(game,_fusion?.GameOverrides(game.ExePath).WolfSteamLauncher,refresh:true))
+            throw new IOException(SteamTranslationLaunch.Unavailable);
         string action=translate?"launch":session.LaunchMode==GameLaunchMode.Modification?(EngineTimeSpeed(game)?"speed":"modify"):"plain";
-        if(!translate&&session.LaunchedWithoutBridge)action="plain-bare";
+        if(!translate&&(session.LaunchedWithoutBridge||session.LaunchedViaSteam))action="plain-bare";
+        if(!translate&&session.LaunchedViaSteam)
+        {
+            ordinarySteamId??=NativeGameSessionFiles.SteamAppIdFor(game.ExePath)??throw new IOException("未找到对应的 Steam 安装信息。");
+            SteamOrdinaryLaunch.Validate(game.ExePath,ordinarySteamId);
+        }
+        // Let the player cancel without closing the running game. The launch
+        // path checks again in case accounts changed while the game exited.
+        var owner=viaSteam||ordinarySteamId!=null?SteamSaveOwnership.Detect(game.ExePath):null;
+        if(!ConfirmSteamSaveOwner(owner))return;
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(_desktopLifetime.Token);
         _gameRestartRequests.Add(game.ExePath,cancel);
         bool restart=false,quitRequested=false;session.Busy=true;_gameRootOperations[root]=session;RenderGameSessionState();
@@ -132,6 +144,6 @@ public sealed partial class MainForm
         catch(OperationCanceledException){session.Feedback="已取消重启；若游戏已经退出，可点击“普通启动”。";}
         catch(Exception ex){AppLog.Write("game-restart",SafeDiagnosticOutput.ExceptionSummary(ex));session.Feedback=ex is IOException?ex.Message:"暂时无法完成重启，请返回游戏保存进度后重试。";}
         finally{if(!quitRequested)_gameCrashMonitor?.ClearExpectedExit(game.ExePath);_gameRestartRequests.Remove(game.ExePath);session.Busy=false;_gameRootOperations.Remove(root);if(!IsDisposed)RenderGameSessionState();}
-        if(restart&&!IsDisposed)await RunGameActionForAsync(game,action,viaSteam);
+        if(restart&&!IsDisposed)await RunGameActionForCoreAsync(game,action,false,viaSteam,ordinarySteamId,owner);
     }
 }

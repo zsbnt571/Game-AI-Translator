@@ -6,24 +6,36 @@ namespace ScreenshotTranslationUiTester;
 
 internal static class MissingLibrarySearch
 {
-    internal static (string[] Paths,bool Limited) Find(string folder,string filename,CancellationToken token)
+    internal sealed record SearchResult(LibraryRelocationTarget[] Items,bool Limited)
     {
-        var matches=new List<string>();var folders=new Stack<string>();folders.Push(Path.GetFullPath(folder));int count=0;
+        internal int Initial(string original)=>!Limited&&Items.Length==1&&Items[0].Rank(original)==0?0:-1;
+    }
+    internal static SearchResult Find(string folder,string original,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        folder=Path.GetFullPath(folder);
+        AppDataPaths.RejectReparsePoints(folder);
+        string filename=Path.GetFileName(original);
+        var matches=new List<LibraryRelocationTarget>();var folders=new Stack<string>();folders.Push(folder);int count=0;
+        bool partial=false;
+        SearchResult Result(bool limit)=>new(matches.OrderBy(p=>p.Rank(original)).ThenBy(p=>p.Exe,StringComparer.OrdinalIgnoreCase).ToArray(),limit);
         while(folders.TryPop(out var current))
         {
             token.ThrowIfCancellationRequested();
-            if(++count>30000||matches.Count>=200)return(matches.Order(StringComparer.OrdinalIgnoreCase).ToArray(),true);
+            if(++count>30000||matches.Count>=200)return Result(true);
             try{
-                foreach(string path in Directory.EnumerateFileSystemEntries(current,"*",new EnumerationOptions{RecurseSubdirectories=false,IgnoreInaccessible=true,AttributesToSkip=FileAttributes.ReparsePoint}))
+                AppDataPaths.RejectReparsePoints(current);
+                foreach(string path in Directory.EnumerateFileSystemEntries(current,"*",new EnumerationOptions{RecurseSubdirectories=false,IgnoreInaccessible=false,AttributesToSkip=FileAttributes.ReparsePoint}))
                 {
                     token.ThrowIfCancellationRequested();
                     if(Directory.Exists(path))folders.Push(path);
-                    else if(Path.GetFileName(path).Equals(filename,StringComparison.OrdinalIgnoreCase)&&File.Exists(path))matches.Add(path);
-                    if(matches.Count>=200)return(matches.Order(StringComparer.OrdinalIgnoreCase).ToArray(),true);
+                    else if(Path.GetFileName(path).Equals(filename,StringComparison.OrdinalIgnoreCase)&&LibraryImport.IsCandidate(path,folder))
+                        matches.Add(LibraryRelocationTarget.Capture(path));
+                    if(matches.Count>=200||folders.Count>30000)return Result(true);
                 }
-            }catch(Exception e) when(e is IOException or UnauthorizedAccessException){}
+            }catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException){partial=true;}
         }
-        return(matches.Order(StringComparer.OrdinalIgnoreCase).ToArray(),false);
+        return Result(partial);
     }
 }
 
@@ -34,15 +46,22 @@ internal sealed class MissingLibraryWindow : NativeDialogWindow
     private readonly C.TextBlock oldPath=NativeDialogControls.Text("",localize:false),note=NativeDialogControls.Text("");
     private readonly C.Button confirm;
     private CancellationTokenSource? searching;
-    internal (string Id,string Path)? Choice{get;private set;}
+    internal (RecentGame Original,LibraryRelocationTarget Target)? Choice{get;private set;}
 
     internal MissingLibraryWindow(RecentGame[] records):base("找回失效游戏",720,430)
     {
-        this.records=records;games=NativeDialogControls.Choice(records.Select(g=>g.Name));games.ItemTemplate=null;
+        this.records=records;
+        games=NativeDialogControls.Choice(records.Select(g=>FusionGameFolders.ForId(g.Id) is {} home?
+            g.Name+"    ·    "+Path.GetFileName(home):g.Name+"    ·    "+Path.GetFileName(Path.GetDirectoryName(g.ExePath))));
+        games.ItemTemplate=null;
         var search=NativeDialogControls.Button("在文件夹中查找…",()=>_=Search());
         var manual=NativeDialogControls.Button("手动选择程序…",SelectFile);
         confirm=NativeDialogControls.Button("使用所选路径",Confirm,true);confirm.IsEnabled=false;
-        games.SelectionChanged+=(_,_)=>SelectRecord();found.SelectionChanged+=(_,_)=>confirm.IsEnabled=found.SelectedItem is string;
+        games.SelectionChanged+=(_,_)=>SelectRecord();found.SelectionChanged+=(_,_)=>
+        {
+            confirm.IsEnabled=found.SelectedItem is LibraryRelocationTarget;
+            found.ToolTip=(found.SelectedItem as LibraryRelocationTarget)?.Exe;
+        };
         Content=NativeDialogControls.Layout(NativeDialogControls.Column(games,oldPath,NativeDialogControls.Row(search,manual),found,note),
             NativeDialogControls.Row(ResultButton("取消",System.Windows.Forms.DialogResult.Cancel),confirm));
         SelectRecord();Closed+=(_,_)=>searching?.Cancel();
@@ -54,7 +73,9 @@ internal sealed class MissingLibraryWindow : NativeDialogWindow
         if(Selected is not {} game)return;
         using var file=new System.Windows.Forms.OpenFileDialog{Filter="*.exe|*.exe",FileName=Path.GetFileName(game.ExePath),CheckFileExists=true,Multiselect=false};
         if(file.ShowDialog(this)!=System.Windows.Forms.DialogResult.OK)return;
-        searching?.Cancel();found.ItemsSource=new[]{file.FileName};found.SelectedIndex=0;note.Text="";
+        searching?.Cancel();found.ItemsSource=null;note.Text="";
+        try{found.ItemsSource=new[]{LibraryRelocationTarget.Capture(file.FileName)};found.SelectedIndex=0;}
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException){note.Text=UiLanguage.Text("找不到所选程序。");}
     }
     private async Task Search()
     {
@@ -63,19 +84,22 @@ internal sealed class MissingLibraryWindow : NativeDialogWindow
         if(picker.ShowDialog(this)!=true)return;
         searching?.Cancel();using var request=new CancellationTokenSource();searching=request;found.ItemsSource=null;note.Text=UiLanguage.Text("正在查找同名程序…");
         try{
-            var result=await Task.Run(()=>MissingLibrarySearch.Find(picker.FolderName,Path.GetFileName(game.ExePath),request.Token));
-            if(request.IsCancellationRequested||IsDisposed)return;
-            found.ItemsSource=result.Paths;found.SelectedIndex=result.Paths.Length==1?0:-1;
-            note.Text=UiLanguage.Text(result.Limited?"已达到搜索上限，请缩小文件夹范围。":result.Paths.Length==0?"没有找到同名程序，可以手动选择。":"请选择与这条游戏记录对应的程序。");
+            string folder=picker.FolderName;
+            var result=await Task.Run(()=>MissingLibrarySearch.Find(folder,game.ExePath,request.Token));
+            if(request.IsCancellationRequested||IsDisposed||Selected!=game)return;
+            found.ItemsSource=result.Items;found.SelectedIndex=result.Initial(game.ExePath);
+            note.Text=UiLanguage.Text(result.Limited?"扫描未完成，无法确认唯一位置":result.Items.Length==0?"没有找到同名程序，可以手动选择。":"请选择与这条游戏记录对应的程序。");
         }catch(OperationCanceledException)when(request.IsCancellationRequested){}
         catch(Exception e){if(!IsDisposed&&!request.IsCancellationRequested)note.Text=SafeDiagnosticOutput.ExceptionSummary(e);}
         finally{if(ReferenceEquals(searching,request))searching=null;}
     }
     private void Confirm()
     {
-        if(Selected is not {} record||found.SelectedItem is not string path)return;
-        if(!File.Exists(path)){note.Text=UiLanguage.Text("找不到所选程序。");return;}
-        Choice=(record.Id,path);Finish(System.Windows.Forms.DialogResult.OK);
+        if(Selected is not {} record||found.SelectedItem is not LibraryRelocationTarget target)return;
+        try{target.Verify();}
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException)
+        {found.ItemsSource=null;note.Text=UiLanguage.Text("程序或记录已变化，请重新查找。");return;}
+        Choice=(record,target);Finish(System.Windows.Forms.DialogResult.OK);
     }
 }
 public sealed partial class MainForm
@@ -88,7 +112,8 @@ public sealed partial class MainForm
             if(IsDisposed)return;
             if(missing.Length==0){AppDialog.Show(this,"找回失效游戏","游戏库中的程序均可找到。");return;}
             using var view=new MissingLibraryWindow(missing);
-            if(view.ShowDialog(this)==System.Windows.Forms.DialogResult.OK && view.Choice is {} choice)await RelocateLibraryRecordAsync(choice.Id,choice.Path);
+            if(view.ShowDialog(this)==System.Windows.Forms.DialogResult.OK && view.Choice is {} choice)
+                await RelocateLibraryRecordAsync(choice.Original.Id,choice.Target.Exe,choice.Original,choice.Target);
         }catch(Exception e){ShowFusionError(e);}
     }
 }

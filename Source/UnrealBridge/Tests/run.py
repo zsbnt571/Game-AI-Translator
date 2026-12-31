@@ -526,6 +526,30 @@ def native_candidate_barrier():
     require(not writes(fx,'Neutral.Menu'),'mismatched native identity overwritten')
 check('native_literal_candidates_require_existing_matching_identity_and_restore',native_candidate_barrier)
 
+def native_catalog_admission():
+    source = 'An unloaded message, not yet observed'
+    entry = static_entry(source=source,key='LiveCheck',provenance='nativeLocalizedCandidate')
+    _,fx,folder=case({},[entry],tables=False)
+    def rows(i):
+        return request(fx,folder,i,'translationCatalog',cursor=0)['result']['texts']
+    require(source not in rows(1),'Unresolved native literal leaked into bulk work')
+    fx.display['Neutral.Menu\0LiveCheck']=source
+    request(fx,folder,2,'translationPoll')
+    require(rows(3).count(source)==1,'Delayed identity did not become eligible')
+    request(fx,folder,4,'translationPoll')
+    require(rows(5).count(source)==1,'Duplicate work for confirmed identity')
+    _,fx,folder=case({},[entry,static_entry(source=source,key='Resource')],tables=False)
+    require(rows(1).count(source)==1,'Native hint suppressed a real localized asset')
+    _,fx,folder=case({},[entry],tables=False,display_sources=[source])
+    require(rows(1).count(source)==1,'Native hint suppressed independent game display text')
+    entries=[static_entry(source='Deferred caption '+str(i),key='Deferred'+str(i),provenance='nativeLocalizedCandidate') for i in range(32)]
+    _,fx,folder=case({},entries,tables=False)
+    fx.display['Neutral.Menu\0Deferred31']='Deferred caption 31'
+    for i in range(1,19): request(fx,folder,i,'translationPoll')
+    require(rows(19).count('Deferred caption 31')==1 and 'Deferred caption 2' not in rows(20),
+            'Delayed identity probe skipped the end of a 32-row group or admitted unverified text')
+check('unresolved_native_literal_waits_for_matching_identity_or_independent_evidence',native_catalog_admission)
+
 def prepared_and_visible_english():
     entry=static_entry(source='ドア',key='Door')
     _,fx,folder=case({'Door':'门'},[entry],{'Neutral.Menu\0Door':'Door'},tables=False)

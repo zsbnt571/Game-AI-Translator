@@ -44,7 +44,16 @@ internal sealed record EditionTranslationCache(Dictionary<string,string> Native,
 
 }
 
-internal sealed record EditionPlayback(ApiSettings Settings,bool LiveFill,string Label,ApiSettings CurrentProfile);
+internal sealed record EditionPlayback(ApiSettings Settings,bool LiveFill,string Label,ApiSettings CurrentProfile)
+{
+    // New library entries get an edition automatically. Explicit local
+    // UI labels do not edit that edition, or go into its glossary/cache.
+    internal bool SameProfile {get;init;}
+    internal static bool OwnsLabels(GameTranslationEdition edition,ApiSettings bound) =>
+        !edition.Archive && edition.Id.Length>0 && edition.Id==bound.TranslationEditionId &&
+        !string.IsNullOrWhiteSpace(bound.TextProfileId) && edition.ProfileId==bound.TextProfileId &&
+        MixedGameTranslation.SameLanguage(edition.Settings,bound);
+}
 
 internal static partial class MixedGameTranslation
 {

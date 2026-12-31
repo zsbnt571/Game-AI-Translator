@@ -76,7 +76,7 @@ internal sealed partial class NativeGameLibraryGrid
 
         private void PrepareCardShadow(CardVisual layer)
         {
-            var box=layer.Bounds;
+            var box=layer.LocalBounds;
             if(box.IsEmpty||box.Width<=0||box.Height<=0)return;
             if(grid.ListMode||grid.HoverEffect.Id is LibraryCardHover.None or "zoom")
             {

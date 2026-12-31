@@ -75,6 +75,7 @@ internal sealed partial class RpgTranslationSession
             catalogIdentity=identity;
             _=session.CheckEntryCatalog();
             bool initialConfirmation=confirmedLocale.Length==0 && session.SourceLocale.Length>0 && ObserveLocale()==0;
+            ResetConfirmingAnswers(initialConfirmation);
             if(session.SourceLocale.Length>0)confirmedLocale=session.SourceLocale;
             if(catalogLocale!=language.CatalogHint)
             {
@@ -83,13 +84,14 @@ internal sealed partial class RpgTranslationSession
                 session.workspaceDocument=session.EffectiveWorkspace(true);session.skippedMessageLines=userSkipped=session.workspace.UserSkippedSources();session.RefreshBoundaryAliases();
                 if(session.SourceLocale.Length>0)session.dirty=true;
                 ObserveLocale();
+                session.requestBudget.ChangeLocale(session.workspace,session.cacheSettings,session.options.Syntax,session.SourceLocale,session.workspaceDocument.Terms);
                 if(!initialConfirmation)
                 {
                     foreach(var job in jobs)job.Cancellation.Cancel();
                     visible.Clear();spokenMenuHomonyms.Clear();observed.Clear();writableSources.Clear();readOnlySources.Clear();session.failures.Clear();forced.Clear();
                     completedObserved.Clear();additional.Clear();completedAdditional.Clear();pendingWritebacks.Clear();
                     visibleStability.Clear();observedStability.Clear();readOnlyStability.Clear();reportedSlots.Clear();
-                    aheadObserved.Clear();upcoming.Clear();aheadQueued.Clear();
+                    aheadObserved.Clear();upcoming.Clear();
                 }
                 session.InvalidatePrime();
                 catalogLocale=language.CatalogHint;
@@ -108,7 +110,10 @@ internal sealed partial class RpgTranslationSession
             completedCatalog.Clear();declaredLanguageSkipped=0;languageExcluded.Clear();pendingWritebacks.Clear();
             language.ResetCatalogEvidence();session.coverage.ResetCatalog();
             wordRepairs=null;
-            if(hasDesktopCatalog)extractionLoaded=false;
+            if(hasDesktopCatalog)
+            {
+                extractionLoaded=false;remainingDesktop=null;catalogNames=null;
+            }
             if(remote){catalogCursor=0;session.remoteOriginsIndexed=false;catalogDone=false;remoteScan=new(false,0);nextCatalogPoll=DateTime.MinValue;}
         }
 
@@ -138,6 +143,35 @@ internal sealed partial class RpgTranslationSession
             catch(Exception e) when(e is IOException or UnauthorizedAccessException){return default;}
         }
 
+        // Keep synchronous script reads responsive while a large offline
+        // catalogue is admitted. Only pure discovery runs off the session
+        // worker. Neither a stale locale nor cancellation can publish names.
+        private bool ScriptCatalog=>session.connection is IScriptTranslationActivity&&extraction.Texts.Length>=512;
+        private bool ScriptRequested=>session.connection is IScriptTranslationActivity script&&script.Activity.IsCompleted;
+        private bool DesktopReady=>extractionLoaded&&remainingDesktop is null&&catalogNames is null;
+        private Task<(string[] Sources,GameTerminology.Name[] Names)>? catalogNames;
+        private void BeginScriptNames()
+        {
+            var snapshot=catalog.ToHashSet(StringComparer.Ordinal);
+            var sources=snapshot.Where(s=>!terminologyObserved.Contains(s)).ToArray();
+            var input=extraction;
+            var token=session.lifetime.Token;
+            catalogNames=Task.Run(()=>
+            {
+                var origins=input.Origins.Where(o=>snapshot.Contains(o.Text)).Concat(GameTerminologyClassification.SpeakerOrigins(input));
+                IEnumerable<string> ActiveSources()
+                {
+                    foreach(string source in sources)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        yield return source;
+                    }
+                }
+                return (sources,GameTerminology.Discover(ActiveSources(),origins));
+            },token);
+            _=catalogNames.ContinueWith(t=>{_=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
+        }
+
         private async Task ReadDesktopCatalogAsync()
         {
             if(session.options.ConfiguredDesktopCatalog is not null&&extractionHint!=language.CatalogHint&&extractionTask.IsCompleted)
@@ -158,7 +192,15 @@ internal sealed partial class RpgTranslationSession
                 session.fieldFormats.ManualExamples=session.workspaceDocument.Manual;
                 session.sentFormats=null;
 
-                pageOrder=session.UsesWolf||session.connection is WebTranslationConnection?new DialoguePageLookahead(extraction.Origins):null;
+                pageOrder=null;pendingOrder=null;
+                if(!extraction.OriginsTruncated&&extraction.Origins.Count>0&&
+                    (session.UsesWolf||session.UsesRenpy||session.rpgFeatures.Lookahead||session.connection is WebTranslationConnection||extraction.DialogueContexts.Count>0))
+                {
+                    var captured=extraction;
+                    var token=session.lifetime.Token;
+                    pendingOrder=Task.Run(()=>new DialoguePageLookahead(captured.Origins,captured.DialogueContexts,token),token);
+                    _=pendingOrder.ContinueWith(t=>{_=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
+                }
                 if(session.UsesRenpy){desktopLookupSources=extraction.Texts.ToHashSet(StringComparer.Ordinal);desktopLookupRevision++;desktopLookupReply=null;}
                 language.Tracker.ObserveConfiguration(extraction.ConfiguredSourceLocale);
                 session.localeTranslations.Begin(session.SourceLocale);
@@ -167,7 +209,7 @@ internal sealed partial class RpgTranslationSession
                     ?null:session.preparedDecorationLiterals);
                 originPositions.Clear();
                 if(session.rpgFeatures.PaintCatalog)
-                    foreach(var file in extraction.Origins.GroupBy(o=>(o.File,o.Container))){
+                    foreach(var file in extraction.Origins.Where(o=>o.Kind=="system-term").GroupBy(o=>(o.File,o.Container))){
                         var rows=file.ToArray();
                         for(int i=0;i<rows.Length;i++)if(!originPositions.TryAdd(rows[i].Text,(rows,i)))originPositions[rows[i].Text]=null;
                     }
@@ -203,6 +245,8 @@ internal sealed partial class RpgTranslationSession
                         {AppLog.Write("translation-catalog","提取报告未能保存；当前读取和翻译继续",ex);}
                     }
                     language.StandaloneDialogue=extraction.StandaloneDialogue;
+                    session.singleSettings.RequestDialogueCharacters=session.batchSettings.RequestDialogueCharacters=
+                        extraction.StandaloneDialogue;
                     language.SelectCatalog(extraction.Texts,extraction.SelectedLanguage);
                     declaredLanguageSkipped+=extraction.SkippedByLanguage;
                     trustedDesktop=extraction.SelectedLanguage.Length>0&&language.CatalogHint==GameSourceLanguageTracker.CanonicalLocale(extraction.SelectedLanguage);
@@ -211,11 +255,14 @@ internal sealed partial class RpgTranslationSession
                     foreach(string source in session.failures.Keys)if(!session.HasRoleContext(source))session.roleBlockedSources.Add(source);
                     if(TargetNameGrammar.Language(session.cacheSettings.TargetLanguage)=="ko")
                         session.singleSettings.RequestActorNames=session.batchSettings.RequestActorNames=extraction.FixedActorNames;
+                    session.singleSettings.RequestSkillHints=session.batchSettings.RequestSkillHints=
+                        session.cacheSettings.RequestSkillHints=session.options.Syntax==EmbeddedTextSyntax.Rpg?SkillLabelContext.Read(extraction):null;
                     session.characters.ObserveCatalogInBackground(extraction,session.lifetime.Token);
                     session.dialogueContexts.ReadCatalog(extraction,session.cacheSettings,session.roleBlockedSources);
                     var ordered=extraction.Texts.OrderBy(t=>extraction.PrioritySourceTexts?.Contains(t)==true?0:1);
-                    if(session.rpgFeatures.PaintCatalog){
-                        foreach(var source in extraction.Texts)session.paintCatalog.Add(source);
+                    if(session.rpgFeatures.PaintCatalog||ScriptCatalog){
+                        if(session.rpgFeatures.PaintCatalog)
+                            foreach(var source in extraction.Texts)session.paintCatalog.Add(source);
                         remainingDesktop=new Queue<string>(ordered);
                     }else{
                         foreach(var text in ordered)AdmitDesktop(text);
@@ -235,11 +282,27 @@ internal sealed partial class RpgTranslationSession
             // catalogue. Its source list has already passed pack and native-language
             // checks. The session loop owns admission, priority and cache accounting.
             if(remainingDesktop!=null&&extractionLoaded){
-                for(int i=0;i<256&&remainingDesktop.TryDequeue(out var source);i++)AdmitDesktop(source);
+                var slice=System.Diagnostics.Stopwatch.StartNew();
+                int limit=ScriptCatalog?768:256;
+                for(int i=0;i<limit&&remainingDesktop.TryDequeue(out var source);i++)
+                {
+                    AdmitDesktop(source);
+                    if(ScriptCatalog&&(i&15)==15&&(slice.ElapsedMilliseconds>=8||ScriptRequested))break;
+                }
                 if(remainingDesktop.Count==0){
                     remainingDesktop=null;
-                    ObserveNames(catalog,extraction.Origins.Where(o=>catalog.Contains(o.Text)).Concat(GameTerminologyClassification.SpeakerOrigins(extraction)));
+                    if(ScriptCatalog)BeginScriptNames();
+                    else ObserveNames(catalog,extraction.Origins.Where(o=>catalog.Contains(o.Text)).Concat(GameTerminologyClassification.SpeakerOrigins(extraction)));
                 }
+            }
+            if(catalogNames is {IsCompleted:true} finished)
+            {
+                var (sources,names)=await finished;
+                catalogNames=null;
+                var fresh=sources.Where(terminologyObserved.Add).ToArray();
+                terminologyOwnership.Add(fresh);terminology.ObserveDiscovered(names);
+                terminology.RejectOrdinary(session.exe,fresh,session.options.Syntax,false);terminologyDirty=true;
+                nextCoverage=0;
             }
             var entryBatch=Volatile.Read(ref session.entryRead);
             if(extractionLoaded && entryBatch!=null && entryBatch!=consumedEntry && entryBatch.Version==Volatile.Read(ref session.entryCheckVersion))

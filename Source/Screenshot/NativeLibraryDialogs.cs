@@ -26,11 +26,11 @@ internal sealed class NativeLibraryNoteDialog : NativeDialogWindow
         var generate = NativeDialogControls.Button("生成译名", () => { });
         generate.Click += async (_, _) =>
         {
-            generate.IsEnabled = save.IsEnabled = false; ChineseName.IsReadOnly = true; feedback.Text = UiLanguage.Text("正在用当前游戏翻译方案生成…");
+            generate.IsEnabled = save.IsEnabled = false; OriginalName.IsReadOnly = ChineseName.IsReadOnly = true; feedback.Text = UiLanguage.Text("正在用当前游戏翻译方案生成…");
             try { var value = await translate(OriginalName.Text.Trim(), lifetime.Token); if (!IsDisposed && !lifetime.IsCancellationRequested) { ChineseName.Text = LibraryNameTranslation.Validate(value,NameLanguage); feedback.Text = UiLanguage.Text("机器译名，可修改后保存。"); } }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { if (!IsDisposed) feedback.Text = SafeDiagnosticOutput.ExceptionSummary(ex); }
-            finally { if (!IsDisposed) { generate.IsEnabled = save.IsEnabled = true; ChineseName.IsReadOnly = false; } }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            catch (Exception ex) { if (!IsDisposed) feedback.Text=LibraryTitleReport.Message(LibraryNameTranslation.Problem(ex)); }
+            finally { if (!IsDisposed) { generate.IsEnabled = save.IsEnabled = true; OriginalName.IsReadOnly = ChineseName.IsReadOnly = false; } }
         };
         Content = NativeDialogControls.Layout(NativeDialogControls.Column(NativeDialogControls.Text("游戏名称"), OriginalName, NativeDialogControls.Text("本地化名称"), ChineseName, NativeDialogControls.Row(generate), feedback, NativeDialogControls.Text("便签"), Note, NativeDialogControls.Text("标签"), Tags, NativeDialogControls.Row(Bookmark, NoteColor)), NativeDialogControls.Row(save, ResultButton("取消", System.Windows.Forms.DialogResult.Cancel)));
         Closed += (_, _) => { lifetime.Cancel(); lifetime.Dispose(); };

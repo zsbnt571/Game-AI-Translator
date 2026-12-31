@@ -18,7 +18,9 @@ internal sealed class GameNotesStore
     internal string PathFor(string id)
     {
         if(!Guid.TryParseExact(id,"N",out _))throw new ArgumentException("Invalid game ID.");
-        var path=Path.Combine(root,id+".json");AppDataPaths.RejectReparsePoints(path);return path;
+        var path=FusionGameFolders.ForId(id,Path.GetDirectoryName(root)) is {} home?
+            Path.Combine(home,"notes","notes.json"):Path.Combine(root,id+".json");
+        AppDataPaths.RejectReparsePoints(path);return path;
     }
     internal GameNoteDocument Read(string id,string legacy="")
     {
@@ -43,7 +45,7 @@ internal sealed class GameNotesStore
     {
         if(text is null||text.Length>MaxLength)throw new ArgumentException("Note exceeds its limit.");
         ValidateFormatting(text,paragraphs);
-        string path=PathFor(id);Directory.CreateDirectory(root);
+        string path=PathFor(id);Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var ownership=new FileStream(path+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
         var current=Read(id);
         if(current.Revision!=expectedRevision)throw new IOException("Note changed in another window; your draft has been retained.");
