@@ -6,4 +6,4 @@ Use Windows x64, PowerShell 7, Python 3.11 or later and .NET SDK 10.0.103 as pin
 pwsh -NoProfile -File ./tools/Build-Desktop.ps1
 ~~~
 
-Use the Windows x64 downloads for the complete portable app. The optional visual novel component is distributed separately. See the [release notes](RELEASE-NOTES-1.12.0.md).
+Use the Windows x64 downloads for the complete portable app. Both Windows packages include the visual novel component. The build script alone does not package it. For a development copy, use the original archive from the portable package at `app/tools/gal/LunaTranslator_x64.zip`. See the [release notes](RELEASE-NOTES-1.12.0.md).

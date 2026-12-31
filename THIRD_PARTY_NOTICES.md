@@ -30,3 +30,16 @@ File hashes establish identity, not blanket licensing permission. Original LGPL 
 [简体中文](README.md) · [English](README.en.md) · [Русский](README.ru.md)
 
 Applicable bundled runtimes use .NET 8.0.33 and 10.0.14. The legacy IL2CPP loader still includes .NET 6.0.7 and retains its original notices. These runtime updates do not relicense any component. Runtime and file identities are recorded in the package manifests.
+
+## LunaTranslator v12.1.4.12 · HIllya51 / LunaTranslator contributors · GPL-3.0
+https://github.com/HIllya51/LunaTranslator/releases/tag/v12.1.4.12
+https://github.com/HIllya51/LunaTranslator/tree/0266c8402cce6ea6d7e51d0398fb1cd1ddf9177b
+
+Windows 程序包包含原版 LunaTranslator_x64.zip。Fusion 仅在需要时使用它，帮助部分游戏读取对白和显示译文。请保留压缩包和其中的许可文件。
+The Windows portable packages include the original LunaTranslator_x64.zip for supported games. Leave the archive intact. Upstream third-party notices are retained under LICENSES in that archive.
+
+Original archive   app/tools/gal/LunaTranslator_x64.zip
+SHA-256   3141FD435E6418B040FEF09297A170EB9814722550A3BBDACC2927D7A97E83CE
+Corresponding source   app/licenses/LunaTranslator/LunaTranslator-v12.1.4.12-source.zip
+SHA-256   321A072F39661A6ACCF31458ACAAAF4A4FEF1F2D19D4AE5A3C7F0DA1AA1CB2FB
+License   app/licenses/LunaTranslator/LICENSE
