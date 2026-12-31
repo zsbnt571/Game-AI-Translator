@@ -96,4 +96,4 @@ Scrolling and selecting multiple cards now reuse more of the existing view. Old 
 
 The GIFs use recorded Fusion controls, an example library and original scenes with sample translations. Timing is condensed. / 动图采用 Fusion 实录、示例库和原创游戏场景，操作过程经过剪辑。
 
-[源码 / Source](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.12.0/Fusion-1.12.0-Source.zip) · [SHA-256](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.12.0/SHA256SUMS.txt) · [Discord](https://discord.gg/vZXQ5SYyQW)
+[源码 / Source](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.12.0/Fusion-1.12.0-Source.zip) · [SHA-256](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.12.0/SHA256SUMS.txt) · [Discord](https://discord.gg/vZXQ5SYyQW) · QQ 群 / QQ group `1137099139`

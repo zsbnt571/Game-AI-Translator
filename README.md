@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="https://discord.gg/vZXQ5SYyQW"><img src="assets/discord-zh.svg" alt="加入 Fusion Discord 社区" width="294" height="48"></a>
+  <a href="#qq-group"><img src="assets/qq-zh.svg" alt="QQ 群 1137099139" width="222" height="48"></a>
 </p>
 
 能提前读到的对白，先翻好再玩。遇到预译时没读到的句子，Fusion 会优先翻译当前画面里能读到的内容。写在图片上的字，也可以框选截图来翻。
@@ -186,7 +187,9 @@ Fusion 1.12.0 正式版。动图采用原创场景、示例译文和 Fusion 界�
 - WOLF RPG 中部分图片上的字仍无法翻译。个别说明框需等游戏自行重画。
 - 引擎识别成功不代表每页都能翻译。字体、图片文字、受保护资源和自定义绘制都会影响显示。
 
-欢迎在 [Fusion Discord 社区](https://discord.gg/vZXQ5SYyQW) 分享游戏翻译设置、反馈兼容性问题或提出建议。
+<a name="qq-group"></a>
+
+欢迎在 [Fusion Discord 社区](https://discord.gg/vZXQ5SYyQW) 或 QQ 群 `1137099139` 分享翻译设置、反馈兼容性问题或提出建议。
 
 ---
 
