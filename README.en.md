@@ -182,7 +182,7 @@ Open **Settings → Translation profiles → Connection**. Enter the service add
 2. **Upgrading from 1.5.3**　Check your actual data location in the old app. Close the game and Fusion, then back up the old installation, especially `data` and `译文`. Before starting the new version, copy the **contents** of your old data folder into the new `data`. Avoid `data/data`. If you have a separate `译文` folder, copy it intact next to `data` and `Fusion.exe`. Keep the old program intact and leave its `data-location.json` behind.
 3. The first launch organizes files by game. Large libraries may take a while. Unmatched files stay in place or in `data/exports`. Check your library, covers, translations and settings. Keep your backup for rollback and never run both versions against the same data. **Back up game saves separately. Fusion does not migrate them.**
 
-[**Browse 1.12.0 source**](https://github.com/zsbnt571/Game-AI-Translator/tree/v1.12.0) · [SHA-256](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.12.0/SHA256SUMS.txt)
+[**Browse 1.12.0 source**](https://github.com/zsbnt571/Game-AI-Translator/tree/release/v1.12.0) · [SHA-256](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.12.0/SHA256SUMS.txt)
 
 **After selecting Polish, never open the same data with 1.2 Beta or an earlier build.** Older builds treat Polish as Chinese and can mix translations. To roll back, use a separate backup from before the upgrade.
 
@@ -190,7 +190,7 @@ Open **Settings → Translation profiles → Connection**. Enter the service add
 
 ## Known limitations
 
-- Live in-game translation for KiriKiri 2 / Z and Artemis is experimental. To try it, put the unopened `LunaTranslator_x64.zip` from [LunaTranslator v12.1.4.12](https://github.com/HIllya51/LunaTranslator/releases/tag/v12.1.4.12) in `app/tools/gal/`.
+- Both Windows archives include the component for live in-game translation in KiriKiri 2 / Z and Artemis. Extract Fusion and try it in a compatible game. No separate download or setup is needed. Support is experimental. Fusion may read a line without displaying its translation in the original dialogue box. Choices, prompts and repeat launches can behave differently.
 
 - AI tools are unavailable. Game editing is experimental. Back up saves before using it.
 - Some Unity Mono games may report an error on exit. We saw no damage to saved translations or game saves in testing. Save before quitting. Unsaved progress is at risk.

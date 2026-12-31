@@ -1,26 +1,36 @@
 {
   "version": "1.12.0",
-  "source": "225984ea49deea6b5ad8c2b40554a935e4d7aa40",
+  "source": "d0bc308dd409f7d8b76f9a9771251e8d8e390141",
   "platform": "win-x64",
   "files": {
     "Fusion-1.12.0-Source.zip": {
-      "size": 257346248,
-      "sha256": "87FC971E8153EE24EBDAAF5255CBF5D428A36679EECE173BED4F01A999E176F8",
+      "size": 257347308,
+      "sha256": "2D8F06409C5B408447AAB2108359E20D495E091A4A65DA11FE3F6D32D18256AD",
       "members": 2136
     },
-    "Fusion-1.12.0.7z": {
-      "size": 722983487,
-      "sha256": "5700FFEFF1F7DFB7BB484E917D62F2F4964FFD80C8DEE41BB9EAF2B6584B3457",
-      "members": 8764
-    },
     "Fusion-1.12.0.zip": {
-      "size": 829925190,
-      "sha256": "7798EB736A6D97DA20B7C65629C869B3292A341471CE30D6A478FC83F424C0EF",
-      "members": 8764
+      "size": 900883611,
+      "sha256": "DFC168252049268FA561021F2C874E1CB93CACEEF43264C3252D4EAFE48574F8",
+      "members": 8768
+    },
+    "Fusion-1.12.0.7z": {
+      "size": 792774476,
+      "sha256": "C23CC7C81AD63B8C30BFBC978B148189EA57BA74D8FCD5B0A8468049B9549ED7",
+      "members": 8768
     },
     "SHA256SUMS.txt": {
       "size": 258,
-      "sha256": "BE803BAA7A53D20C3B82A0ED11255B7AE260196BC2A6D78968DEA3C708F5A045"
+      "sha256": "B260A460D846641959747975EA1E37432FC5433E67C93DC860914105C286FAD4"
     }
+  },
+  "originalTag": "225984ea49deea6b5ad8c2b40554a935e4d7aa40",
+  "bundledComponent": {
+    "name": "LunaTranslator",
+    "version": "v12.1.4.12",
+    "path": "app/tools/gal/LunaTranslator_x64.zip",
+    "upstream": "https://github.com/HIllya51/LunaTranslator/tree/0266c8402cce6ea6d7e51d0398fb1cd1ddf9177b",
+    "sha256": "3141FD435E6418B040FEF09297A170EB9814722550A3BBDACC2927D7A97E83CE",
+    "sourceArchive": "app/licenses/LunaTranslator/LunaTranslator-v12.1.4.12-source.zip",
+    "sourceSHA256": "321A072F39661A6ACCF31458ACAAAF4A4FEF1F2D19D4AE5A3C7F0DA1AA1CB2FB"
   }
 }

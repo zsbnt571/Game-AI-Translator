@@ -4,6 +4,8 @@
 
 ## 简体中文
 
+**程序包已更新。** Windows 便携包已包含吉里吉里（KiriKiri 2 / Z）和 Artemis 的实时内嵌组件。完整解压 Fusion 后即可在支持的游戏中尝试，无需另装工具或手动解压组件。如果你之前下载的 1.12.0 提示缺少组件，请重新下载本页的 ZIP 或 7z。
+
 **游戏更新了，还得把几万句对白重新翻一遍吗？** 从公开版 1.5.3 升级到 1.12.0 后，保持原文语言不变，重新读取游戏，再选「只预译新增」。比如动图里原先有 8 句，新版多了 3 句。原来的 8 句和你手动改过的译文都能留下，这次只准备新增的 3 句。
 
 ![更新后重新扫描，保留已有的八句，只翻新出现的三句](https://raw.githubusercontent.com/zsbnt571/Game-AI-Translator/main/assets/v1.12.0/new-lines-zh.gif)
@@ -37,7 +39,7 @@
 
 - 继续改进 Ren’Py、RPG Maker、Unity、Unreal Engine、Godot、GameMaker、WOLF RPG Editor 等引擎的对白、菜单和任务提示。扩展了部分 GDevelop、Electron、NW.js、TyranoScript 游戏及外置语言表的读取。支持的 Steam 游戏仍可从详情页点「Steam 翻译启动」。
 - 部分 Unity Mono 游戏可在「离线预译」里尝试静态菜单补丁。请先关闭游戏，预留磁盘空间，退出后核实还原情况。动态对白、图片文字和字体缺字仍可能影响结果。
-- **吉里吉里（KiriKiri 2 / Z）与 Artemis 的原框翻译还在测试。** 如需尝试这两类游戏的实时内嵌，另行下载 [LunaTranslator 官方 v12.1.4.12](https://github.com/HIllya51/LunaTranslator/releases/tag/v12.1.4.12) 的 `LunaTranslator_x64.zip`，将压缩包原样放进 `app/tools/gal/`，无需解压。普通使用不需要这个组件。部分游戏能读出原文，但选项、确认框或重新启动后的译文仍可能显示不全。
+- **吉里吉里（KiriKiri 2 / Z）与 Artemis**　这项功能仍在测试。部分游戏能读出对白，但原对话框、选项或确认框可能不显示译文，再次启动时的表现也可能不同。内含未经修改的 [LunaTranslator v12.1.4.12](https://github.com/HIllya51/LunaTranslator/releases/tag/v12.1.4.12)。[对应源码与许可](https://github.com/HIllya51/LunaTranslator/tree/0266c8402cce6ea6d7e51d0398fb1cd1ddf9177b)也随包附在 `app/licenses/LunaTranslator/`。
 
 <a name="upgrade-zh"></a>
 
@@ -52,6 +54,8 @@
 <a name="english"></a>
 
 ## English
+
+**Updated Windows packages.** Both Windows archives include the component for live in-game translation in KiriKiri 2 / Z and Artemis. Extract Fusion and try it in a compatible game. No separate download or setup is needed. If an earlier 1.12.0 download reports a missing component, download the ZIP or 7z again from this page.
 
 **A game you’ve already translated just got an update. Do you have to translate the whole thing again?** Keep the source language the same, rescan the game, then choose **Translate new lines only**. In the demo, Fusion keeps eight translations and picks up just three new lines. Your manual edits stay in place. [Watch the rescan](https://raw.githubusercontent.com/zsbnt571/Game-AI-Translator/main/assets/v1.12.0/new-lines-en.gif)
 
@@ -84,7 +88,7 @@ Scrolling and selecting multiple cards now reuse more of the existing view. Old 
 
 - This release improves dialogue, menus and prompts in games built with Ren’Py, RPG Maker, Unity, Unreal Engine, Godot, GameMaker, WOLF RPG Editor and others. More GDevelop, Electron, NW.js and TyranoScript resources and external language tables can be read. Supported Steam titles still offer **Translate via Steam**.
 - Some Unity Mono games offer a static menu patch under offline pretranslation. Close the game first, allow enough disk space and check that files were restored after exiting. Dynamic dialogue, images and missing font glyphs can still limit results.
-- **In-game translation for KiriKiri 2 / Z and Artemis is experimental.** To try live integration for these engines, download `LunaTranslator_x64.zip` from the [official v12.1.4.12 release](https://github.com/HIllya51/LunaTranslator/releases/tag/v12.1.4.12) and put the unopened archive in `app/tools/gal/`. This optional component is distributed separately. Reading text does not guarantee that it will appear in the original dialogue box. Choices, confirmation prompts and subsequent launches can behave differently.
+- **KiriKiri 2 / Z and Artemis**　Support is experimental. Fusion may read a line without displaying its translation in the original dialogue box. Choices, prompts and repeat launches can behave differently. The unmodified [LunaTranslator v12.1.4.12](https://github.com/HIllya51/LunaTranslator/releases/tag/v12.1.4.12) is included. Its [corresponding source and license](https://github.com/HIllya51/LunaTranslator/tree/0266c8402cce6ea6d7e51d0398fb1cd1ddf9177b) are also in `app/licenses/LunaTranslator/`.
 
 <a name="upgrade-en"></a>
 

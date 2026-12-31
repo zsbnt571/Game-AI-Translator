@@ -172,7 +172,7 @@ Fusion 1.12.0 正式版。动图采用原创场景、示例译文和 Fusion 界�
 2. **从 1.5.3 升级**　先在旧版确认实际数据位置，退出游戏和 Fusion，完整备份旧目录，尤其是 `data` 和 `译文`。首次打开新版前，把旧数据目录的**内容**复制到新版 `data`，避免套成 `data/data`。旧版如果有独立的 `译文`，把整个文件夹复制到新版 `Fusion.exe` 旁，与 `data` 同级。请勿覆盖旧程序，也不要复制旧版 `data-location.json`。
 3. 首次启动会按游戏整理资料，大库需要一点时间。无法确定归属的文件会留在原处或 `data/exports`。确认游戏库、封面、译文和设置正常后，仍建议保留旧备份。不要让两个版本同时写入一份数据。回退时请使用原备份。**游戏自身存档请单独备份，Fusion 不会替你迁移存档。**
 
-[**查看 1.12.0 源码**](https://github.com/zsbnt571/Game-AI-Translator/tree/v1.12.0) · [SHA-256](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.12.0/SHA256SUMS.txt)
+[**查看 1.12.0 源码**](https://github.com/zsbnt571/Game-AI-Translator/tree/release/v1.12.0) · [SHA-256](https://github.com/zsbnt571/Game-AI-Translator/releases/download/v1.12.0/SHA256SUMS.txt)
 
 **选过波兰语后，不要再用 1.2 Beta 或更早的版本打开同一份数据。** 旧版会把波兰语当成中文，导致两种译文混在一起。要回退，请使用升级前的独立备份。
 
@@ -180,7 +180,7 @@ Fusion 1.12.0 正式版。动图采用原创场景、示例译文和 Fusion 界�
 
 ## 已知限制
 
-- 吉里吉里（KiriKiri 2 / Z）和 Artemis 的原框翻译仍在测试。需要时，下载 [LunaTranslator 官方 v12.1.4.12](https://github.com/HIllya51/LunaTranslator/releases/tag/v12.1.4.12) 的 `LunaTranslator_x64.zip`，不解压，放进 `app/tools/gal/`。
+- Windows 便携包已包含吉里吉里（KiriKiri 2 / Z）和 Artemis 的实时内嵌组件。完整解压 Fusion 后即可在支持的游戏中尝试，无需另装工具或手动解压组件。这项功能仍在测试。部分游戏能读出对白，但原对话框、选项或确认框可能不显示译文，再次启动时的表现也可能不同。
 
 - AI 工具暂未开放。游戏修改仍是实验功能，使用前请备份存档。
 - 少数 Unity Mono 游戏退出时可能报错。测试中未发现已保存的译文受损，也未观察到存档损坏。退出前请先存档，未保存的进度无法保证。
